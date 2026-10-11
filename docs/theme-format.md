@@ -328,7 +328,7 @@ A later apply replaces that line. It does not add a second one. `chroma undo` (`
 4. A selection of the current theme slug, and a list-prediction row for `chroma preview <slug>`. Those backgrounds cover only their text.
 5. A short error line that fits in 80 columns. The text uses `prompt.psReadLine.colors.Error` when set, and `red` otherwise.
 
-Preview does not use SGR 39. Lines wider than the window are split on spaces, so a hex color or a slug stays intact, and each piece restores the theme background before erase-in-line. The footer wraps on word boundaries, so each word stays whole and no footer row is wider than the window. The preview ends with a footer, labeled chips, and the 16-color swatch. Redirected output, a pipeline, and `NO_COLOR` print the same text with no escape sequences.
+Preview does not use SGR 39. Lines wider than the window are split on spaces, so a hex color or a slug stays intact, and each piece restores the theme background before erase-in-line. The footer wraps on word boundaries, so each word stays whole and no footer row is wider than the window. The preview ends with a footer, labeled chips, and the 16-color swatch. A colored swatch in a window narrower than 64 columns is two rows of eight chips, 32 cells each. A plain swatch in a window narrower than 63 columns is four hex codes per row: normal 0-3, normal 4-7, bright 0-3, then bright 4-7. Below 32 columns those rows are cut at the window edge. Redirected output, a pipeline, and `NO_COLOR` print the same text with no escape sequences.
 
 Preview does not change the font, opacity, acrylic, or background image. Those are Windows Terminal profile settings and show up after `chroma apply`, when Windows Terminal reloads `settings.json`.
 
