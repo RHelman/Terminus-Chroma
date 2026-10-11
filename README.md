@@ -6,18 +6,55 @@ The module is the product. A WinUI gallery may exist later as an optional compan
 
 ## What is in this repository
 
-This repository holds the theme format and a starter pack of bundled themes. The module itself is not in this repository yet.
-
 | Path | Purpose |
 | --- | --- |
+| [`Chroma/`](Chroma/) | The PowerShell module (`Chroma.psd1`, commands, and the `chroma` proxy) |
 | [`schema/theme.schema.json`](schema/theme.schema.json) | JSON Schema (draft 2020-12) for one theme |
 | [`docs/theme-format.md`](docs/theme-format.md) | Field reference, Windows Terminal and PowerShell mapping, security model |
+| [`docs/cli.md`](docs/cli.md) | Every command, switch, exit code, and `-Json` shape |
 | [`themes/`](themes/) | Seven bundled starter themes. See [`themes/README.md`](themes/README.md) |
 | [`docs/previews/`](docs/previews/) | Rendered previews of the starter themes and the retuned examples |
 | [`examples/`](examples/) | A dark theme and a light theme that validate |
 | [`tools/design/check.py`](tools/design/check.py) | Contrast and color-distance checks for bundled themes and examples |
 | [`tests/fixtures/`](tests/fixtures/) | Extra valid and intentionally invalid documents |
+| [`tests/Chroma.Tests.ps1`](tests/Chroma.Tests.ps1) | Pester 5 tests for the module |
 | [`.github/workflows/validate-themes.yml`](.github/workflows/validate-themes.yml) | CI check for the schema and the contrast bars |
+| [`.github/workflows/test-module.yml`](.github/workflows/test-module.yml) | Pester on Windows PowerShell 5.1, PowerShell 7, and Ubuntu |
+
+## Install
+
+From a clone of this repository:
+
+```powershell
+Import-Module .\Chroma\Chroma.psd1
+chroma list
+```
+
+The manifest is ready for the PowerShell Gallery (`PowerShellVersion` 5.1, editions Desktop and Core). This repository does not publish the package. To load it in every new session, `chroma apply` writes one marked line into the PowerShell profile. That line imports the module and calls `Import-ChromaSession`.
+
+Copy the `Chroma` folder anywhere on `PSModulePath` if you want `Import-Module Chroma` without a path. Windows PowerShell 5.1 and PowerShell 7 share the theme library at `$env:LOCALAPPDATA\Chroma\themes\<slug>`.
+
+## Usage
+
+```powershell
+chroma list
+chroma preview ember
+chroma apply ember
+chroma import .\my-theme.tctheme.json
+chroma undo
+chroma validate .\my-theme.tctheme.json
+```
+
+`chroma apply ember -WhatIf` prints the plan and writes nothing. `chroma apply ember -Json` prints one JSON document and no ANSI color. `chroma` sets `$LASTEXITCODE` and returns. It does not call `exit`, because that would close the terminal.
+
+```powershell
+chroma apply harbor-night -Json
+if ($LASTEXITCODE -ne 0) { throw "chroma failed: $LASTEXITCODE" }
+```
+
+From `pwsh -Command`, the process exit code stays 0 unless the script ends with `exit $LASTEXITCODE`.
+
+The field contract is in [docs/theme-format.md](docs/theme-format.md). Every switch and JSON shape is in [docs/cli.md](docs/cli.md).
 
 A theme is one strict JSON file (no comments, no trailing commas) with the extension `.tctheme.json`. The command-line name is `metadata.slug`, for example `harbor-night`.
 
@@ -33,7 +70,7 @@ Preview and list only read the theme. They do not change `settings.json` or the 
 
 ## Roadmap
 
-1. **Theme format v1** (this change). Schema, spec, examples, and CI.
+1. **Theme format v1.** Schema, spec, examples, and CI.
 2. **Chroma module.** The commands below, including tab completion on slugs, `-WhatIf`, and `-Json`.
 3. **Later, out of scope.** An optional WinUI gallery, and sharing themes online.
 
@@ -52,12 +89,7 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 
 `Set-ChromaTheme`, `Import-ChromaTheme`, and `Restore-ChromaTheme` support `-WhatIf`. A dry run writes nothing and returns exit code 0.
 
-`-Json` prints one JSON document and no ANSI color. `chroma` sets `$LASTEXITCODE` and returns. It does not call `exit`, because that would close the terminal. From a script:
-
-```powershell
-chroma apply harbor-night -Json
-if ($LASTEXITCODE -ne 0) { throw "chroma failed: $LASTEXITCODE" }
-```
+`-Json` prints one JSON document and no ANSI color. Errors are short and go to the error stream. With `-Json`, stdout is a single object such as `{ "ok": false, "code": 2, "error": "..." }`. Exit codes and the success documents are listed in [docs/cli.md](docs/cli.md).
 
 | Exit code | Meaning |
 | --- | --- |
@@ -65,8 +97,6 @@ if ($LASTEXITCODE -ne 0) { throw "chroma failed: $LASTEXITCODE" }
 | 1 | Unknown command, unknown slug, or bad arguments |
 | 2 | The theme failed schema validation |
 | 3 | Could not read or write `settings.json`, the PowerShell profile, or the theme library |
-
-Errors are short and go to the error stream. With `-Json`, stdout is a single object such as `{ "ok": false, "code": 2, "error": "..." }`.
 
 ## Check the schema locally
 

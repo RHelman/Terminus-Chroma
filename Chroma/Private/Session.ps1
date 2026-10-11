@@ -1,0 +1,208 @@
+$script:ChromaPromptState = $null
+$script:ChromaSavedPrompt = $null
+$script:ChromaPromptCaptured = $false
+
+function Get-ChromaGitBranch {
+    $saved = $global:LASTEXITCODE
+    try {
+        $git = Get-Command git -ErrorAction SilentlyContinue
+        if (-not $git) { return $null }
+        $inside = & git rev-parse --is-inside-work-tree 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        if (([string]$inside).Trim() -cne 'true') { return $null }
+        $branch = & git rev-parse --abbrev-ref HEAD 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $branch = ([string]$branch).Trim()
+        if (-not $branch -or $branch -ceq 'HEAD') { return $null }
+        return $branch
+    }
+    catch {
+        return $null
+    }
+    finally {
+        $global:LASTEXITCODE = $saved
+    }
+}
+
+function Invoke-ChromaPrompt {
+    $state = $script:ChromaPromptState
+    if ($null -eq $state) { return '> ' }
+    $path = (Get-Location).Path
+    $fg = [string]$state.Fg
+    $reset = [string]$state.Reset
+    if ($state.Preset -ceq 'twoLine') {
+        return ($fg + $path + $reset + "`n> ")
+    }
+    if ($state.Preset -ceq 'pathAndBranch') {
+        $branch = Get-ChromaGitBranch
+        if ($branch) {
+            return ($fg + $path + ' ' + [string]$state.Branch + $branch + $reset + ' > ')
+        }
+        return ($fg + $path + $reset + ' > ')
+    }
+    return ($fg + $path + $reset + ' > ')
+}
+
+function Set-ChromaPromptFromDocument {
+    param($Document)
+    $colors = Get-ChromaDictValue $Document 'colors'
+    $foreground = [string](Get-ChromaDictValue $colors 'foreground')
+    $branchHex = Get-ChromaDictValue $colors 'cyan'
+    if (-not $branchHex) { $branchHex = $foreground }
+    $preset = 'classic'
+    $prompt = Get-ChromaDictValue $Document 'prompt'
+    $layout = Get-ChromaDictValue $prompt 'layout'
+    $chosen = Get-ChromaDictValue $layout 'preset'
+    if ($chosen) { $preset = [string]$chosen }
+    $script:ChromaPromptState = @{
+        Preset = $preset
+        Fg     = (Format-ChromaForeground $foreground)
+        Branch = (Format-ChromaForeground ([string]$branchHex))
+        Reset  = ([string][char]27 + '[0m')
+    }
+    if (-not $script:ChromaPromptCaptured) {
+        $command = Get-Command prompt -ErrorAction SilentlyContinue
+        if ($command -and $command.ScriptBlock) {
+            $script:ChromaSavedPrompt = $command.ScriptBlock
+        }
+        $script:ChromaPromptCaptured = $true
+    }
+    Set-Item -Path 'function:global:prompt' -Value ([scriptblock]::Create('Invoke-ChromaPrompt'))
+}
+
+function Reset-ChromaPrompt {
+    if ($script:ChromaSavedPrompt) {
+        Set-Item -Path 'function:global:prompt' -Value $script:ChromaSavedPrompt
+    }
+    else {
+        Set-Item -Path 'function:global:prompt' -Value ([scriptblock]::Create('"PS $($executionContext.SessionState.Path.CurrentLocation)$(''>'' * ($nestedPromptLevel + 1)) "'))
+    }
+    $script:ChromaPromptState = $null
+    $script:ChromaSavedPrompt = $null
+    $script:ChromaPromptCaptured = $false
+}
+
+function Get-ChromaPsReadLineModule {
+    $loaded = Get-Module -Name PSReadLine
+    if ($loaded) { return $loaded }
+    $available = @(Get-Module -ListAvailable -Name PSReadLine | Sort-Object Version -Descending)
+    if ($available.Count -eq 0) { return $null }
+    if ($available[0].Version -lt $script:ChromaPsReadLineMinimum) { return $available[0] }
+    Import-Module PSReadLine -ErrorAction SilentlyContinue
+    return (Get-Module -Name PSReadLine)
+}
+
+function Get-ChromaPsReadLineColorMap {
+    return @{
+        ContinuationPrompt      = 'ContinuationPromptColor'
+        Emphasis                = 'EmphasisColor'
+        Error                   = 'ErrorColor'
+        Selection               = 'SelectionColor'
+        Default                 = 'DefaultTokenColor'
+        Comment                 = 'CommentColor'
+        Keyword                 = 'KeywordColor'
+        String                  = 'StringColor'
+        Operator                = 'OperatorColor'
+        Variable                = 'VariableColor'
+        Command                 = 'CommandColor'
+        Parameter               = 'ParameterColor'
+        Type                    = 'TypeColor'
+        Number                  = 'NumberColor'
+        Member                  = 'MemberColor'
+        InlinePrediction        = 'InlinePredictionColor'
+        ListPrediction          = 'ListPredictionColor'
+        ListPredictionSelected  = 'ListPredictionSelectedColor'
+    }
+}
+
+function Get-ChromaPsReadLineSnapshot {
+    $module = Get-ChromaPsReadLineModule
+    if (-not $module -or $module.Version -lt $script:ChromaPsReadLineMinimum) { return $null }
+    try {
+        $options = Get-PSReadLineOption
+    }
+    catch {
+        return $null
+    }
+    if (-not $options) { return $null }
+    $copy = New-Object System.Collections.Specialized.OrderedDictionary
+    $colorsProperty = $options.PSObject.Properties['Colors']
+    if ($colorsProperty -and $colorsProperty.Value) {
+        foreach ($key in @($colorsProperty.Value.Keys)) {
+            $copy.Add([string]$key, [string]$colorsProperty.Value[$key])
+        }
+    }
+    else {
+        $names = Get-ChromaPsReadLineColorMap
+        foreach ($key in @($names.Keys)) {
+            $prop = $options.PSObject.Properties[$names[$key]]
+            if ($prop -and $null -ne $prop.Value) {
+                $copy.Add([string]$key, [string]$prop.Value)
+            }
+        }
+    }
+    if ($copy.Count -eq 0) { return $null }
+    return ,$copy
+}
+
+function Set-ChromaPsReadLineColors {
+    param($Document)
+    $prompt = Get-ChromaDictValue $Document 'prompt'
+    $ps = Get-ChromaDictValue $prompt 'psReadLine'
+    $colors = Get-ChromaDictValue $ps 'colors'
+    if (-not $colors -or $colors.Count -eq 0) { return }
+    $module = Get-ChromaPsReadLineModule
+    if (-not $module -or $module.Version -lt $script:ChromaPsReadLineMinimum) {
+        Write-Warning 'PSReadLine 2.0.0 or newer is required for #RRGGBB colors. Token colors were not changed.'
+        return
+    }
+    $map = @{}
+    $skipped = $false
+    foreach ($key in @(Get-ChromaDictKeys $colors)) {
+        if ($module.Version -lt $script:ChromaPsReadLinePrediction -and ($key -ceq 'InlinePrediction' -or $key -ceq 'ListPrediction' -or $key -ceq 'ListPredictionSelected')) {
+            $skipped = $true
+            continue
+        }
+        $hex = [string]$colors[$key]
+        if ($key -ceq 'Selection' -or $key -ceq 'ListPredictionSelected') {
+            $map[$key] = Format-ChromaBackground $hex
+        }
+        else {
+            $map[$key] = $hex
+        }
+    }
+    if ($skipped) {
+        Write-Warning 'PSReadLine 2.2.0 or newer is required for prediction colors. Those keys were skipped.'
+    }
+    if ($map.Count -eq 0) { return }
+    try {
+        Set-PSReadLineOption -Colors $map
+    }
+    catch {
+        Write-Warning ('Could not apply PSReadLine colors: ' + $_.Exception.Message)
+    }
+}
+
+function Restore-ChromaPsReadLineColors {
+    param($Snapshot)
+    if (-not $Snapshot) { return }
+    $module = Get-ChromaPsReadLineModule
+    if (-not $module -or $module.Version -lt $script:ChromaPsReadLineMinimum) { return }
+    $map = @{}
+    foreach ($key in @(Get-ChromaDictKeys $Snapshot)) {
+        $map[$key] = [string]$Snapshot[$key]
+    }
+    if ($map.Count -eq 0) { return }
+    try {
+        Set-PSReadLineOption -Colors $map
+    }
+    catch {
+        Write-Warning ('Could not restore PSReadLine colors: ' + $_.Exception.Message)
+    }
+}
+
+function Set-ChromaSessionFromDocument {
+    param($Document)
+    Set-ChromaPromptFromDocument $Document
+    Set-ChromaPsReadLineColors $Document
+}

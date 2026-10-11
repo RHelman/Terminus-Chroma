@@ -1,0 +1,344 @@
+function Get-ChromaThemeFilesIn {
+    param([string]$Root, [string]$Source, [bool]$Nested)
+    $found = @()
+    if (-not (Test-Path -LiteralPath $Root)) { return @() }
+    if ($Nested) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue)) {
+            $files = @(Get-ChildItem -LiteralPath $dir.FullName -File -Filter '*.tctheme.json' -ErrorAction SilentlyContinue)
+            $preferred = $null
+            foreach ($file in $files) {
+                if ($file.BaseName -ceq $dir.Name) { $preferred = $file; break }
+            }
+            if (-not $preferred -and $files.Count -gt 0) { $preferred = $files[0] }
+            if ($preferred) {
+                $found += [pscustomobject]@{ Source = $Source; Path = $preferred.FullName; Directory = $dir.FullName }
+            }
+        }
+        return $found
+    }
+    foreach ($file in @(Get-ChildItem -LiteralPath $Root -File -Filter '*.tctheme.json' -ErrorAction SilentlyContinue)) {
+        $found += [pscustomobject]@{ Source = $Source; Path = $file.FullName; Directory = $Root }
+    }
+    return $found
+}
+
+function Get-ChromaDiscoverableFiles {
+    $files = @()
+    $bundled = $env:CHROMA_THEMES_PATH
+    if (-not $bundled) { $bundled = Join-Path (Get-ChromaRepoRoot) 'themes' }
+    $examples = $env:CHROMA_EXAMPLES_PATH
+    if (-not $examples) { $examples = Join-Path (Get-ChromaRepoRoot) 'examples' }
+    $files += @(Get-ChromaThemeFilesIn -Root $examples -Source 'example' -Nested $false)
+    $files += @(Get-ChromaThemeFilesIn -Root $bundled -Source 'bundled' -Nested $true)
+    $files += @(Get-ChromaThemeFilesIn -Root (Get-ChromaLibraryPath) -Source 'installed' -Nested $true)
+    return $files
+}
+
+function ConvertTo-ChromaThemeRecord {
+    param($Document, [string]$Source, [string]$Path, [string]$Directory)
+    $meta = Get-ChromaDictValue $Document 'metadata'
+    $colors = Get-ChromaDictValue $Document 'colors'
+    $prompt = Get-ChromaDictValue $Document 'prompt'
+    $layout = Get-ChromaDictValue $prompt 'layout'
+    $preset = Get-ChromaDictValue $layout 'preset'
+    if (-not $preset) { $preset = 'classic' }
+    $name = [string](Get-ChromaDictValue $meta 'name')
+    $slug = [string](Get-ChromaDictValue $meta 'slug')
+    $colorMap = New-Object System.Collections.Specialized.OrderedDictionary
+    foreach ($key in $script:ChromaSchemeColorKeys) {
+        if ($colors -and $colors.Contains($key)) { $colorMap.Add($key, [string]$colors[$key]) }
+    }
+    return [pscustomobject]@{
+        Slug        = $slug
+        Name        = $name
+        Author      = [string](Get-ChromaDictValue $meta 'author')
+        Version     = [string](Get-ChromaDictValue $meta 'version')
+        Description = [string](Get-ChromaDictValue $meta 'description')
+        Tone        = [string](Get-ChromaDictValue $meta 'tone')
+        Source      = $Source
+        Path        = $Path
+        Directory   = $Directory
+        Preset      = [string]$preset
+        Scheme      = (Get-ChromaSchemeName $name)
+        Colors      = $colorMap
+        Document    = $Document
+        Swatch      = (Format-ChromaSwatch $colors)
+    }
+}
+
+function Get-ChromaThemeRecords {
+    param([switch]$Quiet)
+    $map = New-Object System.Collections.Specialized.OrderedDictionary
+    foreach ($file in @(Get-ChromaDiscoverableFiles)) {
+        try {
+            $doc = Read-ChromaThemeDocument -Path $file.Path -RequireAsset
+        }
+        catch {
+            if (-not $Quiet) {
+                Write-Warning ("Skipped theme file " + $file.Path + ": " + $_.Exception.Message)
+            }
+            continue
+        }
+        $record = ConvertTo-ChromaThemeRecord -Document $doc -Source $file.Source -Path $file.Path -Directory $file.Directory
+        if ($map.Contains($record.Slug)) {
+            $map[$record.Slug] = $record
+        }
+        else {
+            $map.Add($record.Slug, $record)
+        }
+    }
+    $records = @($map.Values)
+    return @($records | Sort-Object Slug)
+}
+
+function Resolve-ChromaThemeRecord {
+    param([Parameter(Mandatory = $true)][string]$Slug)
+    foreach ($record in @(Get-ChromaThemeRecords -Quiet)) {
+        if ($record.Slug -ceq $Slug) { return $record }
+    }
+    return $null
+}
+
+function Format-ChromaThemeLine {
+    param($Record)
+    $slug = $Record.Slug.PadRight(16)
+    $name = $Record.Name.PadRight(20)
+    $tone = $Record.Tone.PadRight(6)
+    return ($slug + $name + $tone + $Record.Swatch)
+}
+
+function Read-ChromaState {
+    $path = Get-ChromaStatePath
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $file = Read-ChromaUtf8File $path
+    try {
+        return (Read-ChromaStrictJson $file.Text)
+    }
+    catch {
+        Stop-Chroma 3 ("Chroma state file is invalid: " + $path + " " + $_.Exception.Message)
+    }
+}
+
+function Write-ChromaState {
+    param($State)
+    $json = ConvertTo-ChromaJsonText -Value $State -Pretty
+    if (-not $json.EndsWith("`n")) { $json += "`n" }
+    Write-ChromaUtf8File -Path (Get-ChromaStatePath) -Text $json -Bom $false
+}
+
+function Get-ChromaOwnedSchemeNames {
+    param($State, [string]$SettingsPath)
+    $names = @()
+    if ($null -eq $State) { return @() }
+    $owned = Get-ChromaDictValue $State 'ownedSchemes'
+    if (-not $owned) { return @() }
+    foreach ($entry in @($owned)) {
+        $path = [string](Get-ChromaDictValue $entry 'settingsPath')
+        if ($path -cne $SettingsPath) { continue }
+        $list = Get-ChromaDictValue $entry 'names'
+        foreach ($name in @($list)) {
+            if ($name) { $names += [string]$name }
+        }
+    }
+    return $names
+}
+
+function Add-ChromaOwnedScheme {
+    param($OwnedList, [string]$SettingsPath, [string]$SchemeName)
+    $list = New-Object System.Collections.Generic.List[psobject]
+    $found = $false
+    foreach ($entry in @($OwnedList)) {
+        $path = [string](Get-ChromaDictValue $entry 'settingsPath')
+        $names = New-Object System.Collections.Generic.List[string]
+        $existing = Get-ChromaDictValue $entry 'names'
+        $has = $false
+        foreach ($name in @($existing)) {
+            if ($name) {
+                $names.Add([string]$name)
+                if ([string]$name -ceq $SchemeName -and $path -ceq $SettingsPath) { $has = $true }
+            }
+        }
+        if ($path -ceq $SettingsPath) {
+            $found = $true
+            if (-not $has) { $names.Add($SchemeName) }
+        }
+        $item = New-Object System.Collections.Specialized.OrderedDictionary
+        $item.Add('settingsPath', $path)
+        $item.Add('names', $names.ToArray())
+        $list.Add($item)
+    }
+    if (-not $found) {
+        $item = New-Object System.Collections.Specialized.OrderedDictionary
+        $item.Add('settingsPath', $SettingsPath)
+        $item.Add('names', @($SchemeName))
+        $list.Add($item)
+    }
+    return $list
+}
+
+function Remove-ChromaOwnedScheme {
+    param($OwnedList, [string]$SettingsPath, [string]$SchemeName)
+    $list = New-Object System.Collections.Generic.List[psobject]
+    foreach ($entry in @($OwnedList)) {
+        $path = [string](Get-ChromaDictValue $entry 'settingsPath')
+        $names = New-Object System.Collections.Generic.List[string]
+        foreach ($name in @(Get-ChromaDictValue $entry 'names')) {
+            if (-not $name) { continue }
+            if ($path -ceq $SettingsPath -and [string]$name -ceq $SchemeName) { continue }
+            $names.Add([string]$name)
+        }
+        if ($names.Count -eq 0) { continue }
+        $item = New-Object System.Collections.Specialized.OrderedDictionary
+        $item.Add('settingsPath', $path)
+        $item.Add('names', $names.ToArray())
+        $list.Add($item)
+    }
+    return $list
+}
+
+function Get-ChromaProfileLine {
+    $manifest = Get-ChromaModuleManifestPath
+    $escaped = $manifest.Replace("'", "''")
+    return ("Import-Module -Name '" + $escaped + "'; Import-ChromaSession " + $script:ChromaProfileMarker)
+}
+
+function Split-ChromaLines {
+    param([AllowEmptyString()][string]$Text)
+    $newline = Get-ChromaNewline $Text
+    if (-not $Text) {
+        return [pscustomobject]@{ Lines = @(); Newline = "`n"; EndsWithNewline = $false }
+    }
+    $normalized = $Text -replace "`r`n", "`n" -replace "`r", "`n"
+    $ends = $normalized.EndsWith("`n")
+    $parts = $normalized.Split([char]10)
+    if ($ends -and $parts.Length -gt 0) {
+        $parts = $parts[0..($parts.Length - 2)]
+    }
+    return [pscustomobject]@{ Lines = @($parts); Newline = $newline; EndsWithNewline = $ends }
+}
+
+function Join-ChromaLines {
+    param([string[]]$Lines, [string]$Newline, [bool]$EndsWithNewline)
+    if ($Lines.Count -eq 0) { return '' }
+    $text = [string]::Join($Newline, $Lines)
+    if ($EndsWithNewline -or $true) {
+        if (-not $text.EndsWith($Newline)) { $text += $Newline }
+    }
+    return $text
+}
+
+function Set-ChromaProfileContent {
+    param([AllowEmptyString()][string]$Text, [string]$Line)
+    $split = Split-ChromaLines $Text
+    $kept = @()
+    foreach ($existing in @($split.Lines)) {
+        if ($existing -match [regex]::Escape($script:ChromaProfileMarker)) { continue }
+        $kept += $existing
+    }
+    $kept += $Line
+    return (Join-ChromaLines -Lines $kept -Newline $split.Newline -EndsWithNewline $true)
+}
+
+function Remove-ChromaProfileContent {
+    param([AllowEmptyString()][string]$Text, [string]$ExpectedLine)
+    $split = Split-ChromaLines $Text
+    $kept = @()
+    $removed = $false
+    $conflict = $false
+    foreach ($existing in @($split.Lines)) {
+        if ($existing -match [regex]::Escape($script:ChromaProfileMarker)) {
+            if ($existing -ceq $ExpectedLine) {
+                $removed = $true
+                continue
+            }
+            $conflict = $true
+            $kept += $existing
+            continue
+        }
+        $kept += $existing
+    }
+    $newText = ''
+    if ($kept.Count -gt 0) {
+        $newText = Join-ChromaLines -Lines $kept -Newline $split.Newline -EndsWithNewline $split.EndsWithNewline
+    }
+    return [pscustomobject]@{ Text = $newText; Removed = $removed; Conflict = $conflict }
+}
+
+function Get-ChromaProfileTargets {
+    param([switch]$CurrentOnly)
+    $edition = Get-ChromaEdition
+    $desktop = $env:CHROMA_PROFILE_DESKTOP
+    $core = $env:CHROMA_PROFILE_CORE
+    if ((-not $desktop -or -not $core) -and (Test-ChromaWindows)) {
+        $docs = [Environment]::GetFolderPath('MyDocuments')
+        if (-not $desktop) { $desktop = (Join-Path $docs (Join-Path 'WindowsPowerShell' 'Microsoft.PowerShell_profile.ps1')) }
+        if (-not $core) { $core = (Join-Path $docs (Join-Path 'PowerShell' 'Microsoft.PowerShell_profile.ps1')) }
+    }
+    if (-not $core -and -not (Test-ChromaWindows)) {
+        $core = (Join-Path (Join-Path (Join-Path $HOME '.config') 'powershell') 'Microsoft.PowerShell_profile.ps1')
+    }
+    $targets = @()
+    if ($CurrentOnly) {
+        if ($edition -eq 'Desktop') {
+            if ($desktop) { $targets += [pscustomobject]@{ Edition = 'Desktop'; Path = $desktop } }
+        }
+        elseif ($core) {
+            $targets += [pscustomobject]@{ Edition = 'Core'; Path = $core }
+        }
+        return $targets
+    }
+    if ($desktop) { $targets += [pscustomobject]@{ Edition = 'Desktop'; Path = $desktop } }
+    if ($core -and ($core -cne $desktop)) { $targets += [pscustomobject]@{ Edition = 'Core'; Path = $core } }
+    return $targets
+}
+
+function Get-ChromaSettingsPaths {
+    if ($env:CHROMA_SETTINGS_PATH) { return @($env:CHROMA_SETTINGS_PATH) }
+    if (-not (Test-ChromaWindows)) { return @() }
+    $local = $env:LOCALAPPDATA
+    if (-not $local) { return @() }
+    $candidates = @(
+        (Join-Path $local (Join-Path 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState' 'settings.json')),
+        (Join-Path $local (Join-Path 'Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState' 'settings.json')),
+        (Join-Path $local (Join-Path 'Microsoft\Windows Terminal' 'settings.json'))
+    )
+    $found = @()
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) { $found += $candidate }
+    }
+    return $found
+}
+
+function Test-ChromaPackagedSettings {
+    param([string]$Path)
+    return $Path -match 'Packages[\\/]Microsoft\.WindowsTerminal'
+}
+
+function Get-ChromaNormalizedAssetName {
+    param([string]$Relative)
+    $leaf = [System.IO.Path]::GetFileName(($Relative -replace '\\', '/'))
+    $ext = [System.IO.Path]::GetExtension($leaf).ToLowerInvariant()
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($leaf)
+    return ($base + $ext)
+}
+
+function Get-ChromaBackgroundPlan {
+    param([string]$SettingsPath, [string]$Slug, [string]$Relative, [string]$ThemeDirectory)
+    $source = Resolve-ChromaAssetFile -ThemeDirectory $ThemeDirectory -Relative $Relative
+    $fileName = Get-ChromaNormalizedAssetName $Relative
+    $parent = Split-Path -Parent $SettingsPath
+    $destDir = Join-Path (Join-Path $parent 'chroma') $Slug
+    $destFile = Join-Path $destDir $fileName
+    if (Test-ChromaPackagedSettings $SettingsPath) {
+        $reference = 'ms-appdata:///Local/chroma/' + $Slug + '/' + $fileName
+    }
+    else {
+        $reference = $destFile
+    }
+    return [pscustomobject]@{
+        Source      = $source
+        Destination = $destFile
+        Directory   = $destDir
+        Reference   = $reference
+    }
+}
