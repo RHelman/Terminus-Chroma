@@ -24,10 +24,11 @@ function Get-ChromaThemeFilesIn {
 
 function Get-ChromaDiscoverableFiles {
     $files = @()
+    $contentRoot = Get-ChromaRepoRoot
     $bundled = $env:CHROMA_THEMES_PATH
-    if (-not $bundled) { $bundled = Join-Path (Get-ChromaRepoRoot) 'themes' }
+    if (-not $bundled) { $bundled = Join-Path $contentRoot 'themes' }
     $examples = $env:CHROMA_EXAMPLES_PATH
-    if (-not $examples) { $examples = Join-Path (Get-ChromaRepoRoot) 'examples' }
+    if (-not $examples) { $examples = Join-Path $contentRoot 'examples' }
     $files += @(Get-ChromaThemeFilesIn -Root $examples -Source 'example' -Nested $false)
     $files += @(Get-ChromaThemeFilesIn -Root $bundled -Source 'bundled' -Nested $true)
     $files += @(Get-ChromaThemeFilesIn -Root (Get-ChromaLibraryPath) -Source 'installed' -Nested $true)
@@ -238,19 +239,52 @@ function Remove-ChromaOwnedWindowTheme {
     return (Remove-ChromaOwnedScheme -OwnedList $OwnedList -SettingsPath $SettingsPath -SchemeName $ThemeName)
 }
 
+function Test-ChromaManifestFile {
+    param([string]$Path)
+    try { return [System.IO.File]::Exists($Path) }
+    catch { return $false }
+}
+
+function Test-ChromaModuleVersionName {
+    param([string]$Name)
+    # PowerShell loads a version subfolder only when the name parses as [version].
+    if (-not $Name) { return $false }
+    $parsed = [version]'0.0'
+    return [version]::TryParse($Name, [ref]$parsed)
+}
+
 function Test-ChromaModuleOnPath {
     if (-not $env:PSModulePath) { return $false }
     $separator = [System.IO.Path]::PathSeparator
     foreach ($root in $env:PSModulePath.Split($separator)) {
         if (-not $root) { continue }
-        $candidate = Join-Path $root (Join-Path 'Chroma' 'Chroma.psd1')
+        $direct = Join-Path $root (Join-Path 'Chroma' 'Chroma.psd1')
         # File.Exists returns false when the directory is unreadable. Test-Path throws.
+        if (Test-ChromaManifestFile $direct) { return $true }
+        $versioned = Join-Path $root 'Chroma'
         try {
-            if ([System.IO.File]::Exists($candidate)) { return $true }
+            if (-not [System.IO.Directory]::Exists($versioned)) { continue }
+            foreach ($dir in @([System.IO.Directory]::GetDirectories($versioned))) {
+                $name = [System.IO.Path]::GetFileName($dir)
+                if (-not (Test-ChromaModuleVersionName $name)) { continue }
+                if (Test-ChromaManifestFile (Join-Path $dir 'Chroma.psd1')) { return $true }
+            }
         }
         catch { }
     }
     return $false
+}
+
+function Get-ChromaCheckoutTip {
+    if (Test-ChromaModuleOnPath) { return '' }
+    return 'Chroma is running from a path that is not on PSModulePath. Run .\install.ps1 or chroma install so new tabs can find chroma.'
+}
+
+function Get-ChromaUndoModuleWarning {
+    if (Test-ChromaModuleOnPath) { return '' }
+    $manifest = Get-ChromaModuleManifestPath
+    $escaped = $manifest.Replace("'", "''")
+    return ("After this, new tabs won't know chroma. Run chroma install first, or Import-Module '" + $escaped + "' to get it back.")
 }
 
 function Get-ChromaProfileLine {

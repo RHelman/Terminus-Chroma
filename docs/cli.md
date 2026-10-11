@@ -18,6 +18,8 @@ Approved cmdlets do the same work. `chroma` is the short form.
 | `chroma preview <slug>` | `Show-ChromaTheme` |
 | `chroma apply <slug>` | `Set-ChromaTheme` |
 | `chroma import <file>` | `Import-ChromaTheme` |
+| `chroma install` | `Install-ChromaModule` |
+| `chroma uninstall` | `Uninstall-ChromaModule` |
 | `chroma undo` | `Restore-ChromaTheme` |
 | `chroma validate <file>` | `Test-ChromaTheme` |
 
@@ -28,11 +30,13 @@ Approved cmdlets do the same work. `chroma` is the short form.
 | Switch | Commands | Effect |
 | --- | --- | --- |
 | `-Json` | all | One JSON document on the success stream. No ANSI color sequences. |
-| `-WhatIf` | apply, import, undo | Plan the change, write nothing, exit 0 when the plan is valid. |
-| `-Confirm` | apply, import, undo | Prompt before writing. |
+| `-WhatIf` | apply, import, install, uninstall, undo | Plan the change, write nothing, exit 0 when the plan is valid. |
+| `-Uninstall` | install | Deprecated. `chroma install -Uninstall` warns and runs `chroma uninstall`. `install.ps1 -Uninstall` is the supported script form. |
+| `-Confirm` | apply, import, install, uninstall, undo | Prompt before writing. |
 | `-Force` | import, apply | Import: replace an installed slug. Without it, a collision exits 1. Apply: write the scheme even when `settings.json` has no PowerShell profile. |
 | `-CurrentOnly` | apply | Update only the Windows Terminal profile and `$PROFILE` for the edition that is running. It does not limit the window theme. |
 | `-NoWindowTheme` | apply | Skip the Windows Terminal window theme. The color scheme is still written. |
+| `-RemoveThemes` | uninstall | Also delete imported themes under the Chroma home `themes` folder. Without it, uninstall keeps that folder. |
 
 `-WhatIf` on an unknown slug, a schema failure, or a scheme name Chroma does not own still returns that error code. It does not turn a bad request into success.
 
@@ -45,7 +49,7 @@ Direct cmdlets (`Set-ChromaTheme`, `Import-ChromaTheme`, `Restore-ChromaTheme`, 
 | 0 | Success, including a valid `-WhatIf` |
 | 1 | Unknown command, unknown slug, extra argument, slug already installed, the generated scheme name belongs to someone else, or `settings.json` has no PowerShell profile (unless `-Force`) |
 | 2 | The theme file failed validation, including duplicate keys, a BOM, or an asset that will not stay inside `assets/` |
-| 3 | `settings.json`, the profile, or the theme library could not be read or written. UTF-16 `settings.json` is refused. |
+| 3 | `settings.json`, the profile, the theme library, or a module install folder could not be read or written. UTF-16 `settings.json` is refused. `install.ps1` exits 3 on the same I/O errors. |
 
 ## Where themes come from
 
@@ -190,7 +194,13 @@ When the version cannot be confirmed, apply skips the window theme, warns, and d
 
 The global `theme` key is replaced when it is missing, a built-in (`system`, `light`, `dark`, `legacySystem`, `legacyLight`, `legacyDark`), or a Chroma theme this install owns. A theme name the user defined, or a value that is not a theme name, is left unchanged and apply warns. If `themes` already contains `Chroma - <metadata.name>` and Chroma did not create that entry, the window theme is skipped with a warning. That skip does not fail the apply the way a scheme-name collision does. Chroma never overwrites a theme entry it does not own.
 
-The profile file gets one line. When `Chroma` is already on `PSModulePath` the line uses the module name, so moving the install does not break the next session. Otherwise it uses the absolute path of `Chroma.psd1`. `-PassThru` with `-ErrorAction SilentlyContinue` means a missing module does not run `Import-ChromaSession` and does not write an error.
+The profile file gets one line. When `Chroma` is already on `PSModulePath` the line uses the module name, so moving the install does not break the next session. When it is not, the line uses the absolute path of `Chroma.psd1`, and apply prints one tip: run `.\install.ps1` or `chroma install`. A folder under `Modules\Chroma` counts when its name parses as a `[version]`, the same rule PowerShell uses, and that folder contains `Chroma.psd1`. `Modules\Chroma\Chroma.psd1` counts too. Nothing else counts. A leftover `.1.0.0.bak-*` folder, a `.tmp-*` folder, or a folder such as `old`, does not count even when it still holds a manifest, so apply keeps the path import and undo still warns. The install self-check resolves every directory in the path, including a symlinked `Modules` folder, so the running copy is recognized when this session imported it through the real target. `-PassThru` with `-ErrorAction SilentlyContinue` means a missing module does not run `Import-ChromaSession` and does not write an error.
+
+`chroma install` and `install.ps1` copy this module into `<Documents>\WindowsPowerShell\Modules\Chroma\<version>` and `<Documents>\PowerShell\Modules\Chroma\<version>`. Documents is `[Environment]::GetFolderPath('MyDocuments')`. The version folder comes from `Chroma.psd1`. Bundled themes are copied inside that folder. The copy does not need an administrator. The new folder is staged beside the current one and swapped in only after `Chroma.psd1` and the themes are present. `install.ps1` always copies from the repository. `chroma install`, when this session loaded the installed copy, leaves that copy in place and names only the editions it wrote. The running copy is called out separately, for example `Installed for Windows PowerShell 5.1. PowerShell 7 already has version 1.0.0 (running copy).` The edition name comes from the path that was requested, so a symlinked `Modules` folder still counts as Windows PowerShell or PowerShell 7. It also says to run `git pull` in the Terminus-Chroma folder and then `.\install.ps1`. After a `git pull`, run `.\install.ps1` again. A finished install says to open a new tab and run `chroma list`. A failed copy or folder write stops at the first error, names that path, leaves the previous install in place, and exits 3. `install.ps1` exits 3 for the same I/O errors.
+
+`chroma uninstall` (`Uninstall-ChromaModule`) undoes the applied theme first, including the window theme, PSReadLine and PSStyle state, and the profile line. If nothing was applied, that step is skipped. It then removes the installed module folders for both editions. The repository checkout is never deleted. Removing the copy this session loaded is safe, because the session keeps it in memory, and uninstall says so. Chroma's state file is removed only after the undo succeeds. If the undo cannot restore a file, for example because `settings.json` cannot be read or parsed, undo fails and uninstall stops with exit code 3. The module folders and the state file stay. An unparseable `settings.json` warns once: `Left settings.json could not be parsed unchanged`. Imported themes in the Chroma home `themes` folder are kept. Uninstall then prints `Chroma and its theme are gone. Your terminal is back to how it was.` and, when themes were kept, `Your N imported themes are still in <path>. Reinstall anytime to use them, or run chroma uninstall -RemoveThemes to delete them too.` One theme uses the singular. `-RemoveThemes` deletes that folder too, and `-Json` reports `keptThemes`, `themesPath`, and `removedThemes`. `install.ps1 -Uninstall` does the same thing and accepts `-RemoveThemes`. `chroma install -Uninstall` is deprecated and warns before doing that same uninstall. During uninstall, the undo warning that says to run `chroma install` first is not printed. `chroma undo` is unchanged: it removes only the theme, and Chroma stays installed. When Chroma is not on `PSModulePath`, `chroma undo` still warns before it removes the profile line.
+
+`chroma undo` removes the profile line. When Chroma is not on `PSModulePath`, undo warns first: new tabs will not know `chroma` until you run `chroma install` or import `Chroma.psd1` by its full path. When Chroma is installed, undo ends by confirming that the theme is removed and `chroma` is still available in new tabs.
 
 ```powershell
 if (Import-Module Chroma -PassThru -ErrorAction SilentlyContinue) { Import-ChromaSession } # chroma:active

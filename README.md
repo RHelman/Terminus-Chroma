@@ -8,6 +8,7 @@ The module is the product. A WinUI gallery may exist later as an optional compan
 
 | Path | Purpose |
 | --- | --- |
+| [`install.ps1`](install.ps1) | Copies the module into the current user's module folders. No administrator |
 | [`Chroma/`](Chroma/) | The PowerShell module (`Chroma.psd1`, commands, and the `chroma` proxy) |
 | [`schema/theme.schema.json`](schema/theme.schema.json) | JSON Schema (draft 2020-12) for one theme |
 | [`docs/theme-format.md`](docs/theme-format.md) | Field reference, Windows Terminal and PowerShell mapping, security model |
@@ -23,16 +24,28 @@ The module is the product. A WinUI gallery may exist later as an optional compan
 
 ## Install
 
-From a clone of this repository:
+From a clone of this repository, install is step 1. It copies Chroma into your Documents module folders for Windows PowerShell 5.1 and PowerShell 7. Documents is `[Environment]::GetFolderPath('MyDocuments')`, so a OneDrive or redirected Documents folder is used. No administrator is required. `chroma install` does the same copy.
 
 ```powershell
-Import-Module .\Chroma\Chroma.psd1
-chroma list
+.\install.ps1
 ```
 
-The manifest is ready for the PowerShell Gallery (`PowerShellVersion` 5.1, editions Desktop and Core). This repository does not publish the package. To load it in every new session, `chroma apply` writes one marked line into the PowerShell profile. That line imports the module and calls `Import-ChromaSession`.
+Open a new tab, then run `chroma list` to pick a theme.
 
-Copy the `Chroma` folder anywhere on `PSModulePath` if you want `Import-Module Chroma` without a path. Windows PowerShell 5.1 and PowerShell 7 share the theme library at `$env:LOCALAPPDATA\Chroma\themes\<slug>`.
+To update after you have already installed:
+
+```powershell
+git pull
+.\install.ps1
+```
+
+`install.ps1` always copies from this repository. `chroma install` from a session that loaded the installed module does not delete that copy. It tells you to update from the repository instead. `.\install.ps1 -WhatIf` prints the copy and writes nothing. A failed copy exits 3 and leaves the previous install in place.
+
+`chroma uninstall`, or `.\install.ps1 -Uninstall`, undoes the theme and then removes the installed module. The profile line goes with the theme, so a new tab does not look for Chroma. Imported themes stay in the theme library. It finishes with `Chroma and its theme are gone. Your terminal is back to how it was.` When imported themes were kept, the next line tells you where they are and how to delete them with `chroma uninstall -RemoveThemes`. `chroma undo` only removes the theme. Chroma stays installed. `chroma install -Uninstall` is deprecated. Use `chroma uninstall`.
+
+The manifest is ready for the PowerShell Gallery (`PowerShellVersion` 5.1, editions Desktop and Core). This repository does not publish the package. To load the theme in every new session, `chroma apply` writes one marked line into the PowerShell profile. That line imports the module and calls `Import-ChromaSession`. When Chroma is on `PSModulePath`, the line is `Import-Module Chroma`. When this checkout is not on `PSModulePath`, apply keeps a path import and suggests `.\install.ps1` or `chroma install`.
+
+Windows PowerShell 5.1 and PowerShell 7 share the theme library at `$env:LOCALAPPDATA\Chroma\themes\<slug>`.
 
 ## Usage
 
@@ -42,6 +55,7 @@ chroma preview ember
 chroma apply ember
 chroma import .\my-theme.tctheme.json
 chroma undo
+chroma uninstall
 chroma validate .\my-theme.tctheme.json
 ```
 
@@ -84,10 +98,12 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 | `chroma preview <slug>` | `Show-ChromaTheme` | Renders a tokenized sample session on the theme background, then a 16-color swatch. Does not apply |
 | `chroma apply <slug>` | `Set-ChromaTheme` | Writes the scheme, a global window theme on Windows Terminal 1.16 or newer, and every PowerShell profile. `-CurrentOnly` writes only the current edition's profile and does not limit the window theme. `-NoWindowTheme` skips the tab row. Updates PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt in this session |
 | `chroma import <file>` | `Import-ChromaTheme` | Validates a `.tctheme.json` and copies it, plus any `assets/` directory, into the theme library. `-Force` replaces an existing slug |
-| `chroma undo` | `Restore-ChromaTheme` | Reverts only the keys Chroma wrote. A hash mismatch warns and keeps later user edits |
+| `chroma install` | `Install-ChromaModule` | Copies Chroma into the user module folders for Windows PowerShell 5.1 and PowerShell 7. Names only the editions it wrote |
+| `chroma uninstall` | `Uninstall-ChromaModule` | Undoes the theme, then removes both installed copies and Chroma's state. Keeps imported themes unless `-RemoveThemes` is set. `install.ps1 -Uninstall` does the same. Does not delete the repository |
+| `chroma undo` | `Restore-ChromaTheme` | Reverts only the keys Chroma wrote. Chroma stays installed. A hash mismatch warns and keeps later user edits. If Chroma is not on `PSModulePath`, undo warns before removing the profile line |
 | `Test-ChromaTheme -Path <file>` | `Test-ChromaTheme` | Schema check used by import and apply. Authors can run it on a file before import |
 
-`Set-ChromaTheme`, `Import-ChromaTheme`, and `Restore-ChromaTheme` support `-WhatIf`. A dry run writes nothing and returns exit code 0.
+`Set-ChromaTheme`, `Import-ChromaTheme`, `Install-ChromaModule`, `Uninstall-ChromaModule`, and `Restore-ChromaTheme` support `-WhatIf`. A dry run writes nothing and returns exit code 0.
 
 `-Json` prints one JSON document and no ANSI color. Errors are short and go to the error stream. With `-Json`, stdout is a single object such as `{ "ok": false, "code": 2, "error": "..." }`. Exit codes and the success documents are listed in [docs/cli.md](docs/cli.md).
 

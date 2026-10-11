@@ -18,6 +18,8 @@
         'Test-ChromaTheme',
         'Import-ChromaSession',
         'Invoke-ChromaPrompt',
+        'Install-ChromaModule',
+        'Uninstall-ChromaModule',
         'chroma'
     )
     CmdletsToExport   = @()
