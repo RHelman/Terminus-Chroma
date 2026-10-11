@@ -214,20 +214,25 @@ function Test-ChromaModuleOnPath {
     foreach ($root in $env:PSModulePath.Split($separator)) {
         if (-not $root) { continue }
         $candidate = Join-Path $root (Join-Path 'Chroma' 'Chroma.psd1')
-        if (Test-Path -LiteralPath $candidate) { return $true }
+        # File.Exists returns false when the directory is unreadable. Test-Path throws.
+        try {
+            if ([System.IO.File]::Exists($candidate)) { return $true }
+        }
+        catch { }
     }
     return $false
 }
 
 function Get-ChromaProfileLine {
-    # SilentlyContinue: a missing module must not error on every prompt startup.
-    # When Chroma is on PSModulePath, use the module name so moving the install does not break the profile.
+    # -PassThru makes a missing module return nothing, so Import-ChromaSession never runs.
+    # The marker stays on the line so a later apply or undo can find an older marked line too.
+    $marker = ' ' + $script:ChromaProfileMarker
     if (Test-ChromaModuleOnPath) {
-        return ('Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession ' + $script:ChromaProfileMarker)
+        return ('if (Import-Module Chroma -PassThru -ErrorAction SilentlyContinue) { Import-ChromaSession }' + $marker)
     }
     $manifest = Get-ChromaModuleManifestPath
     $escaped = $manifest.Replace("'", "''")
-    return ("Import-Module -Name '" + $escaped + "' -ErrorAction SilentlyContinue; Import-ChromaSession " + $script:ChromaProfileMarker)
+    return ("if (Import-Module -Name '" + $escaped + "' -PassThru -ErrorAction SilentlyContinue) { Import-ChromaSession }" + $marker)
 }
 
 function Split-ChromaLines {

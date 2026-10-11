@@ -73,15 +73,7 @@ function Get-ChromaPreviewTokenHex {
 
 function Get-ChromaContrastRatioText {
     param([string]$Foreground, [string]$Background)
-    $first = Get-ChromaRelativeLuminance (ConvertTo-ChromaRgb $Foreground)
-    $second = Get-ChromaRelativeLuminance (ConvertTo-ChromaRgb $Background)
-    $lighter = $first
-    $darker = $second
-    if ($second -gt $first) {
-        $lighter = $second
-        $darker = $first
-    }
-    $ratio = ($lighter + 0.05) / ($darker + 0.05)
+    $ratio = Get-ChromaContrastRatio -Foreground $Foreground -Background $Background
     return $ratio.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
 }
 
@@ -100,57 +92,133 @@ function New-ChromaSegment {
 
 function Add-ChromaTextSegment {
     param($List, [string]$Text, [string]$Foreground, [string]$Background)
-    $List.Add((New-ChromaSegment -Text $Text -Foreground $Foreground -Background $Background))
+    [void]$List.Add((New-ChromaSegment -Text $Text -Foreground $Foreground -Background $Background))
 }
 
 function Format-ChromaPaintedLine {
     param(
         [object[]]$Segments,
         [string]$BackgroundHex,
+        [string]$DefaultForeground,
         [switch]$Plain,
         [int]$Width = 80
     )
-    $visible = 0
-    $plainText = New-Object System.Text.StringBuilder
+    if ($Width -lt 2) { $Width = 2 }
+    # Keep each piece narrower than the window so erase-in-line stays on that row.
+    $limit = $Width - 1
+    $cells = New-Object System.Collections.Generic.List[object]
     foreach ($seg in @($Segments)) {
-        if (-not $seg) { continue }
-        $visible += $seg.Text.Length
-        $null = $plainText.Append($seg.Text)
+        if (-not $seg -or $null -eq $seg.Text -or $seg.Text.Length -eq 0) { continue }
+        $fg = [string]$seg.Foreground
+        if (-not $fg) { $fg = [string]$DefaultForeground }
+        $bg = [string]$seg.Background
+        foreach ($ch in $seg.Text.ToCharArray()) {
+            [void]$cells.Add([pscustomobject]@{ Char = [string]$ch; Foreground = $fg; Background = $bg })
+        }
     }
-    if ($Plain -or -not $BackgroundHex) { return $plainText.ToString() }
+    if ($cells.Count -eq 0) { return '' }
+    if ($Plain -or -not $BackgroundHex) {
+        $plainBuilder = New-Object System.Text.StringBuilder
+        for ($i = 0; $i -lt $cells.Count; $i++) {
+            if ($i -gt 0 -and (($i % $limit) -eq 0)) { $null = $plainBuilder.Append("`n") }
+            $null = $plainBuilder.Append($cells[$i].Char)
+        }
+        return $plainBuilder.ToString()
+    }
     $esc = [string][char]27
     $sb = New-Object System.Text.StringBuilder
-    $null = $sb.Append((Format-ChromaBackground $BackgroundHex))
-    foreach ($seg in @($Segments)) {
-        if (-not $seg) { continue }
-        if ($seg.Background) {
-            $null = $sb.Append((Format-ChromaBackground $seg.Background))
+    $offset = 0
+    $firstPiece = $true
+    while ($offset -lt $cells.Count) {
+        if (-not $firstPiece) { [void]$sb.Append("`n") }
+        $firstPiece = $false
+        $end = $offset + $limit
+        if ($end -gt $cells.Count) { $end = $cells.Count }
+        [void]$sb.Append((Format-ChromaBackground $BackgroundHex))
+        $activeFg = ''
+        $activeBg = $BackgroundHex
+        for ($i = $offset; $i -lt $end; $i++) {
+            $cell = $cells[$i]
+            $bg = [string]$cell.Background
+            if (-not $bg) { $bg = $BackgroundHex }
+            if ($bg -cne $activeBg) {
+                [void]$sb.Append((Format-ChromaBackground $bg))
+                $activeBg = $bg
+            }
+            $fg = [string]$cell.Foreground
+            if ($fg -and ($fg -cne $activeFg)) {
+                [void]$sb.Append((Format-ChromaForeground $fg))
+                $activeFg = $fg
+            }
+            [void]$sb.Append([string]$cell.Char)
         }
-        elseif ($BackgroundHex) {
-            $null = $sb.Append((Format-ChromaBackground $BackgroundHex))
-        }
-        if ($seg.Foreground) {
-            $null = $sb.Append((Format-ChromaForeground $seg.Foreground))
-        }
-        else {
-            $null = $sb.Append($esc + '[39m')
-        }
-        $null = $sb.Append($seg.Text)
+        # Selection and list-prediction backgrounds must stop at their text.
+        # Re-emit the theme background before erase-in-line, then reset.
+        [void]$sb.Append((Format-ChromaBackground $BackgroundHex))
+        [void]$sb.Append($esc + '[K')
+        [void]$sb.Append($esc + '[0m')
+        $offset = $end
     }
-    # Erase-in-line paints the theme background without a space that would wrap.
-    # Below 80 columns, skip the fill so a short window does not gain a colored extra row.
-    if ($Width -ge 80 -and $visible -lt $Width) {
-        $null = $sb.Append($esc + '[K')
-    }
-    $null = $sb.Append($esc + '[0m')
     return $sb.ToString()
 }
 
+function Get-ChromaColoredSwatchCells {
+    $cells = 0
+    $index = 0
+    foreach ($key in $script:ChromaAnsiKeys) {
+        if ($index -gt 0) {
+            $gap = 1
+            if ($key -ceq 'brightBlack') { $gap = 2 }
+            $cells += $gap
+        }
+        $cells += 3
+        $index++
+    }
+    return $cells
+}
+
+function Format-ChromaWordWrap {
+    param([string]$Text, [int]$Width, [int]$Indent = 0)
+    if ($Width -lt 1) { $Width = 80 }
+    if ($Indent -lt 0) { $Indent = 0 }
+    if ($Indent -ge $Width) { $Indent = 0 }
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $pad = ' ' * $Indent
+    $room = $Width - $Indent
+    if ($room -lt 1) { $room = $Width }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $current = $pad
+    foreach ($word in @($Text -split ' ')) {
+        if (-not $word) { continue }
+        $candidate = $current
+        if ($current.Length -gt $Indent) { $candidate = $current + ' ' + $word }
+        else { $candidate = $pad + $word }
+        if ($candidate.Length -le $Width -and $word.Length -le $room) {
+            $current = $candidate
+            continue
+        }
+        if ($current.Length -gt $Indent) {
+            [void]$lines.Add($current)
+            $current = $pad
+        }
+        $rest = $word
+        while ($rest.Length -gt $room) {
+            [void]$lines.Add($pad + $rest.Substring(0, $room))
+            $rest = $rest.Substring($room)
+        }
+        $current = $pad + $rest
+    }
+    if ($current.Length -gt $Indent -or $lines.Count -eq 0) { [void]$lines.Add($current) }
+    return ([string]::Join("`n", $lines.ToArray()))
+}
+
 function Format-ChromaThemeLine {
-    param($Record, [switch]$Plain, [switch]$Color)
+    param($Record, [switch]$Plain, [switch]$Color, [int]$Width = 0)
     $usePlain = (Test-ChromaPlainOutput)
     if ($Plain) { $usePlain = $true }
     if ($Color) { $usePlain = $false }
+    if ($Width -le 0) { $Width = Get-ChromaWindowWidth }
+    if ($Width -lt 1) { $Width = 80 }
     $marker = ' '
     $active = Get-ChromaActiveSlug
     if ($active -and $active -ceq [string]$Record.Slug) { $marker = '*' }
@@ -160,18 +228,46 @@ function Format-ChromaThemeLine {
     if ($name.Length -lt 16) { $name = $name.PadRight(16) } else { $name += ' ' }
     $tone = [string]$Record.Tone
     if ($tone.Length -lt 6) { $tone = $tone.PadRight(6) } else { $tone += ' ' }
+    $header = $slugText + $name + $tone
     $swatch = Format-ChromaSwatch -Colors $Record.Colors -Plain:$usePlain
-    return ($slugText + $name + $tone + $swatch)
+    $rows = @($swatch -split "`n")
+    $fits = $true
+    foreach ($row in $rows) {
+        $rowWidth = $row.Length
+        if (-not $usePlain) { $rowWidth = Get-ChromaColoredSwatchCells }
+        if (($header.Length + $rowWidth) -gt $Width) { $fits = $false }
+    }
+    if (-not $fits) {
+        $block = New-Object System.Text.StringBuilder
+        [void]$block.Append($header.TrimEnd())
+        foreach ($row in $rows) {
+            [void]$block.Append("`n  ")
+            [void]$block.Append($row)
+        }
+        return $block.ToString()
+    }
+    $kept = New-Object System.Text.StringBuilder
+    [void]$kept.Append($header)
+    [void]$kept.Append($rows[0])
+    for ($i = 1; $i -lt $rows.Count; $i++) {
+        [void]$kept.Append("`n")
+        [void]$kept.Append((' ' * $header.Length))
+        [void]$kept.Append($rows[$i])
+    }
+    return $kept.ToString()
 }
 
 function Format-ChromaThemeDescription {
-    param($Record)
+    param($Record, [int]$Width = 0)
     $text = [string]$Record.Description
     if (-not $text) { return '' }
-    return ('  ' + $text)
+    if ($Width -le 0) { $Width = Get-ChromaWindowWidth }
+    return (Format-ChromaWordWrap -Text $text -Width $Width -Indent 2)
 }
 
 function Write-ChromaThemeListing {
+    param([int]$Width = 0)
+    if ($Width -le 0) { $Width = Get-ChromaWindowWidth }
     $records = @(Get-ChromaThemeRecords)
     $previousTone = ''
     foreach ($record in $records) {
@@ -179,8 +275,8 @@ function Write-ChromaThemeListing {
             Write-Output ''
         }
         $previousTone = [string]$record.Tone
-        Write-Output (Format-ChromaThemeLine -Record $record)
-        $description = Format-ChromaThemeDescription -Record $record
+        Write-Output (Format-ChromaThemeLine -Record $record -Width $Width)
+        $description = Format-ChromaThemeDescription -Record $record -Width $Width
         if ($description) { Write-Output $description }
     }
     $global:LASTEXITCODE = 0
@@ -192,15 +288,19 @@ function Format-ChromaPreviewSwatchLine {
     $esc = [string][char]27
     $body = Format-ChromaSwatch -Colors $Colors -RestoreBackground $Background
     $prefix = Format-ChromaBackground $Background
+    $visible = Get-ChromaColoredSwatchCells
     $suffix = ''
-    $visible = 64
-    if ($Width -ge 80 -and $visible -lt $Width) { $suffix = $esc + '[K' }
+    if ($Width -gt $visible) { $suffix = (Format-ChromaBackground $Background) + $esc + '[K' }
     return ($prefix + $body + $suffix + $esc + '[0m')
 }
 
 function Add-ChromaPreviewRow {
-    param($Lines, [object[]]$Segments, [string]$Background, [switch]$Plain, [int]$Width)
-    $Lines.Add((Format-ChromaPaintedLine -Segments $Segments -BackgroundHex $Background -Plain:$Plain -Width $Width))
+    param($Lines, [object[]]$Segments, [string]$Background, [string]$Foreground, [switch]$Plain, [int]$Width)
+    $painted = Format-ChromaPaintedLine -Segments $Segments -BackgroundHex $Background -DefaultForeground $Foreground -Plain:$Plain -Width $Width
+    if (-not $painted) { return }
+    foreach ($piece in @($painted -split "`n")) {
+        [void]$Lines.Add([string]$piece)
+    }
 }
 
 function Get-ChromaLegendRows {
@@ -210,7 +310,7 @@ function Get-ChromaLegendRows {
     foreach ($key in $script:ChromaAnsiKeys) {
         $hex = [string](Get-ChromaDictValue $Colors $key)
         if (-not $hex) { $hex = '#000000' }
-        $items.Add([pscustomobject]@{ Key = $key; Hex = $hex; Label = ($key + ' ' + $hex) })
+        [void]$items.Add([pscustomobject]@{ Key = $key; Hex = $hex; Label = ($key + ' ' + $hex) })
     }
     $rows = New-Object System.Collections.Generic.List[object]
     $current = New-Object System.Collections.Generic.List[psobject]
@@ -220,54 +320,58 @@ function Get-ChromaLegendRows {
         $extra = 0
         if ($current.Count -gt 0) { $extra = 2 }
         if ($current.Count -gt 0 -and (($width + $extra + $need) -gt $MaxWidth)) {
-            $rows.Add($current.ToArray())
+            [void]$rows.Add($current.ToArray())
             $current = New-Object System.Collections.Generic.List[psobject]
             $width = 0
             $extra = 0
         }
         if ($current.Count -gt 0) { $width += 2 }
-        $current.Add($item)
+        [void]$current.Add($item)
         $width += $need
     }
-    if ($current.Count -gt 0) { $rows.Add($current.ToArray()) }
+    if ($current.Count -gt 0) { [void]$rows.Add($current.ToArray()) }
     return ,$rows.ToArray()
 }
 
 function Get-ChromaPreviewLines {
-    param($Record, [switch]$Plain)
+    param($Record, [switch]$Plain, [int]$Width = 0)
     $colors = $Record.Colors
     $foreground = [string](Get-ChromaDictValue $colors 'foreground')
     $background = [string](Get-ChromaDictValue $colors 'background')
     $green = [string](Get-ChromaDictValue $colors 'green')
     $red = [string](Get-ChromaDictValue $colors 'red')
     $cyan = [string](Get-ChromaDictValue $colors 'cyan')
+    $brightBlack = [string](Get-ChromaDictValue $colors 'brightBlack')
     if (-not $cyan) { $cyan = $foreground }
+    if (-not $brightBlack) { $brightBlack = $foreground }
     $prompt = Get-ChromaDictValue $Record.Document 'prompt'
     $ps = Get-ChromaDictValue $prompt 'psReadLine'
     $tokenColors = Get-ChromaDictValue $ps 'colors'
-    $width = Get-ChromaWindowWidth
+    $width = $Width
+    if ($width -le 0) { $width = Get-ChromaWindowWidth }
     $lines = New-Object System.Collections.Generic.List[string]
     $location = 'C:\dev\terminus-chroma'
+    $slug = [string]$Record.Slug
 
     $promptRow = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $promptRow 'PS ' '' ''
+    Add-ChromaTextSegment $promptRow 'PS ' $foreground ''
     Add-ChromaTextSegment $promptRow $location $foreground ''
     if ($Record.Preset -ceq 'pathAndBranch') {
-        Add-ChromaTextSegment $promptRow ' [' '' ''
+        Add-ChromaTextSegment $promptRow ' [' $foreground ''
         Add-ChromaTextSegment $promptRow 'main' $cyan ''
-        Add-ChromaTextSegment $promptRow ']' '' ''
-        Add-ChromaTextSegment $promptRow '>' '' ''
-        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background -Plain:$Plain -Width $width
+        Add-ChromaTextSegment $promptRow '] ' $foreground ''
+        Add-ChromaTextSegment $promptRow '>' $foreground ''
+        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background $foreground -Plain:$Plain -Width $width
     }
     elseif ($Record.Preset -ceq 'twoLine') {
-        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background -Plain:$Plain -Width $width
+        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background $foreground -Plain:$Plain -Width $width
         $chevron = New-Object System.Collections.Generic.List[psobject]
-        Add-ChromaTextSegment $chevron '>' '' ''
-        Add-ChromaPreviewRow $lines $chevron.ToArray() $background -Plain:$Plain -Width $width
+        Add-ChromaTextSegment $chevron '>' $foreground ''
+        Add-ChromaPreviewRow $lines $chevron.ToArray() $background $foreground -Plain:$Plain -Width $width
     }
     else {
-        Add-ChromaTextSegment $promptRow '>' '' ''
-        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background -Plain:$Plain -Width $width
+        Add-ChromaTextSegment $promptRow ' >' $foreground ''
+        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background $foreground -Plain:$Plain -Width $width
     }
 
     $command = New-Object System.Collections.Generic.List[psobject]
@@ -298,82 +402,77 @@ function Get-ChromaPreviewLines {
     Add-ChromaTextSegment $command '12' $numberHex ''
     Add-ChromaTextSegment $command ' ' '' ''
     Add-ChromaTextSegment $command '}' $operatorHex ''
-    Add-ChromaPreviewRow $lines $command.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $command.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $inline = New-Object System.Collections.Generic.List[psobject]
     $inlineHex = Get-ChromaPreviewTokenHex -TokenColors $tokenColors -Palette $colors -Token 'InlinePrediction'
     Add-ChromaTextSegment $inline 'Get-Ch' $commandHex ''
     Add-ChromaTextSegment $inline 'ildItem' $inlineHex ''
-    Add-ChromaPreviewRow $lines $inline.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $inline.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $comment = New-Object System.Collections.Generic.List[psobject]
     $commentHex = Get-ChromaPreviewTokenHex -TokenColors $tokenColors -Palette $colors -Token 'Comment'
     Add-ChromaTextSegment $comment '# cached theme' $commentHex ''
-    Add-ChromaPreviewRow $lines $comment.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $comment.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $gitHead = New-Object System.Collections.Generic.List[psobject]
     Add-ChromaTextSegment $gitHead 'Changes to be committed:' $foreground ''
-    Add-ChromaPreviewRow $lines $gitHead.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $gitHead.ToArray() $background $foreground -Plain:$Plain -Width $width
     $staged = New-Object System.Collections.Generic.List[psobject]
     Add-ChromaTextSegment $staged '  new file:   ' $foreground ''
     Add-ChromaTextSegment $staged 'src/Ready.ps1' $green ''
-    Add-ChromaPreviewRow $lines $staged.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $staged.ToArray() $background $foreground -Plain:$Plain -Width $width
     $dirtyHead = New-Object System.Collections.Generic.List[psobject]
     Add-ChromaTextSegment $dirtyHead 'Changes not staged for commit:' $foreground ''
-    Add-ChromaPreviewRow $lines $dirtyHead.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $dirtyHead.ToArray() $background $foreground -Plain:$Plain -Width $width
     $unstaged = New-Object System.Collections.Generic.List[psobject]
     Add-ChromaTextSegment $unstaged '  modified:   ' $foreground ''
     Add-ChromaTextSegment $unstaged 'src/Theme.ps1' $red ''
-    Add-ChromaPreviewRow $lines $unstaged.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $unstaged.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $mode = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $mode 'd----  ' '' ''
+    Add-ChromaTextSegment $mode 'd----  ' $brightBlack ''
     Add-ChromaTextSegment $mode 'src' $foreground ''
-    Add-ChromaPreviewRow $lines $mode.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $mode.ToArray() $background $foreground -Plain:$Plain -Width $width
     $file = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $file '-a---  ' '' ''
+    Add-ChromaTextSegment $file '-a---  ' $brightBlack ''
     Add-ChromaTextSegment $file 'Ready.ps1' $foreground ''
-    Add-ChromaPreviewRow $lines $file.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $file.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $selection = New-Object System.Collections.Generic.List[psobject]
     $selectionHex = Get-ChromaPreviewTokenHex -TokenColors $tokenColors -Palette $colors -Token 'Selection'
-    Add-ChromaTextSegment $selection 'preview ' '' ''
-    Add-ChromaTextSegment $selection 'ember' $foreground $selectionHex
-    Add-ChromaPreviewRow $lines $selection.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaTextSegment $selection 'preview ' $foreground ''
+    Add-ChromaTextSegment $selection $slug $foreground $selectionHex
+    Add-ChromaPreviewRow $lines $selection.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $picked = New-Object System.Collections.Generic.List[psobject]
     $pickedBg = Get-ChromaPreviewTokenHex -TokenColors $tokenColors -Palette $colors -Token 'ListPredictionSelected'
     $pickedFg = Get-ChromaPreviewTokenHex -TokenColors $tokenColors -Palette $colors -Token 'ListPrediction'
-    Add-ChromaTextSegment $picked '> chroma preview cyberpunk   ' $foreground $pickedBg
+    Add-ChromaTextSegment $picked ('> chroma preview ' + $slug + ' ') $foreground $pickedBg
     Add-ChromaTextSegment $picked '[History]' $pickedFg $pickedBg
-    Add-ChromaPreviewRow $lines $picked.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $picked.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $errorRow = New-Object System.Collections.Generic.List[psobject]
     $errorHex = Get-ChromaPreviewTokenHex -TokenColors $tokenColors -Palette $colors -Token 'Error'
     Add-ChromaTextSegment $errorRow (Get-ChromaSampleErrorText) $errorHex ''
-    Add-ChromaPreviewRow $lines $errorRow.ToArray() $background -Plain:$Plain -Width $width
-
-    $success = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $success 'True' $green ''
-    Add-ChromaPreviewRow $lines $success.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $errorRow.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $contrast = Get-ChromaContrastRatioText -Foreground $foreground -Background $background
     $footerText = $Record.Name + '  -  chroma apply ' + $Record.Slug + '  -  ' + $Record.Tone + '  -  bg ' + $background + ' fg ' + $foreground + '  (contrast:' + $contrast + ')'
     $footer = New-Object System.Collections.Generic.List[psobject]
     Add-ChromaTextSegment $footer $footerText $foreground ''
-    Add-ChromaPreviewRow $lines $footer.ToArray() $background -Plain:$Plain -Width $width
+    Add-ChromaPreviewRow $lines $footer.ToArray() $background $foreground -Plain:$Plain -Width $width
 
-    $pack = 78
-    if ($width -gt 0 -and $width -lt 80) {
-        $pack = $width - 1
-        if ($pack -lt 24) { $pack = 24 }
-    }
+    $pack = $width - 1
+    if ($pack -lt 24) { $pack = 24 }
     $legendRows = Get-ChromaLegendRows -Colors $colors -MaxWidth $pack
     foreach ($row in $legendRows) {
         if ($Plain) {
             $labels = New-Object System.Collections.Generic.List[string]
-            foreach ($item in @($row)) { $labels.Add([string]$item.Label) }
-            $lines.Add([string]::Join('  ', $labels.ToArray()))
+            foreach ($item in @($row)) { [void]$labels.Add([string]$item.Label) }
+            $joined = [string]::Join('  ', $labels.ToArray())
+            $wrapped = Format-ChromaPaintedLine -Segments @((New-ChromaSegment -Text $joined -Foreground $foreground -Background '')) -Plain -Width $width
+            foreach ($piece in @($wrapped -split "`n")) { [void]$lines.Add([string]$piece) }
         }
         else {
             $segments = New-Object System.Collections.Generic.List[psobject]
@@ -385,10 +484,13 @@ function Get-ChromaPreviewLines {
                 Add-ChromaTextSegment $segments ($tick + '  ') (Get-ChromaTickHex $item.Hex) $item.Hex
                 Add-ChromaTextSegment $segments (' ' + $item.Label) $foreground ''
             }
-            Add-ChromaPreviewRow $lines $segments.ToArray() $background -Plain:$false -Width $width
+            Add-ChromaPreviewRow $lines $segments.ToArray() $background $foreground -Plain:$false -Width $width
         }
     }
 
-    $lines.Add((Format-ChromaPreviewSwatchLine -Colors $colors -Background $background -Plain:$Plain -Width $width))
+    $swatchText = Format-ChromaPreviewSwatchLine -Colors $colors -Background $background -Plain:$Plain -Width $width
+    foreach ($swatchLine in @($swatchText -split "`n")) {
+        if ($swatchLine) { [void]$lines.Add($swatchLine) }
+    }
     return ,$lines.ToArray()
 }

@@ -60,7 +60,7 @@ An installed theme wins over a bundled theme with the same slug. Apply does not 
 
 ## chroma list
 
-`chroma list` prints one line per theme, dark themes first and then light themes, sorted by slug inside each group. The line is a marker, the slug, the name, the tone, and the 16-color swatch. The description is indented under that line. `*` marks the active theme. Property names are not colored.
+`chroma list` prints one entry per theme, dark themes first and then light themes, sorted by slug inside each group. The entry is a marker, the slug, the name, the tone, and the 16-color swatch. When that row would be wider than the window, the swatch moves to the next line, indented two spaces. The description is indented under that and wraps on word boundaries. `*` marks the active theme. Property names are not colored.
 
 ```text
   ember           Ember           dark  [16 chips]
@@ -70,11 +70,11 @@ An installed theme wins over a bundled theme with the same slug. Apply does not 
   Crisp cool white with slate ink and clear ice-blue accents.
 ```
 
-Each chip is 3 cells wide with a 1-cell gap. The gap before `brightBlack` is two cells. One cell of each chip is a tick: near-black on a light chip and near-white on a dark chip, so a black chip and a white chip both stay visible. The order is black, red, green, yellow, blue, purple, cyan, white, then the bright variants in that hue order. `#RGB` is expanded by doubling digits.
+Each chip is 3 cells wide with a 1-cell gap. The gap before `brightBlack` is two cells. One cell of each chip is a tick. The tick is `#141414` or `#F5F5F5`, whichever has higher contrast against that chip, so a black chip and a white chip both stay visible. The order is black, red, green, yellow, blue, purple, cyan, white, then the bright variants in that hue order. `#RGB` is expanded by doubling digits.
 
 `Get-ChromaTheme` returns the same records as objects. Those objects, and `chroma list -Json`, contain hex colors and no escape sequences. The default format view prints the same slug, name, tone, and description layout and hides `Document`, `Path`, and the color dictionary.
 
-When `[Console]::IsOutputRedirected` is true, the command is piped (`chroma list | Select-String ember`, or `chroma list > themes.txt`), or `$env:NO_COLOR` is set, the listing is plain text. Plain chips are hex codes. Escape sequences are built with `[char]27`. On a window narrower than 80 columns, list lines are not padded to the end of the line.
+When `[Console]::IsOutputRedirected` is true, the command is piped (`chroma list | Select-String ember`, or `chroma list > themes.txt`), or `$env:NO_COLOR` is set, the listing is plain text. Plain chips are hex codes, two rows of eight. Escape sequences are built with `[char]27`. Plain rows follow the same width rule: the swatch drops to the next indented line when the slug row would exceed the window.
 
 `chroma list` takes no extra argument.
 
@@ -106,17 +106,17 @@ When `[Console]::IsOutputRedirected` is true, the command is piped (`chroma list
 
 `chroma preview <slug>` paints a canned session in the theme's colors. It does not apply the theme, run `git`, or run a failing command. The painted location is `C:\dev\terminus-chroma`. `pathAndBranch` uses the canned branch `main`.
 
-Every sample line is painted with the theme background, then reset, so the next prompt does not keep that background. On a window at least 80 columns wide, a line shorter than the window is filled with erase-in-line. Narrower windows are not filled, so the fill cannot wrap into an extra colored row.
+Every sample line is painted with the theme background. A line wider than the window is split into pieces narrower than the window. Each piece restores the theme background, erases to the end of the line, and resets, so a selection or list-prediction background stops at its text and the next prompt does not keep the theme background.
 
-The prompt uses the theme foreground for the path, cyan for the branch, and the terminal's default foreground for `>`. A command line is tokenized with `prompt.psReadLine.colors`. A token the theme omits (Paper Lantern has no `InlinePrediction`) falls back to a palette slot: command to blue, parameter to cyan, string to green, variable to purple, operator to foreground, number to yellow, comment and inline prediction to brightBlack, and error to red. The sample also includes a comment, a git status (staged in green, modified in red), a short directory listing, a selection background, a list-prediction row, a success line, and this error line, which fits in 80 columns:
+The prompt uses the theme foreground for `PS`, the path, the brackets, and `>`. `pathAndBranch` shows the branch in cyan with a space before the chevron: `[main] >`. Directory mode bits (`d----`, `-a---`) use `brightBlack`. Preview does not emit SGR 39. A command line is tokenized with `prompt.psReadLine.colors`. A token the theme omits (Paper Lantern has no `InlinePrediction`) falls back to a palette slot: command to blue, parameter to cyan, string to green, variable to purple, operator to foreground, number to yellow, comment and inline prediction to brightBlack, and error to red. The sample also includes a comment, a git status (staged in green, modified in red), a short directory listing, a selection of the theme slug, a list-prediction row for `chroma preview <slug>`, and this error line, which fits in 80 columns:
 
 ```text
 Get-Nope : The term 'Get-Nope' is not recognized.
 ```
 
-The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. Under that are labeled chips (slot name and hex), and the preview ends with the 16-color swatch strip.
+The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. A footer wider than the window continues on the next painted row. Under that are labeled chips (slot name and hex), wrapped so the row stays within the window, and the preview ends with the 16-color swatch strip.
 
-Plain output follows the same rules as `chroma list`: a redirected stream, a pipeline, or `NO_COLOR` prints the text with no escape sequences.
+Plain output follows the same rules as `chroma list`: a redirected stream, a pipeline, or `NO_COLOR` prints the text with no escape sequences. The plain swatch is two rows of eight hex colors, the normal slots and then the bright slots, so neither row wraps in an 80-column window.
 
 ```json
 {
@@ -170,11 +170,13 @@ PowerShell profiles are the inbox profile named `Windows PowerShell` (or its wel
 
 `-CurrentOnly` uses Windows PowerShell when the session is desktop (`PSEdition Desktop`, Windows PowerShell 5.1, or `CHROMA_EDITION=Desktop`). Otherwise it uses PowerShell 7.
 
-The profile file gets one line. When `Chroma` is already on `PSModulePath` the line uses the module name, so moving the install does not break the next session. Otherwise it uses the absolute path of `Chroma.psd1`. `-ErrorAction SilentlyContinue` keeps a missing module from failing every prompt.
+The profile file gets one line. When `Chroma` is already on `PSModulePath` the line uses the module name, so moving the install does not break the next session. Otherwise it uses the absolute path of `Chroma.psd1`. `-PassThru` with `-ErrorAction SilentlyContinue` means a missing module does not run `Import-ChromaSession` and does not write an error.
 
 ```powershell
-Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession # chroma:active
+if (Import-Module Chroma -PassThru -ErrorAction SilentlyContinue) { Import-ChromaSession } # chroma:active
 ```
+
+A later apply replaces an older marked line, including `Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession # chroma:active`, and records the new line and file hash. Undo removes the line only when both still match that record.
 
 A new Windows PowerShell profile is created as UTF-8 with a BOM. An existing profile keeps the BOM it already had. Writes go to a temporary file in the same directory and then replace the target. If a write fails, Chroma restores the files it already changed, deletes images copied for that apply, removes a new state file, and exits 3. The message says that no changes were written.
 

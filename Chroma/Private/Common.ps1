@@ -229,11 +229,28 @@ function Get-ChromaRelativeLuminance {
     return $sum
 }
 
+function Get-ChromaContrastRatio {
+    param([string]$Foreground, [string]$Background)
+    $first = Get-ChromaRelativeLuminance (ConvertTo-ChromaRgb $Foreground)
+    $second = Get-ChromaRelativeLuminance (ConvertTo-ChromaRgb $Background)
+    $lighter = $first
+    $darker = $second
+    if ($second -gt $first) {
+        $lighter = $second
+        $darker = $first
+    }
+    return ($lighter + 0.05) / ($darker + 0.05)
+}
+
 function Get-ChromaTickHex {
     param([string]$Hex)
-    $lum = Get-ChromaRelativeLuminance (ConvertTo-ChromaRgb $Hex)
-    if ($lum -gt 0.5) { return '#141414' }
-    return '#F5F5F5'
+    # Mid chips sit near 2:1 either way. Take the candidate that actually contrasts more.
+    $dark = '#141414'
+    $light = '#F5F5F5'
+    $darkRatio = Get-ChromaContrastRatio -Foreground $dark -Background $Hex
+    $lightRatio = Get-ChromaContrastRatio -Foreground $light -Background $Hex
+    if ($darkRatio -gt $lightRatio) { return $dark }
+    return $light
 }
 
 function Format-ChromaSwatch {
@@ -250,9 +267,11 @@ function Format-ChromaSwatch {
         $hex = [string](Get-ChromaDictValue $Colors $key)
         if (-not $hex) { $hex = '#000000' }
         if ($Plain) {
-            if ($index -gt 0) {
+            if ($index -eq 8) {
+                $null = $sb.Append("`n")
+            }
+            elseif ($index -gt 0) {
                 $null = $sb.Append(' ')
-                if ($key -ceq 'brightBlack') { $null = $sb.Append(' ') }
             }
             $null = $sb.Append($hex)
         }
@@ -279,7 +298,6 @@ function Format-ChromaSwatch {
     if (-not $Plain) {
         if ($RestoreBackground) {
             $null = $sb.Append((Format-ChromaBackground $RestoreBackground))
-            $null = $sb.Append($esc + '[39m')
         }
         else {
             $null = $sb.Append($esc + '[0m')
@@ -394,12 +412,94 @@ function Read-ChromaUtf8File {
     return [pscustomobject]@{ Text = $text; Bom = $bom }
 }
 
+function Get-ChromaWindowsFinalPath {
+    param([string]$Path)
+    if (-not ('ChromaNativePath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ChromaNativePath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(IntPtr handle, StringBuilder path, uint size, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+    public static string Final(string path) {
+        IntPtr handle = CreateFileW(path, 0x80000000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) return null;
+        try {
+            StringBuilder sb = new StringBuilder(4096);
+            uint n = GetFinalPathNameByHandleW(handle, sb, 4096, 0);
+            if (n == 0 || n >= 4096) return null;
+            string result = sb.ToString();
+            if (result.StartsWith("\\\\?\\")) result = result.Substring(4);
+            return result;
+        }
+        finally {
+            CloseHandle(handle);
+        }
+    }
+}
+'@
+    }
+    try { return [ChromaNativePath]::Final($Path) }
+    catch { return $null }
+}
+
+function Resolve-ChromaFileTarget {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $Path }
+    $seen = @{}
+    $current = $Path
+    for ($hop = 0; $hop -lt 32; $hop++) {
+        if ($seen.ContainsKey($current)) { return $current }
+        $seen[$current] = $true
+        $item = Get-Item -LiteralPath $current -Force
+        $isLink = $false
+        $linkProp = $item.PSObject.Properties['LinkType']
+        if ($linkProp -and $linkProp.Value) { $isLink = $true }
+        if (-not $isLink -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            $isLink = $true
+        }
+        if (-not $isLink) { return $current }
+        $target = $null
+        $targetProp = $item.PSObject.Properties['Target']
+        if ($targetProp -and $targetProp.Value) {
+            $target = [string]@($targetProp.Value)[0]
+        }
+        if (-not $target) {
+            try {
+                $resolved = [System.IO.File]::ResolveLinkTarget($current, $true)
+                if ($resolved) { return $resolved.FullName }
+            }
+            catch { }
+        }
+        if (-not $target -and (Test-ChromaWindows)) {
+            $target = Get-ChromaWindowsFinalPath $current
+            if ($target -and ($target -ceq $item.FullName)) { return $current }
+        }
+        if (-not $target) { return $current }
+        if (-not [System.IO.Path]::IsPathRooted($target)) {
+            $parent = Split-Path -Parent $item.FullName
+            if (-not $parent) { $parent = (Get-Location).Path }
+            $target = [System.IO.Path]::GetFullPath((Join-Path $parent $target))
+        }
+        if ($target -ceq $current) { return $current }
+        $current = $target
+    }
+    return $current
+}
+
 function Write-ChromaUtf8File {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text,
         [bool]$Bom = $false
     )
+    # Replace on a symlink swaps the link for a regular file. Write the target instead.
+    $Path = Resolve-ChromaFileTarget $Path
     $dir = Split-Path -Parent $Path
     if (-not $dir) { $dir = (Get-Location).Path }
     if (-not (Test-Path -LiteralPath $dir)) {

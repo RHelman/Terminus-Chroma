@@ -150,7 +150,7 @@ Hex form, same as Windows Terminal's `Color` definition:
 
 On apply, Chroma writes a `schemes` entry whose properties are exactly the color keys present in the file, plus `name` set to `Chroma - <metadata.name>`. Omitted `cursorColor` or `selectionBackground` are omitted on the scheme, and Windows Terminal keeps its own default for that property. Required keys are always written.
 
-`chroma list` prints the sixteen ANSI keys as a swatch strip, in this order: `black`, `red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `white`, then the eight `bright*` keys in that same hue order. Each chip is three cells wide, with a one-cell gap and a wider gap before `brightBlack`. One cell is a tick, near-black on a light chip and near-white on a dark chip. `#RGB` is expanded by doubling digits before it is shown. Dark themes are listed before light themes. The description is indented under the slug line.
+`chroma list` prints the sixteen ANSI keys as a swatch strip, in this order: `black`, `red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `white`, then the eight `bright*` keys in that same hue order. Each chip is three cells wide, with a one-cell gap and a wider gap before `brightBlack`. One cell is a tick, `#141414` or `#F5F5F5`, whichever contrasts more with that chip. `#RGB` is expanded by doubling digits before it is shown. Dark themes are listed before light themes. The swatch stays on the slug line when the row fits in the window, and moves to the next indented line when it does not. The description is indented under that and wraps on word boundaries.
 
 ## appearance
 
@@ -257,10 +257,10 @@ The branch name comes from a fixed git invocation inside the module, not from th
 Apply updates the prompt function in the current session. By default it also writes exactly one marked line into `$PROFILE` for both Windows PowerShell 5.1 and PowerShell 7, so a new session of either edition loads the active theme from Chroma's state file. `-CurrentOnly` writes only the `$PROFILE` of the edition that invoked `chroma`. The line imports this module and calls `Import-ChromaSession`. The slug and the colors stay in state. Theme text is not part of the profile script:
 
 ```powershell
-Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession # chroma:active
+if (Import-Module Chroma -PassThru -ErrorAction SilentlyContinue) { Import-ChromaSession } # chroma:active
 ```
 
-If `Chroma` is not on `PSModulePath`, the line uses the absolute path of `Chroma.psd1` and the same `-ErrorAction SilentlyContinue`. A missing module does not fail the prompt.
+If `Chroma` is not on `PSModulePath`, the line uses the absolute path of `Chroma.psd1` inside the same `if (Import-Module -Name '...' -PassThru -ErrorAction SilentlyContinue)` guard. A missing module does not call `Import-ChromaSession` and does not fail the prompt. Apply replaces an older marked line and updates the recorded line and hash so undo can remove it.
 
 A later apply replaces that line. It does not add a second one. `chroma undo` (`Restore-ChromaTheme`) removes the line when it still matches the line Chroma wrote, and restores the previous prompt function in the current session. If the user has edited the line, undo leaves it and warns.
 
@@ -279,12 +279,13 @@ A later apply replaces that line. It does not add a second one. `chroma undo` (`
 
 `chroma preview` paints a canned session. It does not run `git status` and it does not run a failing command. Each sample line uses the theme background and then resets.
 
-1. A sample prompt in the layout preset (or `classic` when the theme has no preset). The path uses `foreground`, the branch uses `cyan`, and `>` uses the terminal default foreground.
+1. A sample prompt in the layout preset (or `classic` when the theme has no preset). `PS`, the path, the brackets, and `>` use `foreground`. The branch uses `cyan`. `pathAndBranch` is `[main] >`.
 2. A tokenized command. Token colors come from `prompt.psReadLine.colors`. A missing token falls back to a palette slot, so a theme that omits `InlinePrediction` still previews that token in `brightBlack`.
-3. A sample `git status` listing. Staged paths use `green`. Modified, unstaged paths use `red`.
-4. A short error line that fits in 80 columns. The text uses `prompt.psReadLine.colors.Error` when set, and `red` otherwise.
+3. A sample `git status` listing. Staged paths use `green`. Modified, unstaged paths use `red`. Directory mode bits use `brightBlack`.
+4. A selection of the current theme slug, and a list-prediction row for `chroma preview <slug>`. Those backgrounds cover only their text.
+5. A short error line that fits in 80 columns. The text uses `prompt.psReadLine.colors.Error` when set, and `red` otherwise.
 
-The preview ends with a footer, labeled chips, and the 16-color swatch. Redirected output, a pipeline, and `NO_COLOR` print the same text with no escape sequences.
+Preview does not use SGR 39. Lines wider than the window are split, and each piece restores the theme background before erase-in-line. The preview ends with a footer, labeled chips, and the 16-color swatch. Redirected output, a pipeline, and `NO_COLOR` print the same text with no escape sequences.
 
 Preview does not change the font, opacity, acrylic, or background image. Those are Windows Terminal profile settings and show up after `chroma apply`, when Windows Terminal reloads `settings.json`.
 

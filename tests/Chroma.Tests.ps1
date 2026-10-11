@@ -567,30 +567,54 @@ Describe 'list and preview presentation' {
         $shownText | Should -Match '#1A1311'
         $shownText | Should -Match '#F1E3D3'
         $shownText | Should -Match 'C:\\dev\\terminus-chroma'
-        $shownText | Should -Match '\[main\]'
+        $shownText | Should -Match '\[main\] >'
         foreach ($key in @('black', 'red', 'green', 'yellow', 'blue', 'purple', 'cyan', 'white', 'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightPurple', 'brightCyan', 'brightWhite')) {
             ($shownText -cmatch ('(?<![A-Za-z])' + [regex]::Escape($key) + ' #')) | Should -BeTrue
         }
         $errorLine = @($shown | Where-Object { $_ -like '*Get-Nope*' })[0]
         $visible = [regex]::Replace([string]$errorLine, ([string][char]27 + '\[[0-9;]*[A-Za-z]'), '')
         $visible.Length | Should -BeLessOrEqual 80
+        foreach ($shownLine in $shown) {
+            $shownVisible = [regex]::Replace([string]$shownLine, ([string][char]27 + '\[[0-9;]*[A-Za-z]'), '')
+            $shownVisible.Trim() | Should -Not -Be 'True'
+            $shownVisible.Trim() | Should -Not -Be 'False'
+        }
         $last = [string]$shown[-1]
-        $lastVisible = [regex]::Replace($last, ([string][char]27 + '\[[0-9;]*[A-Za-z]'), '')
-        (($lastVisible -match '#2A201C') -or $last.Contains([string][char]0x258C)) | Should -BeTrue
+        $tail = (@($shown | Select-Object -Last 2) -join "`n")
+        $tailVisible = [regex]::Replace($tail, ([string][char]27 + '\[[0-9;]*[A-Za-z]'), '')
+        $coloredStrip = $last.Contains([string][char]0x258C)
+        $plainStrip = ($tailVisible -match '#2A201C') -and ($tailVisible -match '#8F7A6A')
+        ($coloredStrip -or $plainStrip) | Should -BeTrue
         $shownText.IndexOf('chroma apply ember') | Should -BeLessThan ($shownText.Length - $last.Length)
 
         InModuleScope Chroma {
             $ember = Resolve-ChromaThemeRecord -Slug 'ember'
-            $lines = Get-ChromaPreviewLines -Record $ember -Plain:$false
+            $esc = [string][char]27
+            $lines = Get-ChromaPreviewLines -Record $ember -Plain:$false -Width 80
             $text = $lines -join "`n"
-            $lines[0] | Should -Match '\[39m'
+            $text | Should -Not -Match '\[39m'
+            $visibleFirst = [regex]::Replace([string]$lines[0], ($esc + '\[[0-9;]*[A-Za-z]'), '')
+            $visibleFirst | Should -Be 'PS C:\dev\terminus-chroma [main] >'
             $lines[0] | Should -Match '38;2;111;199;184'
             $lines[0] | Should -Match '38;2;241;227;211'
             $lines[0] | Should -Match '48;2;26;19;17'
-            $lines[0].EndsWith([string][char]27 + '[0m') | Should -BeTrue
+            $lines[0].EndsWith($esc + '[48;2;26;19;17m' + $esc + '[K' + $esc + '[0m') | Should -BeTrue
             $text | Should -Match '38;2;134;170;224'
+            $text | Should -Match '38;2;143;122;106'
+            $text | Should -Match 'd----'
             ([regex]::Matches([string]$lines[-1], [string][char]0x258C)).Count | Should -Be 16
             $text.IndexOf('chroma apply ember') | Should -BeLessThan $text.LastIndexOf([string][char]0x258C)
+            $visiblePreview = [regex]::Replace($text, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+            $visiblePreview | Should -Match 'preview ember'
+            $visiblePreview | Should -Match '> chroma preview ember \[History\]'
+            $visiblePreview | Should -Not -Match 'cyberpunk'
+            $visiblePreview | Should -Not -Match '(?m)^True$'
+            $visiblePreview | Should -Not -Match '(?m)^False$'
+            $selectionLine = @($lines | Where-Object { ([regex]::Replace([string]$_, ($esc + '\[[0-9;]*[A-Za-z]'), '')).TrimEnd() -eq 'preview ember' })[0]
+            $selectionLine | Should -Not -BeNullOrEmpty
+            $selectionLine | Should -Match '48;2;63;42;30'
+            $selectionLine | Should -Not -Match ([regex]::Escape('48;2;63;42;30m' + $esc + '[K'))
+            $selectionLine.EndsWith($esc + '[48;2;26;19;17m' + $esc + '[K' + $esc + '[0m') | Should -BeTrue
 
             $lantern = Resolve-ChromaThemeRecord -Slug 'paper-lantern'
             $promptNode = Get-ChromaDictValue $lantern.Document 'prompt'
@@ -604,8 +628,20 @@ Describe 'list and preview presentation' {
             $swatch | Should -Match '38;2;245;245;245'
             $swatch | Should -Match '38;2;20;20;20'
             $plainSwatch = Format-ChromaSwatch -Colors $ember.Colors -Plain
-            $plainSwatch | Should -Match '#D9C9B6  #8F7A6A'
             $plainSwatch | Should -Not -Match ([char]27)
+            $plainRows = @($plainSwatch -split "`n")
+            $plainRows.Count | Should -Be 2
+            @($plainRows[0].Split(' ')).Count | Should -Be 8
+            @($plainRows[1].Split(' ')).Count | Should -Be 8
+            $plainRows[0].Length | Should -BeLessOrEqual 80
+            $plainRows[1].Length | Should -BeLessOrEqual 80
+            $plainRows[0] | Should -Match '^#2A201C '
+            $plainRows[1] | Should -Match '^#8F7A6A '
+            $plainPreview = Get-ChromaPreviewLines -Record $ember -Plain
+            foreach ($previewLine in $plainPreview) {
+                $previewLine.Trim() | Should -Not -Be 'True'
+                $previewLine.Trim() | Should -Not -Be 'False'
+            }
 
             $coloredLine = Format-ChromaThemeLine -Record $ember -Color
             $coloredLine.IndexOf([char]27) | Should -BeGreaterThan $coloredLine.IndexOf('Ember')
@@ -613,13 +649,86 @@ Describe 'list and preview presentation' {
 
             $segments = New-Object System.Collections.Generic.List[psobject]
             Add-ChromaTextSegment $segments 'hi' '#FFFFFF' ''
-            $narrow = Format-ChromaPaintedLine -Segments $segments.ToArray() -BackgroundHex '#112233' -Plain:$false -Width 40
-            $wide = Format-ChromaPaintedLine -Segments $segments.ToArray() -BackgroundHex '#112233' -Plain:$false -Width 120
-            $narrow | Should -Not -Match '\[K'
-            $narrow | Should -Match '\[0m$'
-            $wide | Should -Match '\[K'
-            $wide | Should -Match '\[0m$'
+            $ending = (Format-ChromaBackground '#112233') + $esc + '[K' + $esc + '[0m'
+            $narrow = Format-ChromaPaintedLine -Segments $segments.ToArray() -BackgroundHex '#112233' -DefaultForeground '#FFFFFF' -Plain:$false -Width 40
+            $wide = Format-ChromaPaintedLine -Segments $segments.ToArray() -BackgroundHex '#112233' -DefaultForeground '#FFFFFF' -Plain:$false -Width 120
+            $narrow.EndsWith($ending) | Should -BeTrue
+            $wide.EndsWith($ending) | Should -BeTrue
+            $narrow | Should -Not -Match '\[39m'
+            $longSegments = New-Object System.Collections.Generic.List[psobject]
+            Add-ChromaTextSegment $longSegments ('x' * 100) '#FFFFFF' ''
+            $wrapped = Format-ChromaPaintedLine -Segments $longSegments.ToArray() -BackgroundHex '#112233' -DefaultForeground '#FFFFFF' -Width 80
+            $wrappedParts = @($wrapped -split "`n")
+            $wrappedParts.Count | Should -BeGreaterThan 1
+            foreach ($wrappedPart in $wrappedParts) {
+                $wrappedPart.EndsWith($ending) | Should -BeTrue
+                ([regex]::Replace($wrappedPart, ($esc + '\[[0-9;]*[A-Za-z]'), '')).Length | Should -BeLessThan 80
+            }
             $text | Should -Not -Match 'PSStyle'
+
+            foreach ($hex in @('#000000', '#FFFFFF', '#808080', '#2A201C', '#FFF6EA', '#8F7A6A', '#F1E3D3')) {
+                $tick = Get-ChromaTickHex $hex
+                @('#141414', '#F5F5F5') | Should -Contain $tick
+                $chosen = Get-ChromaContrastRatio -Foreground $tick -Background $hex
+                $otherHex = '#141414'
+                if ($tick -ceq '#141414') { $otherHex = '#F5F5F5' }
+                $other = Get-ChromaContrastRatio -Foreground $otherHex -Background $hex
+                $chosen | Should -BeGreaterOrEqual $other
+            }
+        }
+    }
+
+    It 'keeps preview and list lines inside 80 and 120 columns' {
+        InModuleScope Chroma {
+            $esc = [string][char]27
+            $slugs = @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'linen', 'glacier', 'harbor-night', 'paper-lantern')
+            foreach ($width in @(80, 120)) {
+                foreach ($slug in $slugs) {
+                    $record = Resolve-ChromaThemeRecord -Slug $slug
+                    $record | Should -Not -BeNullOrEmpty
+                    foreach ($plainFlag in @($false, $true)) {
+                        $preview = Get-ChromaPreviewLines -Record $record -Plain:$plainFlag -Width $width
+                        $blob = @($preview) -join "`n"
+                        if (-not $plainFlag) { $blob | Should -Not -Match '\[39m' }
+                        foreach ($line in @($preview)) {
+                            foreach ($part in @([string]$line -split "`n")) {
+                                $visible = [regex]::Replace($part, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                                $visible.Length | Should -BeLessOrEqual $width
+                                $visible.Trim() | Should -Not -Be 'True'
+                                $visible.Trim() | Should -Not -Be 'False'
+                            }
+                        }
+                        $visibleBlob = [regex]::Replace($blob, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                        $visibleBlob | Should -Match ('preview ' + [regex]::Escape($slug))
+                        $visibleBlob | Should -Match ('chroma preview ' + [regex]::Escape($slug) + ' \[History\]')
+                    }
+                    foreach ($colorFlag in @($false, $true)) {
+                        $wantPlain = [bool]$colorFlag
+                        $listed = Format-ChromaThemeLine -Record $record -Plain:$wantPlain -Color:(-not $wantPlain) -Width $width
+                        foreach ($part in @($listed -split "`n")) {
+                            $visible = [regex]::Replace([string]$part, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                            $visible.Length | Should -BeLessOrEqual $width
+                        }
+                        $described = Format-ChromaThemeDescription -Record $record -Width $width
+                        $describedParts = @($described -split "`n")
+                        $rejoined = [string]::Join(' ', @($describedParts | ForEach-Object { $_.Trim() }))
+                        $rejoined | Should -Be ([string]$record.Description)
+                        foreach ($part in $describedParts) {
+                            ([string]$part).Length | Should -BeLessOrEqual $width
+                        }
+                    }
+                }
+            }
+            $ember = Resolve-ChromaThemeRecord -Slug 'ember'
+            $narrowList = @((Format-ChromaThemeLine -Record $ember -Color -Width 80) -split "`n")
+            $narrowList.Count | Should -BeGreaterThan 1
+            ([regex]::Replace($narrowList[0], ($esc + '\[[0-9;]*[A-Za-z]'), '')) | Should -Not -Match ([string][char]0x258C)
+            ([regex]::Replace($narrowList[1], ($esc + '\[[0-9;]*[A-Za-z]'), '')) | Should -Match ([string][char]0x258C)
+            $wideList = @((Format-ChromaThemeLine -Record $ember -Color -Width 120) -split "`n")
+            $wideList.Count | Should -Be 1
+            $cyber = Resolve-ChromaThemeRecord -Slug 'cyberpunk'
+            @((Format-ChromaThemeDescription -Record $cyber -Width 80) -split "`n").Count | Should -BeGreaterThan 1
+            @((Format-ChromaThemeDescription -Record $cyber -Width 120) -split "`n").Count | Should -Be 1
         }
     }
 }
@@ -668,7 +777,7 @@ Describe 'apply restores the original setup' {
 
     It 'keeps a UTF-8 BOM and non-ASCII profile text' {
         $utf8Bom = New-Object System.Text.UTF8Encoding $true
-        $original = "# Profil de José — café`nSet-Alias ll Get-ChildItem`n"
+        $original = "# Profil de Jos$([char]0x00E9) $([char]0x2014) caf$([char]0x00E9)`nSet-Alias ll Get-ChildItem`n"
         [System.IO.File]::WriteAllText($env:CHROMA_PROFILE_CORE, $original, $utf8Bom)
         $before = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
         $before.Length | Should -BeGreaterThan 55
@@ -766,7 +875,7 @@ Describe 'apply restores the original setup' {
             InModuleScope Chroma {
                 $line = Get-ChromaProfileLine
                 $line | Should -Match 'SilentlyContinue'
-                $line | Should -Match 'Import-ChromaSession # chroma:active'
+                $line | Should -Match 'Import-ChromaSession \} # chroma:active'
                 $line | Should -Match 'Import-Module -Name'
             }
             $root = Join-Path $script:Lab 'module-path'
@@ -776,10 +885,131 @@ Describe 'apply restores the original setup' {
             $env:PSModulePath = $root + [System.IO.Path]::PathSeparator + $saved
             InModuleScope Chroma {
                 $line = Get-ChromaProfileLine
-                $line | Should -Be 'Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession # chroma:active'
+                $line | Should -Be 'if (Import-Module Chroma -PassThru -ErrorAction SilentlyContinue) { Import-ChromaSession } # chroma:active'
+                $line | Should -Match '-PassThru'
             }
         }
         finally {
+            $env:PSModulePath = $saved
+        }
+    }
+
+    It 'migrates an old profile line and undo still removes it' {
+        $original = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        chroma apply ember -Json | Out-Null
+        $oldLine = 'Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession # chroma:active'
+        InModuleScope Chroma -Parameters @{ OldLine = $oldLine } {
+            $path = $env:CHROMA_PROFILE_CORE
+            $current = Get-ChromaProfileLine
+            $file = Read-ChromaUtf8File $path
+            $text = $file.Text.Replace($current, $OldLine)
+            Write-ChromaUtf8File -Path $path -Text $text -Bom $file.Bom
+            $state = Read-ChromaState
+            foreach ($entry in @(Get-ChromaDictValue $state 'files')) {
+                $kind = [string](Get-ChromaDictValue $entry 'kind')
+                $entryPath = [string](Get-ChromaDictValue $entry 'path')
+                if ($kind -cne 'profile' -or $entryPath -cne $path) { continue }
+                $entry['line'] = $OldLine
+                $entry['hash'] = Get-ChromaSha256Text -Text $text -Bom $file.Bom
+            }
+            Write-ChromaState $state
+        }
+        chroma apply ember -Json | Out-Null
+        $migrated = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $migrated | Should -Match 'if \(Import-Module'
+        $migrated | Should -Match '-PassThru'
+        $migrated | Should -Not -Match ([regex]::Escape($oldLine))
+        InModuleScope Chroma {
+            $path = $env:CHROMA_PROFILE_CORE
+            $state = Read-ChromaState
+            $record = Find-ChromaStateFile -State $state -Path $path -Kind 'profile'
+            $line = [string](Get-ChromaDictValue $record 'line')
+            $line | Should -Match '-PassThru'
+            $file = Read-ChromaUtf8File $path
+            $hash = Get-ChromaSha256Text -Text $file.Text -Bom $file.Bom
+            [string](Get-ChromaDictValue $record 'hash') | Should -Be $hash
+            $file.Text | Should -Match ([regex]::Escape($line))
+        }
+        chroma undo -Json | Out-Null
+        $after = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        [Convert]::ToBase64String($original) | Should -Be ([Convert]::ToBase64String($after))
+    }
+
+    It 'writes through a symlink without replacing the link' {
+        $realSettings = Join-Path $script:Lab 'real-settings.json'
+        $linkSettings = Join-Path $script:Lab 'link-settings.json'
+        $realProfile = Join-Path $script:Lab 'real-core.ps1'
+        $linkProfile = Join-Path $script:Lab 'link-core.ps1'
+        [System.IO.File]::Copy($env:CHROMA_SETTINGS_PATH, $realSettings, $true)
+        [System.IO.File]::Copy($env:CHROMA_PROFILE_CORE, $realProfile, $true)
+        try {
+            New-Item -ItemType SymbolicLink -Path $linkSettings -Target $realSettings -ErrorAction Stop | Out-Null
+            New-Item -ItemType SymbolicLink -Path $linkProfile -Target $realProfile -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Set-ItResult -Skipped -Because 'This environment cannot create symbolic links.'
+            return
+        }
+        $savedSettings = $env:CHROMA_SETTINGS_PATH
+        $savedProfile = $env:CHROMA_PROFILE_CORE
+        try {
+            $env:CHROMA_SETTINGS_PATH = $linkSettings
+            $env:CHROMA_PROFILE_CORE = $linkProfile
+            $applied = chroma apply moss -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            $settingsItem = Get-Item -LiteralPath $linkSettings -Force
+            $profileItem = Get-Item -LiteralPath $linkProfile -Force
+            $settingsItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint | Should -Not -Be 0
+            $profileItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint | Should -Not -Be 0
+            (Read-ChromaLabText $realSettings) | Should -Match 'Chroma - Moss'
+            (Read-ChromaLabText $linkSettings) | Should -Match 'Chroma - Moss'
+            (Read-ChromaLabText $realProfile) | Should -Match '-PassThru'
+        }
+        finally {
+            $env:CHROMA_SETTINGS_PATH = $savedSettings
+            $env:CHROMA_PROFILE_CORE = $savedProfile
+        }
+    }
+
+    It 'skips PSReadLine warnings when the host is not interactive' {
+        chroma apply ember -Json | Out-Null
+        InModuleScope Chroma {
+            (Test-ChromaSkipSessionColors -ModuleLoaded $false -Interactive $true) | Should -BeTrue
+            (Test-ChromaSkipSessionColors -ModuleLoaded $true -Interactive $false) | Should -BeTrue
+            (Test-ChromaSkipSessionColors -ModuleLoaded $true -Interactive $true) | Should -BeFalse
+            $savedMinimum = $script:ChromaPsReadLineMinimum
+            $savedOverride = $script:ChromaInteractiveOverride
+            $script:ChromaPsReadLineMinimum = [version]'99.0.0'
+            $script:ChromaInteractiveOverride = $false
+            $record = Resolve-ChromaThemeRecord -Slug 'ember'
+            try {
+                $quiet = @(Update-ChromaSessionColors -Document $record.Document 3>&1 | ForEach-Object { "$_" })
+                ($quiet -join "`n") | Should -Not -Match 'PSReadLine'
+                $script:ChromaInteractiveOverride = $true
+                $loud = @(Update-ChromaSessionColors -Document $record.Document 3>&1 | ForEach-Object { "$_" })
+                ($loud -join "`n") | Should -Match 'PSReadLine 2.0.0'
+            }
+            finally {
+                $script:ChromaPsReadLineMinimum = $savedMinimum
+                $script:ChromaInteractiveOverride = $savedOverride
+            }
+        }
+    }
+
+    It 'ignores an unreadable PSModulePath entry' {
+        $saved = $env:PSModulePath
+        $locked = Join-Path $script:Lab 'locked-modules'
+        New-Item -ItemType Directory -Path $locked -Force | Out-Null
+        try {
+            & chmod 000 $locked
+            $env:PSModulePath = $locked
+            InModuleScope Chroma {
+                { Test-ChromaModuleOnPath } | Should -Not -Throw
+                Test-ChromaModuleOnPath | Should -BeFalse
+            }
+        }
+        finally {
+            & chmod 755 $locked
             $env:PSModulePath = $saved
         }
     }

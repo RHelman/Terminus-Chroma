@@ -27,7 +27,7 @@ Rep 'S1b profile restored' ((Hs $env:CHROMA_PROFILE_CORE) -eq $p0)
 $u2 = Q undo; Rep 'S1c second undo after state cleared gives nonzero, no crash' ($u2.code -ne 0 -and $u2.code -le 3) "code=$($u2.code)"
 
 # S2 BOM profile with non-ASCII
-Reset -core "# Profil de José — café`nSet-Alias ll Get-ChildItem`n" -coreEnc $U8B
+Reset -core ("# Profil de Jos" + [char]0x00E9 + " " + [char]0x2014 + " caf" + [char]0x00E9 + "`nSet-Alias ll Get-ChildItem`n") -coreEnc $U8B
 $b0 = [IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
 Q apply ember | Out-Null; $b1 = [IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
 $bom1 = ($b1[0] -eq 0xEF -and $b1[1] -eq 0xBB)
@@ -85,7 +85,7 @@ finally { $settingsItem.IsReadOnly = $false }
 Rep 'S10 read-only settings: exit 3, no state left, profile untouched' ($a.code -eq 3 -and -not (Test-Path $env:CHROMA_STATE_PATH) -and [IO.File]::ReadAllText($env:CHROMA_PROFILE_CORE) -eq "# user core`n") "code=$($a.code) state=$(Test-Path $env:CHROMA_STATE_PATH)"
 
 # S11 import from path with spaces + unicode
-Reset; $d = "$Lab/my thémes"; New-Item -ItemType Directory $d | Out-Null
+Reset; $d = Join-Path $Lab ("my th" + [char]0x00E9 + "mes"); New-Item -ItemType Directory $d | Out-Null
 $j = Get-Content (Join-Path $PSScriptRoot '../../themes/ember/ember.tctheme.json') -Raw | ConvertFrom-Json
 $j.metadata.slug = 'ember-copy'; $j.metadata.name = 'Ember Copy'
 [IO.File]::WriteAllText("$d/ember copy.tctheme.json", ($j | ConvertTo-Json -Depth 10), $U8)

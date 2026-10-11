@@ -1,6 +1,44 @@
 $script:ChromaPromptState = $null
 $script:ChromaSavedPrompt = $null
 $script:ChromaPromptCaptured = $false
+$script:ChromaInteractiveOverride = $null
+
+function Test-ChromaInteractiveHost {
+    if ($null -ne $script:ChromaInteractiveOverride) {
+        return [bool]$script:ChromaInteractiveOverride
+    }
+    try {
+        if (-not [Environment]::UserInteractive) { return $false }
+    }
+    catch { return $false }
+    foreach ($arg in @([Environment]::GetCommandLineArgs())) {
+        switch ($arg) {
+            '-NonInteractive' { return $false }
+            '-noninteractive' { return $false }
+            '-Command' { return $false }
+            '-c' { return $false }
+            '-File' { return $false }
+            '-f' { return $false }
+        }
+    }
+    return $true
+}
+
+function Test-ChromaSkipSessionColors {
+    param([bool]$ModuleLoaded, [bool]$Interactive)
+    if (-not $ModuleLoaded) { return $true }
+    if (-not $Interactive) { return $true }
+    return $false
+}
+
+function Update-ChromaSessionColors {
+    param($Document)
+    $loaded = $null -ne (Get-Module -Name PSReadLine)
+    if (Test-ChromaSkipSessionColors -ModuleLoaded $loaded -Interactive (Test-ChromaInteractiveHost)) {
+        return
+    }
+    Set-ChromaPsReadLineColors $Document
+}
 
 function Get-ChromaGitBranch {
     $saved = $global:LASTEXITCODE

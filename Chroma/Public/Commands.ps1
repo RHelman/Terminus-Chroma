@@ -401,6 +401,7 @@ function Set-ChromaTheme {
         $file.Add('kind', 'profile')
         $file.Add('hash', (Get-ChromaSha256Text -Text $profilePlan.NewText -Bom ([bool]$profilePlan.Bom)))
         $file.Add('bom', [bool]$profilePlan.Bom)
+        # Record the line just written, including a migrated replacement of an older marked line.
         $file.Add('line', $profilePlan.Line)
         $file.Add('existed', [bool]$profilePlan.Existed)
         $files.Add($file)
@@ -747,7 +748,9 @@ function Import-ChromaSession {
         Write-Warning "Chroma theme '$slug' is not available."
         return
     }
-    Set-ChromaSessionFromDocument $record.Document
+    Set-ChromaPromptFromDocument $record.Document
+    # Profile startup in pwsh -Command or a script must not warn about PSReadLine.
+    Update-ChromaSessionColors $record.Document
 }
 
 function chroma {
