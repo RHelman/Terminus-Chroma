@@ -50,6 +50,9 @@ BeforeAll {
     ]
 }
 '@
+    # Git on Windows checks the test file out with CRLF. The replacements below
+    # search for a line feed, so keep the fixture in LF.
+    $script:SettingsTemplate = $script:SettingsTemplate.Replace("`r`n", "`n").Replace("`r", "`n")
     function script:Reset-ChromaLab {
         [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $script:SettingsTemplate, $script:Utf8)
         [System.IO.File]::WriteAllText($env:CHROMA_PROFILE_DESKTOP, "# user desktop`n", $script:Utf8)
