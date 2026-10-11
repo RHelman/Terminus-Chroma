@@ -115,7 +115,7 @@ The prompt uses the theme foreground for `PS`, the path, the brackets, and `>`. 
 Get-Nope : The term 'Get-Nope' is not recognized.
 ```
 
-The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. A footer wider than the window continues on the next painted row, breaking on spaces so a hex color or a slug is not split. Under that are labeled chips (slot name and hex), wrapped so the row stays within the window, and the preview ends with the 16-color swatch strip.
+The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. A footer wider than the window continues on the next painted row, breaking on word boundaries so every word stays whole and no footer row is wider than the window. Under that are labeled chips (slot name and hex), wrapped so the row stays within the window, and the preview ends with the 16-color swatch strip.
 
 Plain output follows the same rules as `chroma list`: a redirected stream, a pipeline, or `NO_COLOR` prints the text with no escape sequences. The plain swatch is two rows of eight hex colors, the normal slots and then the bright slots, so neither row wraps in an 80-column window.
 
@@ -177,7 +177,7 @@ On Windows Terminal 1.16 or newer, apply also writes a window theme named `Chrom
 
 A packaged install is checked in this order:
 
-1. The current user's package registrations at `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`. Each subkey is a package full name, `Name_Version_Architecture_ResourceId_PublisherId`. This key does not require an administrator. Listing `%ProgramFiles%\WindowsApps` does, and a normal install cannot read it.
+1. The current user's package registrations at `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`. Each subkey is a package full name, `Name_Version_Architecture_ResourceId_PublisherId`. This key does not require an administrator. Listing `%ProgramFiles%\WindowsApps` does, and a normal install cannot read it. While an update is registered, the same install kind may list more than one version. If every listed version is 1.16 or newer, Chroma uses the highest. If any listed version is older than 1.16, that registry result is unknown.
 2. A running `WindowsTerminal` process, using `FileVersionInfo` of its executable path, when that path belongs to the same package as the settings file. Access errors are ignored.
 3. The package folder name under `%ProgramFiles%\WindowsApps`, when that directory can be listed. `AppxManifest.xml` Identity Version must agree when the manifest can be read.
 4. `Get-AppxPackage`, with an eight-second timeout. PowerShell 7 starts `powershell.exe -NoProfile` for this call. The compatibility layer can run longer than the timeout, so PowerShell 7 does not call `Get-AppxPackage` in-process. Windows PowerShell 5.1 calls it directly.

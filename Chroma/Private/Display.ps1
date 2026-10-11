@@ -495,9 +495,14 @@ function Get-ChromaPreviewLines {
 
     $contrast = Get-ChromaContrastRatioText -Foreground $foreground -Background $background
     $footerText = $Record.Name + '  -  chroma apply ' + $Record.Slug + '  -  ' + $Record.Tone + '  -  bg ' + $background + ' fg ' + $foreground + '  (contrast:' + $contrast + ')'
-    $footer = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $footer $footerText $foreground ''
-    Add-ChromaPreviewRow $lines $footer.ToArray() $background $foreground -Plain:$Plain -Width $width
+    $footerWidth = $width - 1
+    if ($footerWidth -lt 1) { $footerWidth = 1 }
+    $wrappedFooter = Format-ChromaWordWrap -Text $footerText -Width $footerWidth
+    foreach ($footerLine in @($wrappedFooter -split "`n")) {
+        $footer = New-Object System.Collections.Generic.List[psobject]
+        Add-ChromaTextSegment $footer $footerLine $foreground ''
+        Add-ChromaPreviewRow $lines $footer.ToArray() $background $foreground -Plain:$Plain -Width $width
+    }
 
     $pack = $width - 1
     if ($pack -lt 24) { $pack = 24 }

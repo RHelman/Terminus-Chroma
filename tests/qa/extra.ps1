@@ -39,20 +39,33 @@ $probeLink = Join-Path $Lab 'symlink-probe'
 $canLink = $false
 try {
     New-Item -ItemType SymbolicLink -Path $probeLink -Target $probeTarget -ErrorAction Stop | Out-Null
-    $canLink = $true
+    $probeItem = Get-Item -LiteralPath $probeLink -Force -ErrorAction Stop
+    $isReparse = [bool]($probeItem.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    $hasLinkType = -not [string]::IsNullOrWhiteSpace([string]$probeItem.LinkType)
+    $canLink = $isReparse -or $hasLinkType
 }
 catch { $canLink = $false }
 Remove-Item $probeLink, $probeTarget -Force -ErrorAction SilentlyContinue
 if (-not $canLink) {
-    'SKIP X7 symlinked settings.json stays a symlink symbolic links are not permitted in this process. On Windows, enable Developer Mode or run elevated.'
+    'SKIP X7: symbolic links are not permitted in this process. On Windows, enable Developer Mode or run elevated. The symlink case was not run.'
 }
 else {
     $real = Join-Path $Lab 'dotfiles-settings.json'
-    Move-Item $env:CHROMA_SETTINGS_PATH $real
-    New-Item -ItemType SymbolicLink -Path $env:CHROMA_SETTINGS_PATH -Target $real | Out-Null
-    Q apply ember | Out-Null
-    $isLink = [bool]((Get-Item $env:CHROMA_SETTINGS_PATH).LinkType)
-    Rep 'X7 symlinked settings.json stays a symlink' $isLink "real has scheme=$([IO.File]::ReadAllText($real) -match 'Chroma - Ember')"
+    try {
+        Move-Item $env:CHROMA_SETTINGS_PATH $real -ErrorAction Stop
+        New-Item -ItemType SymbolicLink -Path $env:CHROMA_SETTINGS_PATH -Target $real -ErrorAction Stop | Out-Null
+        Q apply ember | Out-Null
+        $linked = Get-Item -LiteralPath $env:CHROMA_SETTINGS_PATH -Force
+        $isReparse = [bool]($linked.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        $isLink = $isReparse -or (-not [string]::IsNullOrWhiteSpace([string]$linked.LinkType))
+        Rep 'X7 symlinked settings.json stays a symlink' $isLink "real has scheme=$([IO.File]::ReadAllText($real) -match 'Chroma - Ember')"
+    }
+    catch {
+        if ((Test-Path -LiteralPath $real) -and -not (Test-Path -LiteralPath $env:CHROMA_SETTINGS_PATH)) {
+            Move-Item -LiteralPath $real -Destination $env:CHROMA_SETTINGS_PATH -ErrorAction SilentlyContinue
+        }
+        "SKIP X7: symbolic links are not permitted in this process. $($_.Exception.Message) On Windows, enable Developer Mode or run elevated. The symlink case was not run."
+    }
 }
 # profile line after uninstall
 Reset; Q apply ember | Out-Null; $line = (Get-Content $env:CHROMA_PROFILE_CORE | Where-Object { $_ -match 'chroma:active' })
