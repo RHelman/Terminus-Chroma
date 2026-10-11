@@ -921,6 +921,94 @@ Describe 'list and preview presentation' {
             }
         }
     }
+
+    It 'keeps every bundled preview line inside 80, 60, 40, and 30 columns' {
+        InModuleScope Chroma {
+            $esc = [string][char]27
+            $tick = [string][char]0x258C
+            $bundled = @(Get-ChromaThemeRecords | Where-Object { $_.Source -ceq 'bundled' })
+            $bundled.Count | Should -Be 7
+            foreach ($width in @(80, 60, 40, 30)) {
+                foreach ($record in $bundled) {
+                    foreach ($plainFlag in @($false, $true)) {
+                        $preview = Get-ChromaPreviewLines -Record $record -Plain:$plainFlag -Width $width
+                        foreach ($line in @($preview)) {
+                            foreach ($part in @([string]$line -split "`n")) {
+                                $visible = [regex]::Replace($part, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                                $visible.TrimEnd().Length | Should -BeLessOrEqual $width
+                            }
+                        }
+                    }
+                }
+            }
+
+            $ember = Resolve-ChromaThemeRecord -Slug 'ember'
+            $background = [string](Get-ChromaDictValue $ember.Colors 'background')
+            $hexes = New-Object System.Collections.Generic.List[string]
+            foreach ($key in $script:ChromaAnsiKeys) {
+                [void]$hexes.Add([string](Get-ChromaDictValue $ember.Colors $key))
+            }
+
+            $wide = Format-ChromaPreviewSwatchLine -Colors $ember.Colors -Background $background -Width 80
+            @($wide -split "`n").Count | Should -Be 1
+            ([regex]::Matches($wide, $tick)).Count | Should -Be 16
+            ([regex]::Replace($wide, ($esc + '\[[0-9;]*[A-Za-z]'), '')).TrimEnd().Length | Should -BeLessOrEqual 80
+
+            foreach ($splitWidth in @(60, 40)) {
+                $split = Format-ChromaPreviewSwatchLine -Colors $ember.Colors -Background $background -Width $splitWidth
+                $splitRows = @($split -split "`n")
+                $splitRows.Count | Should -Be 2
+                foreach ($splitRow in $splitRows) {
+                    ([regex]::Matches($splitRow, $tick)).Count | Should -Be 8
+                    ([regex]::Replace($splitRow, ($esc + '\[[0-9;]*[A-Za-z]'), '')).Length | Should -Be 32
+                }
+            }
+
+            $tight = Format-ChromaPreviewSwatchLine -Colors $ember.Colors -Background $background -Width 30
+            $tightRows = @($tight -split "`n")
+            $tightRows.Count | Should -Be 2
+            foreach ($tightRow in $tightRows) {
+                $tightVisible = [regex]::Replace($tightRow, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                $tightVisible.TrimEnd().Length | Should -BeLessOrEqual 30
+                $tightVisible.Length | Should -BeLessOrEqual 30
+            }
+
+            $plainWide = @((Format-ChromaPreviewSwatchLine -Colors $ember.Colors -Background $background -Plain -Width 80) -split "`n")
+            $plainWide.Count | Should -Be 2
+            $plainWide[0] | Should -Be ([string]::Join(' ', @($hexes[0], $hexes[1], $hexes[2], $hexes[3], $hexes[4], $hexes[5], $hexes[6], $hexes[7])))
+            $plainWide[1] | Should -Be ([string]::Join(' ', @($hexes[8], $hexes[9], $hexes[10], $hexes[11], $hexes[12], $hexes[13], $hexes[14], $hexes[15])))
+            $plainWide[0].Length | Should -BeLessOrEqual 80
+            $plainWide[1].Length | Should -BeLessOrEqual 80
+
+            foreach ($plainWidth in @(60, 40)) {
+                $plainRows = @((Format-ChromaPreviewSwatchLine -Colors $ember.Colors -Background $background -Plain -Width $plainWidth) -split "`n")
+                $plainRows.Count | Should -Be 4
+                $plainRows[0] | Should -Be ([string]::Join(' ', @($hexes[0], $hexes[1], $hexes[2], $hexes[3])))
+                $plainRows[1] | Should -Be ([string]::Join(' ', @($hexes[4], $hexes[5], $hexes[6], $hexes[7])))
+                $plainRows[2] | Should -Be ([string]::Join(' ', @($hexes[8], $hexes[9], $hexes[10], $hexes[11])))
+                $plainRows[3] | Should -Be ([string]::Join(' ', @($hexes[12], $hexes[13], $hexes[14], $hexes[15])))
+                foreach ($plainRow in $plainRows) {
+                    $plainRow.Length | Should -BeLessOrEqual $plainWidth
+                    @($plainRow.Split(' ')).Count | Should -Be 4
+                }
+            }
+
+            $plainTight = @((Format-ChromaPreviewSwatchLine -Colors $ember.Colors -Background $background -Plain -Width 30) -split "`n")
+            $plainTight.Count | Should -Be 4
+            $expectedTight = @(
+                ([string]::Join(' ', @($hexes[0], $hexes[1], $hexes[2], $hexes[3]))),
+                ([string]::Join(' ', @($hexes[4], $hexes[5], $hexes[6], $hexes[7]))),
+                ([string]::Join(' ', @($hexes[8], $hexes[9], $hexes[10], $hexes[11]))),
+                ([string]::Join(' ', @($hexes[12], $hexes[13], $hexes[14], $hexes[15])))
+            )
+            for ($i = 0; $i -lt 4; $i++) {
+                $cut = $expectedTight[$i]
+                if ($cut.Length -gt 30) { $cut = $cut.Substring(0, 30) }
+                $plainTight[$i] | Should -Be $cut
+                $plainTight[$i].Length | Should -BeLessOrEqual 30
+            }
+        }
+    }
 }
 
 Describe 'apply restores the original setup' {

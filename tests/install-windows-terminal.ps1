@@ -21,6 +21,8 @@ $kitUrl = "https://github.com/microsoft/terminal/releases/download/$tag/$kitName
 $kitHash = '8610440b34ba500738c54ae9a4e398677f6169bf3f123b1939f19740f67b7232'
 $xamlName = 'Microsoft.UI.Xaml.2.8_8.2501.31001.0_x64__8wekyb3d8bbwe.appx'
 $xamlHash = '2e7c2397d95f415ff97e26e3a63d52be4c2e4be3f885517e522b8e94e37b4fe2'
+$xamlPackage = 'Microsoft.UI.Xaml.2.8'
+$xamlPin = [version]'8.2501.31001.0'
 
 $vclibsUrl = 'https://aka.ms/Microsoft.VCLibs.x64.14.00.Desktop.appx'
 $vclibsHash = 'b56a9101f706f9d95f815f5b7fa6efbac972e86573d378b96a07cff5540c5961'
@@ -63,44 +65,72 @@ if ($installedVclibs -and $installedVclibs -ge $vclibsPin) {
     $skipVclibs = $true
 }
 
+$installedXaml = Get-ChromaHighestAppxVersion -Name $xamlPackage
+$skipXaml = $false
+if ($installedXaml -and $installedXaml -ge $xamlPin) {
+    Write-Host "SKIP: $xamlPackage $installedXaml is already installed, which is equal to or newer than $xamlPin."
+    $skipXaml = $true
+}
+
 $work = Join-Path ([System.IO.Path]::GetTempPath()) 'chroma-windows-terminal'
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 New-Item -ItemType Directory -Path $work | Out-Null
 
 $bundle = Join-Path $work $bundleName
-$kit = Join-Path $work $kitName
+Save-ChromaPinnedFile -Url $bundleUrl -Destination $bundle -ExpectedHash $bundleHash
+
+$vclibs = $null
 if (-not $skipVclibs) {
     $vclibs = Join-Path $work 'Microsoft.VCLibs.140.00.UWPDesktop_14.0.33321.0_x64__8wekyb3d8bbwe.appx'
     Save-ChromaPinnedFile -Url $vclibsUrl -Destination $vclibs -ExpectedHash $vclibsHash
 }
-Save-ChromaPinnedFile -Url $bundleUrl -Destination $bundle -ExpectedHash $bundleHash
-Save-ChromaPinnedFile -Url $kitUrl -Destination $kit -ExpectedHash $kitHash
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::OpenRead($kit)
-try {
-    $entry = $zip.GetEntry($xamlName)
-    if (-not $entry) { throw "Preinstall kit does not contain $xamlName." }
-    $xaml = Join-Path $work $xamlName
-    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $xaml, $true)
-}
-finally {
-    $zip.Dispose()
-}
-$xamlActual = (Get-FileHash -LiteralPath $xaml -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($xamlActual -ne $xamlHash) {
-    throw "Hash mismatch for $xamlName. Expected $xamlHash and got $xamlActual."
+
+$xaml = $null
+if (-not $skipXaml) {
+    $kit = Join-Path $work $kitName
+    Save-ChromaPinnedFile -Url $kitUrl -Destination $kit -ExpectedHash $kitHash
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($kit)
+    try {
+        $entry = $zip.GetEntry($xamlName)
+        if (-not $entry) { throw "Preinstall kit does not contain $xamlName." }
+        $xaml = Join-Path $work $xamlName
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $xaml, $true)
+    }
+    finally {
+        $zip.Dispose()
+    }
+    $xamlActual = (Get-FileHash -LiteralPath $xaml -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($xamlActual -ne $xamlHash) {
+        throw "Hash mismatch for $xamlName. Expected $xamlHash and got $xamlActual."
+    }
 }
 
 try {
-    if ($skipVclibs) {
-        Write-Host "Installing UI.Xaml 8.2501.31001.0 and Windows Terminal $tag"
-        Add-AppxPackage -Path $xaml
-        Add-AppxPackage -Path $bundle -DependencyPath @($xaml)
+    if ($skipVclibs -and $skipXaml) {
+        Write-Host "Installing Windows Terminal $tag"
+    }
+    elseif ($skipVclibs) {
+        Write-Host "Installing UI.Xaml $xamlPin and Windows Terminal $tag"
+    }
+    elseif ($skipXaml) {
+        Write-Host "Installing VCLibs $vclibsPin and Windows Terminal $tag"
     }
     else {
-        Write-Host "Installing VCLibs $vclibsPin, UI.Xaml 8.2501.31001.0, and Windows Terminal $tag"
-        Add-AppxPackage -Path $vclibs
-        Add-AppxPackage -Path $xaml
+        Write-Host "Installing VCLibs $vclibsPin, UI.Xaml $xamlPin, and Windows Terminal $tag"
+    }
+    if (-not $skipVclibs) { Add-AppxPackage -Path $vclibs }
+    if (-not $skipXaml) { Add-AppxPackage -Path $xaml }
+    if ($skipVclibs -and $skipXaml) {
+        Add-AppxPackage -Path $bundle
+    }
+    elseif ($skipVclibs) {
+        Add-AppxPackage -Path $bundle -DependencyPath @($xaml)
+    }
+    elseif ($skipXaml) {
+        Add-AppxPackage -Path $bundle -DependencyPath @($vclibs)
+    }
+    else {
         Add-AppxPackage -Path $bundle -DependencyPath @($vclibs, $xaml)
     }
 }

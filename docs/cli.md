@@ -115,9 +115,9 @@ The prompt uses the theme foreground for `PS`, the path, the brackets, and `>`. 
 Get-Nope : The term 'Get-Nope' is not recognized.
 ```
 
-The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. A footer wider than the window continues on the next painted row, breaking on word boundaries so every word stays whole and no footer row is wider than the window. Under that are labeled chips (slot name and hex), wrapped so the row stays within the window, and the preview ends with the 16-color swatch strip.
+The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. A footer wider than the window continues on the next painted row, breaking on word boundaries so every word stays whole and no footer row is wider than the window. Under that are labeled chips (slot name and hex), wrapped so the row stays within the window, and the preview ends with the 16-color swatch strip. When the window is at least 64 columns, the colored strip is one row of sixteen chips. A narrower window splits it into two rows of eight, the normal colors and then the bright colors, each 32 cells wide. Below 32 columns each of those rows is cut at the window edge.
 
-Plain output follows the same rules as `chroma list`: a redirected stream, a pipeline, or `NO_COLOR` prints the text with no escape sequences. The plain swatch is two rows of eight hex colors, the normal slots and then the bright slots, so neither row wraps in an 80-column window.
+Plain output follows the same rules as `chroma list`: a redirected stream, a pipeline, or `NO_COLOR` prints the text with no escape sequences. At 63 columns or more, the plain swatch is two rows of eight hex colors, the normal slots and then the bright slots, so neither row wraps in an 80-column window. Below 63 columns it prints four hex codes per row, in this order: normal 0-3, normal 4-7, bright 0-3, bright 4-7. Below 32 columns that text is cut at the window edge.
 
 ```json
 {

@@ -318,16 +318,101 @@ function Write-ChromaThemeListing {
     $global:LASTEXITCODE = 0
 }
 
+function Format-ChromaPreviewPlainSwatch {
+    param($Colors, [int]$Width)
+    if ($Width -lt 1) { $Width = 1 }
+    $hexes = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $script:ChromaAnsiKeys) {
+        $hex = [string](Get-ChromaDictValue $Colors $key)
+        if (-not $hex) { $hex = '#000000' }
+        [void]$hexes.Add($hex)
+    }
+    $starts = @(0, 8)
+    $count = 8
+    if ($Width -lt 63) {
+        $starts = @(0, 4, 8, 12)
+        $count = 4
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($start in $starts) {
+        $group = New-Object System.Collections.Generic.List[string]
+        for ($i = 0; $i -lt $count; $i++) {
+            [void]$group.Add($hexes[$start + $i])
+        }
+        $line = [string]::Join(' ', $group.ToArray())
+        if ($line.Length -gt $Width) { $line = $line.Substring(0, $Width) }
+        [void]$lines.Add($line)
+    }
+    return ([string]::Join("`n", $lines.ToArray()))
+}
+
+function Format-ChromaPreviewColoredSwatchRow {
+    param($Colors, [string]$Background, [string[]]$Keys, [int]$Width)
+    if ($Width -lt 1) { $Width = 1 }
+    $esc = [string][char]27
+    $tickChar = [string][char]0x258C
+    $rowBudget = 32
+    if ($Width -lt $rowBudget) { $rowBudget = $Width }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Format-ChromaBackground $Background))
+    $used = 0
+    $index = 0
+    $complete = $true
+    foreach ($key in @($Keys)) {
+        if ($used -ge $rowBudget) { $complete = $false; break }
+        if ($index -gt 0) {
+            [void]$sb.Append((Format-ChromaBackground $Background))
+            [void]$sb.Append(' ')
+            $used++
+        }
+        if ($used -ge $rowBudget) { $complete = $false; break }
+        $hex = [string](Get-ChromaDictValue $Colors $key)
+        if (-not $hex) { $hex = '#000000' }
+        $rgb = ConvertTo-ChromaRgb $hex
+        $tickRgb = ConvertTo-ChromaRgb (Get-ChromaTickHex $hex)
+        [void]$sb.Append($esc + '[48;2;' + $rgb.R + ';' + $rgb.G + ';' + $rgb.B + 'm')
+        [void]$sb.Append($esc + '[38;2;' + $tickRgb.R + ';' + $tickRgb.G + ';' + $tickRgb.B + 'm')
+        $chip = $tickChar + '  '
+        $room = $rowBudget - $used
+        if ($chip.Length -gt $room) {
+            $chip = $chip.Substring(0, $room)
+            $complete = $false
+        }
+        [void]$sb.Append($chip)
+        $used += $chip.Length
+        $index++
+    }
+    if ($index -lt @($Keys).Count) { $complete = $false }
+    if ($complete -and $used -lt $rowBudget) {
+        [void]$sb.Append((Format-ChromaBackground $Background))
+        [void]$sb.Append(' ')
+        $used++
+    }
+    if ($Width -gt $used) {
+        [void]$sb.Append((Format-ChromaBackground $Background))
+        [void]$sb.Append($esc + '[K')
+    }
+    [void]$sb.Append($esc + '[0m')
+    return $sb.ToString()
+}
+
 function Format-ChromaPreviewSwatchLine {
     param($Colors, [string]$Background, [switch]$Plain, [int]$Width)
-    if ($Plain) { return (Format-ChromaSwatch -Colors $Colors -Plain) }
-    $esc = [string][char]27
-    $body = Format-ChromaSwatch -Colors $Colors -RestoreBackground $Background
-    $prefix = Format-ChromaBackground $Background
-    $visible = Get-ChromaColoredSwatchCells
-    $suffix = ''
-    if ($Width -gt $visible) { $suffix = (Format-ChromaBackground $Background) + $esc + '[K' }
-    return ($prefix + $body + $suffix + $esc + '[0m')
+    if ($Width -lt 1) { $Width = 1 }
+    if ($Plain) { return (Format-ChromaPreviewPlainSwatch -Colors $Colors -Width $Width) }
+    $full = Get-ChromaColoredSwatchCells
+    if ($Width -ge $full) {
+        $esc = [string][char]27
+        $body = Format-ChromaSwatch -Colors $Colors -RestoreBackground $Background
+        $prefix = Format-ChromaBackground $Background
+        $suffix = ''
+        if ($Width -gt $full) { $suffix = (Format-ChromaBackground $Background) + $esc + '[K' }
+        return ($prefix + $body + $suffix + $esc + '[0m')
+    }
+    $keys = @($script:ChromaAnsiKeys)
+    $normal = Format-ChromaPreviewColoredSwatchRow -Colors $Colors -Background $Background -Keys $keys[0..7] -Width $Width
+    $bright = Format-ChromaPreviewColoredSwatchRow -Colors $Colors -Background $Background -Keys $keys[8..15] -Width $Width
+    return ($normal + "`n" + $bright)
 }
 
 function Add-ChromaPreviewRow {
