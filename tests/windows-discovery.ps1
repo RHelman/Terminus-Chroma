@@ -7,11 +7,14 @@
 # absolute path, and the current process may already have resolved it.
 # The check therefore runs in a child process started with the temp
 # environment. If Documents is still outside the temp root, the child exits
-# 20 without writing and the parent redirects the Documents known folder for
-# one retry.
+# 20 without writing. The parent retries once after pointing the Documents
+# known folder at the temp directory, and only when GITHUB_ACTIONS is true
+# or -AllowKnownFolderRedirect is passed. A local run skips that rewrite so
+# a killed process cannot leave Documents aimed at a deleted temp folder.
 
 param(
     [switch]$Run,
+    [switch]$AllowKnownFolderRedirect,
     [string]$Root,
     [string]$LocalAppData
 )
@@ -297,6 +300,7 @@ function Invoke-DiscoveryChild {
 }
 
 $script:RegBackups = New-Object System.Collections.Generic.List[object]
+$script:KnownFolderDirty = $false
 
 function Backup-KnownFolder {
     param([string]$Key, [string]$Name, [string]$Value, [string]$Kind)
@@ -320,6 +324,8 @@ function Backup-KnownFolder {
         $backup.Kind = [string]$item.GetValueKind($Name)
     }
     $script:RegBackups.Add($backup)
+    # Mark dirty before the write so a failed update still restores.
+    $script:KnownFolderDirty = $true
     New-ItemProperty -Path $Key -Name $Name -Value $Value -PropertyType $Kind -Force | Out-Null
 }
 
@@ -332,6 +338,7 @@ function Restore-KnownFolders {
         }
         New-ItemProperty -Path $backup.Key -Name $backup.Name -Value $backup.Value -PropertyType $backup.Kind -Force | Out-Null
     }
+    $script:KnownFolderDirty = $false
 }
 
 if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
@@ -385,15 +392,37 @@ $code = 1
 try {
     $code = Invoke-DiscoveryChild -RootPath $rootPath -LocalPath $localPath -UserProfile $userProfile
     if ($code -eq 20) {
-        $userShell = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
-        $shell = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders'
-        $docs = Join-Path $userProfile 'Documents'
-        Backup-KnownFolder -Key $userShell -Name '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}' -Value $docs -Kind 'ExpandString'
-        Backup-KnownFolder -Key $userShell -Name 'Personal' -Value $docs -Kind 'ExpandString'
-        Backup-KnownFolder -Key $shell -Name 'Personal' -Value $docs -Kind 'String'
-        $code = Invoke-DiscoveryChild -RootPath $rootPath -LocalPath $localPath -UserProfile $userProfile
-        if ($code -eq 20) {
-            throw 'MyDocuments stayed outside the temp root. Apply was not run.'
+        $redirectAllowed = ($env:GITHUB_ACTIONS -eq 'true') -or $AllowKnownFolderRedirect
+        if (-not $redirectAllowed) {
+            Write-Output @'
+SKIP: MyDocuments is outside the temp directory, so apply was not run.
+HKCU Documents known-folder keys are rewritten only when GITHUB_ACTIONS is true or -AllowKnownFolderRedirect is passed.
+No registry changes were made.
+'@
+            $code = 2
+        }
+        else {
+            $userShell = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+            $shell = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders'
+            $docs = Join-Path $userProfile 'Documents'
+            try {
+                Backup-KnownFolder -Key $userShell -Name '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}' -Value $docs -Kind 'ExpandString'
+                Backup-KnownFolder -Key $userShell -Name 'Personal' -Value $docs -Kind 'ExpandString'
+                Backup-KnownFolder -Key $shell -Name 'Personal' -Value $docs -Kind 'String'
+                $code = Invoke-DiscoveryChild -RootPath $rootPath -LocalPath $localPath -UserProfile $userProfile
+                if ($code -eq 20) {
+                    throw 'MyDocuments stayed outside the temp root. Apply was not run.'
+                }
+            }
+            finally {
+                try {
+                    Restore-KnownFolders
+                }
+                catch {
+                    $code = 1
+                    Write-Output ("FAIL could not restore the Documents folder: " + $_.Exception.Message)
+                }
+            }
         }
     }
 }
@@ -423,7 +452,11 @@ finally {
         $code = 1
         Write-Output ("FAIL could not restore the Documents folder: " + $_.Exception.Message)
     }
-    if ($rootPath -and (Test-Path -LiteralPath $rootPath)) {
+    if ($script:KnownFolderDirty) {
+        $code = 1
+        Write-Output ("Left the temp directory in place because HKCU Documents could not be restored: " + $rootPath)
+    }
+    elseif ($rootPath -and (Test-Path -LiteralPath $rootPath)) {
         Remove-Item -LiteralPath $rootPath -Recurse -Force -ErrorAction SilentlyContinue
     }
     Remove-Module Chroma -Force -ErrorAction SilentlyContinue
