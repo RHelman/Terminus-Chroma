@@ -2804,7 +2804,9 @@ exit 0
             $global:LASTEXITCODE = $proc.ExitCode
             [System.IO.File]::WriteAllText($stderrFile, [string]$errTask.Result)
             $LASTEXITCODE | Should -Be 3
-            $errText = [string]$errTask.Result
+            # Windows PowerShell 5.1 wraps error text at the console width, so a
+            # temp path can be split across lines. Join them before matching.
+            $errText = ([string]$errTask.Result) -replace '\r?\n', ''
             $errText | Should -Match ([regex]::Escape($locked))
             ([regex]::Matches($errText, [regex]::Escape($locked))).Count | Should -Be 1
         }
