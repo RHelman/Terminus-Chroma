@@ -186,9 +186,9 @@ Switching themes does not forget the original terminal. Apply restores the previ
 
 Appearance keys that the theme sets are written onto those profiles. Omitted keys are left alone. A background image is copied next to the terminal state. Packaged installs get `ms-appdata:///Local/chroma/<slug>/<file>`. Unpackaged installs get an absolute path under the settings directory. Remote URLs are never written.
 
-PSReadLine `#RRGGBB` needs version 2.0.0. Prediction colors need 2.2.0. Older versions warn and skip those keys. `Selection` and `ListPredictionSelected` are sent as background sequences (`e[48;2;R;G;Bm`). The Windows Terminal scheme is still applied.
+PSReadLine `#RRGGBB` needs version 2.0.0. Prediction colors need 2.2.0. `chroma apply` warns, skips the keys that version cannot set, and tells you to run `Install-Module PSReadLine -Scope CurrentUser -Force`. `Import-ChromaSession` skips those keys without a warning, so a new tab stays quiet. `Selection` and `ListPredictionSelected` are sent as background sequences (`e[48;2;R;G;Bm`). The Windows Terminal scheme is still applied.
 
-Prompt presets are `classic`, `twoLine`, and `pathAndBranch`. The templates live in the module. `pathAndBranch` reads the branch with a fixed `git rev-parse` and restores `$LASTEXITCODE`.
+Prompt presets are `classic`, `twoLine`, and `pathAndBranch`. The templates live in the module. `pathAndBranch` reads the branch with a fixed `git rev-parse`. If `$LASTEXITCODE` was unset, it is removed again; otherwise the previous value is restored. If the themed prompt throws, the function returns `PS <location>> ` with no color instead of letting PowerShell replace it with bare `PS>`.
 
 On PowerShell 7.2 and newer, apply also sets PSStyle formatting colors in the current session. `Import-ChromaSession` sets them again when a new session loads the profile line. The sequences are indexed ANSI colors, built in the module with `[char]27`, so they track the Windows Terminal scheme that apply just selected. The theme file has no PSStyle keys. `FileInfo.Extension` is left as it is.
 
