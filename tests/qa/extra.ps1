@@ -57,8 +57,12 @@ else {
 # profile line after uninstall
 Reset; Q apply ember | Out-Null; $line = (Get-Content $env:CHROMA_PROFILE_CORE | Where-Object { $_ -match 'chroma:active' })
 Rep 'X8 profile line' $true $line
-$out = & $shell -NoProfile -Command "`$env:PSModulePath='/nonexistent'; $line" 2>&1 | Out-String
-Rep 'X8b profile line silent when module missing' ([string]::IsNullOrWhiteSpace($out)) ($out -replace '\s+', ' ')
+$missing = $line -replace "-Name '[^']+'", "-Name '$Lab/gone/Chroma.psd1'"
+$out = & $shell -NoProfile -Command $missing 2>&1 | Out-String
+Rep 'X8b profile line silent when module missing' ($missing -ne $line -and [string]::IsNullOrWhiteSpace($out)) ($out -replace '\s+', ' ')
+$old = $missing -replace '^if \((Import-Module .+?) -PassThru (-ErrorAction SilentlyContinue)\) \{ Import-ChromaSession \}', '$1 $2; Import-ChromaSession'
+$outOld = & $shell -NoProfile -Command $old 2>&1 | Out-String
+Rep 'X8c control: old unguarded line errors, so X8b can fail' (-not [string]::IsNullOrWhiteSpace($outOld))
 # preview lines at 80 columns, independent of the host window width
 $emberPreview = & (Get-Module Chroma) {
     $record = Resolve-ChromaThemeRecord -Slug 'ember'
