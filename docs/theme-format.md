@@ -254,6 +254,26 @@ Handlers are not representable: `AddToHistoryHandler`, `CommandValidationHandler
 
 The branch name comes from a fixed git invocation inside the module, not from the theme. If git is unavailable or the directory is not a work tree, the template omits the branch. The theme cannot replace that command or the prompt character.
 
+### Formatting colors
+
+PowerShell 7.2 and newer color directory listings and tables with PSStyle. Apply sets those properties in the current session, and `Import-ChromaSession` sets them in a new session. Windows PowerShell 5.1 has no PSStyle variable. Apply skips the step and does not error.
+
+The sequences are indexed ANSI colors from fixed module code, built with `[char]27`, so they follow the active Windows Terminal scheme. The theme file has no PSStyle key. `FileInfo.Extension` stays as the user left it.
+
+| Property | Sequence |
+| --- | --- |
+| `FileInfo.Directory` | Bold blue `ESC[1;34m`, no background |
+| `FileInfo.SymbolicLink` | Cyan `ESC[36m` |
+| `FileInfo.Executable` | Green `ESC[32m` |
+| `Formatting.TableHeader` | Bold scheme foreground `ESC[1;39m` |
+| `Formatting.FormatAccent` | Bold blue `ESC[1;34m` |
+| `Formatting.Warning` | Yellow `ESC[33m` |
+| `Formatting.Verbose` | Cyan `ESC[36m` |
+| `Formatting.Debug` | Bright black `ESC[90m` |
+| `Formatting.Error` and `Formatting.ErrorAccent` | `prompt.psReadLine.colors.Error` as `ESC[38;2;R;G;Bm`. Bright red `ESC[91m` when that color is absent |
+
+Apply writes a property only while its current value is still PowerShell's default, or still a sequence Chroma wrote. The originals are stored in Chroma's state and survive a later theme switch. `chroma undo` writes those originals back when the live value is still the one Chroma set. The error sequence is built from the validated `#RRGGBB` digits. Theme text is not interpolated into script.
+
 Apply updates the prompt function in the current session. By default it also writes exactly one marked line into `$PROFILE` for both Windows PowerShell 5.1 and PowerShell 7, so a new session of either edition loads the active theme from Chroma's state file. `-CurrentOnly` writes only the `$PROFILE` of the edition that invoked `chroma`. The line imports this module and calls `Import-ChromaSession`. The slug and the colors stay in state. Theme text is not part of the profile script:
 
 ```powershell
@@ -270,9 +290,9 @@ A later apply replaces that line. It does not add a second one. `chroma undo` (`
 | --- | --- | --- |
 | `chroma list` | `slug`, `name`, `tone`, and the 16 ANSI colors for the swatch | Nothing |
 | `chroma preview <slug>` | `colors`, and `prompt` when choosing sample colors | Nothing |
-| `chroma apply <slug>` | The whole document | `settings.json`, `$PROFILE` for every PowerShell edition unless `-CurrentOnly`, current-session PSReadLine and prompt |
+| `chroma apply <slug>` | The whole document | `settings.json`, `$PROFILE` for every PowerShell edition unless `-CurrentOnly`, current-session PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt |
 | `chroma import <file>` | The whole document and `assets/` | The theme library, after validation. Fails when the slug exists unless `-Force` |
-| `chroma undo` | The record of keys Chroma wrote, and the post-apply hash | Reverts only those keys, the profile region, and the previous session colors |
+| `chroma undo` | The record of keys Chroma wrote, and the post-apply hash | Reverts only those keys, the profile region, the previous session colors, and the recorded PSStyle values |
 | `Test-ChromaTheme` | The document | Nothing |
 
 `chroma list` with `-Json` returns the same records, including hex colors, and does not print ANSI.

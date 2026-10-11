@@ -240,7 +240,13 @@ function Restore-ChromaPsReadLineColors {
 }
 
 function Set-ChromaSessionFromDocument {
-    param($Document)
+    param($Document, $State)
     Set-ChromaPromptFromDocument $Document
     Set-ChromaPsReadLineColors $Document
+    try {
+        $null = Invoke-ChromaPsStyleApply -Document $Document -State $State -Apply
+    }
+    catch {
+        Write-Warning ('Could not apply PSStyle formatting colors: ' + $_.Exception.Message)
+    }
 }
