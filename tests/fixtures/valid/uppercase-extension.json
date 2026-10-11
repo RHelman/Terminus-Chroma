@@ -1,0 +1,35 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Night: paper (soft)/ink",
+    "slug": "bg-png",
+    "author": "O'Brien",
+    "version": "1.0.0",
+    "description": "Apostrophe's allowed: paper (warm)/ink.",
+    "tone": "light"
+  },
+  "colors": {
+    "background": "#FBF6EE",
+    "foreground": "#2C2416",
+    "black": "#2C2416",
+    "red": "#B42318",
+    "green": "#1F7A4D",
+    "yellow": "#A15C07",
+    "blue": "#1D4E89",
+    "purple": "#7A3E9D",
+    "cyan": "#0F6E6E",
+    "white": "#F4EDE3",
+    "brightBlack": "#6B5E4E",
+    "brightRed": "#D94A38",
+    "brightGreen": "#2E9A62",
+    "brightYellow": "#C4841D",
+    "brightBlue": "#2F6FBF",
+    "brightPurple": "#9A5BB8",
+    "brightCyan": "#1A8A8A",
+    "brightWhite": "#FFFCF7"
+  },
+  "appearance": {
+    "backgroundImage": "assets/bg.PNG"
+  }
+}

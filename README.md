@@ -20,11 +20,11 @@ A theme is one strict JSON file (no comments, no trailing commas) with the exten
 
 ## Architecture
 
-Chroma is a PowerShell script module (`CompatiblePSEditions` Desktop and Core, `PowerShellVersion` 5.1). Both editions share one theme library at `%USERPROFILE%\.chroma\themes\<slug>\`. Theme files are data. Import validates them against the schema and never runs their contents.
+Chroma is a PowerShell script module (`CompatiblePSEditions` Desktop and Core, `PowerShellVersion` 5.1). Both editions share one theme library at `$env:LOCALAPPDATA\Chroma\themes\<slug>`. Theme files are data. Import validates them against the schema and never runs their contents. Import fails when the slug is already installed, unless `-Force` is passed.
 
-Apply writes Windows Terminal `settings.json` and the PowerShell profile, after taking a byte-for-byte backup so JSONC comments and user edits survive. Windows Terminal reloads `settings.json` on its own when the file changes. Chroma also updates PSReadLine colors and the prompt function in the session that ran the command, so the theme shows up without opening a new tab.
+Apply writes Windows Terminal `settings.json` in place, so JSONC comments and user edits survive, and writes every PowerShell profile (5.1 and 7). `-CurrentOnly` limits that write to the edition that ran the command. The scheme name is `Chroma - <metadata.name>`. Chroma only replaces schemes it created. It never overwrites built-ins such as Campbell, or a scheme the user created. Windows Terminal reloads `settings.json` on its own when the file changes. Chroma also updates PSReadLine colors and the prompt function in the session that ran the command, so the theme shows up without opening a new tab. Theme strings are never interpolated into script.
 
-`chroma undo` restores that backup and the previous session colors.
+`chroma undo` (`Restore-ChromaTheme`) reverts only the keys Chroma wrote. If `settings.json` has changed since apply, a hash check warns and Undo leaves the user's edits in place instead of restoring a whole-file backup.
 
 Preview and list only read the theme. They do not change `settings.json` or the profile.
 
@@ -41,10 +41,10 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 | Command | Cmdlet | What it does |
 | --- | --- | --- |
 | `chroma list` | `Get-ChromaTheme` | Prints each installed theme with a 16-color swatch strip |
-| `chroma preview <slug>` | `Show-ChromaTheme` | Renders a sample prompt, a sample `git status`, and a sample error line in the theme's colors. Does not apply |
-| `chroma apply <slug>` | `Set-ChromaTheme` | Backs up `settings.json`, writes the scheme and PowerShell profile appearance, and updates PSReadLine and the prompt in the current session |
-| `chroma import <file>` | `Import-ChromaTheme` | Validates a `.tctheme.json` and copies it, plus any `assets/` directory, into the theme library |
-| `chroma undo` | `Restore-ChromaTheme` | Restores the last backup and the previous session colors |
+| `chroma preview <slug>` | `Show-ChromaTheme` | Renders a sample prompt, a sample `git status` (staged paths green, modified unstaged paths red), and a sample error line in the theme's colors. Does not apply |
+| `chroma apply <slug>` | `Set-ChromaTheme` | Writes the scheme and every PowerShell profile. `-CurrentOnly` writes only the current edition. Updates PSReadLine and the prompt in this session |
+| `chroma import <file>` | `Import-ChromaTheme` | Validates a `.tctheme.json` and copies it, plus any `assets/` directory, into the theme library. `-Force` replaces an existing slug |
+| `chroma undo` | `Restore-ChromaTheme` | Reverts only the keys Chroma wrote. A hash mismatch warns and keeps later user edits |
 | `Test-ChromaTheme -Path <file>` | `Test-ChromaTheme` | Schema check used by import and apply. Authors can run it on a file before import |
 
 `Set-ChromaTheme`, `Import-ChromaTheme`, and `Restore-ChromaTheme` support `-WhatIf`. A dry run writes nothing and returns exit code 0.

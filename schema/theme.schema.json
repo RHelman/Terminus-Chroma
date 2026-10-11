@@ -1,16 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/main/schema/theme.schema.json",
+  "$id": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
   "title": "Chroma theme",
-  "description": "One Chroma theme per file. File extension: .tctheme.json. schemaVersion 1.0. A theme is declarative data for Windows Terminal and a fixed PowerShell prompt template. It cannot carry script, URLs to executable config, or unknown keys.",
+  "description": "One Chroma theme per file. File extension: .tctheme.json. schemaVersion 1.0. A theme is declarative data for Windows Terminal and a fixed PowerShell prompt template. It cannot carry script, URLs to executable config, or unknown keys. schemaVersion selects the rules. $schema is an optional editor hint.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["$schema", "schemaVersion", "metadata", "colors"],
+  "required": ["schemaVersion", "metadata", "colors"],
   "properties": {
     "$schema": {
-      "description": "Canonical URI of this schema. Tools locate the schema with this value; Chroma always validates against its bundled copy.",
+      "description": "Optional editor hint. When present, a versioned Chroma theme schema URL whose path contains /schema-vMAJOR.MINOR/schema/theme.schema.json. Any host is accepted so a rename does not invalidate files. Chroma does not fetch this URL. It validates with the bundled schema for schemaVersion. Tag schema-v1.0 freezes this file once the module ships.",
       "type": "string",
-      "const": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/main/schema/theme.schema.json"
+      "pattern": "^https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~-]+)*/schema-v[0-9]+\\.[0-9]+/schema/theme\\.schema\\.json$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
     },
     "schemaVersion": {
       "description": "Exact theme-format version this document uses. Only 1.0 is valid for this schema. Consumers must reject any other value.",
@@ -31,40 +32,65 @@
     }
   },
   "$defs": {
+    "noUnsafeText": {
+      "description": "Rejects ASCII controls U+0000-U+001F (including tab, newline, and ESC U+001B), DEL and C1 U+007F-U+009F (U+009B is a CSI opener in Windows Terminal), bidi overrides and isolates U+202A-U+202E and U+2066-U+2069, and zero-width or directional marks U+200B-U+200F. This is a separate check from ^ and $ because those anchors match before a final newline in ECMAScript, Python, and .NET.",
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069]"
+      }
+    },
+    "notReservedDeviceName": {
+      "description": "Windows reserved device names, case-insensitive: CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9.",
+      "not": {
+        "pattern": "^(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])$"
+      }
+    },
+    "notReservedAssetName": {
+      "description": "Reserved device names are rejected as the file base name, with any image extension and any case. aux.png, AUX.PNG, and NUL.tar are all reserved on Windows; this format only allows one extension, and that base name is still rejected.",
+      "not": {
+        "pattern": "^assets/(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])\\."
+      }
+    },
     "color": {
       "description": "Windows Terminal color. #RGB or #RRGGBB, matching profiles.schema.json Color. #RGB doubles each digit (#ABC is #AABBCC). Alpha (#RRGGBBAA), color names, and rgb() functions are rejected.",
       "type": "string",
-      "pattern": "^#[A-Fa-f0-9]{3}(?:[A-Fa-f0-9]{3})?$"
+      "pattern": "^#[A-Fa-f0-9]{3}(?:[A-Fa-f0-9]{3})?$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
     },
     "psColor": {
-      "description": "PSReadLine color. Six-digit hex only, so the value can be placed in a single-quoted PowerShell string and cannot be an ANSI escape or an expression.",
+      "description": "PSReadLine color. Six-digit #RRGGBB only. Selection and ListPredictionSelected are background colors: the module turns the hex into a background sequence. The theme never contains an escape sequence.",
       "type": "string",
-      "pattern": "^#[A-Fa-f0-9]{6}$"
+      "pattern": "^#[A-Fa-f0-9]{6}$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
     },
     "displayName": {
-      "description": "Human-readable text. Printable ASCII, starting and ending with an alphanumeric. PowerShell metacharacters are excluded so the value cannot break out of a quoted string.",
+      "description": "Human-readable text, including apostrophes, colons, parentheses, and slashes. Unsafe controls, bidi overrides, and zero-width characters are rejected. The module never interpolates this text into a script.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 ._-]*[A-Za-z0-9])?$"
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
     },
     "descriptionText": {
-      "description": "Short description. Printable ASCII without PowerShell metacharacters.",
+      "description": "Short description. Same character rules as display names.",
       "type": "string",
       "minLength": 1,
       "maxLength": 280,
-      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 .,!?_+-]*[A-Za-z0-9.!?])?$"
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
     },
     "semver": {
       "description": "Theme version. MAJOR.MINOR.PATCH with an optional prerelease and build suffix.",
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})(?:-[0-9A-Za-z.-]{1,20})?(?:\\+[0-9A-Za-z.-]{1,20})?$"
+      "pattern": "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})(?:-[0-9A-Za-z.-]{1,20})?(?:\\+[0-9A-Za-z.-]{1,20})?$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
     },
     "slug": {
-      "description": "Command-line theme name used by chroma apply, chroma preview, and tab completion. Lowercase letters, digits, and hyphens. Length 2-32. Must start with a letter or digit.",
+      "description": "Command-line theme name used by chroma apply, chroma preview, and tab completion. Lowercase letters, digits, and single hyphens between segments. Length 2-32. Windows reserved device names are rejected.",
       "type": "string",
       "minLength": 2,
       "maxLength": 32,
-      "pattern": "^[a-z0-9][a-z0-9-]{1,31}$",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "allOf": [
+        { "$ref": "#/$defs/noUnsafeText" },
+        { "$ref": "#/$defs/notReservedDeviceName" }
+      ],
       "examples": ["harbor-night", "paper-lantern"]
     },
     "tag": {
@@ -72,19 +98,25 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 24,
-      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
     },
     "fontFace": {
       "description": "Font family name passed to Windows Terminal font.face. Letters, digits, space, period, underscore, and hyphen.",
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 ._-]*[A-Za-z0-9])?$"
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 ._-]*[A-Za-z0-9])?$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
     },
     "bundledImage": {
-      "description": "Background image shipped beside the theme, relative to the theme file. One path segment under assets/, image extension only. No URLs, drive letters, backslashes, or .. segments.",
+      "description": "Background image shipped beside the theme, relative to the theme file. One path segment under assets/. Extension is png, jpg, jpeg, or gif in any case. The module lowercases the extension on import. Reserved Windows device base names are rejected.",
       "type": "string",
-      "pattern": "^assets/[A-Za-z0-9][A-Za-z0-9_-]{0,48}\\.(png|jpg|jpeg|gif)$"
+      "pattern": "^assets/[A-Za-z0-9][A-Za-z0-9_-]{0,48}\\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee][Gg]|[Jj][Pp][Gg]|[Gg][Ii][Ff])$",
+      "allOf": [
+        { "$ref": "#/$defs/noUnsafeText" },
+        { "$ref": "#/$defs/notReservedAssetName" }
+      ]
     },
     "metadata": {
       "type": "object",
@@ -92,7 +124,7 @@
       "required": ["name", "slug", "author", "version", "description", "tone"],
       "properties": {
         "name": {
-          "description": "Display name. Written to the Windows Terminal color scheme name and shown by chroma list. This is not the command-line name; use slug for that.",
+          "description": "Display name shown by chroma list. Apply writes the Windows Terminal scheme as \"Chroma - \" plus this value, and only replaces a scheme Chroma created. This is not the command-line name; use slug for that.",
           "allOf": [{ "$ref": "#/$defs/displayName" }],
           "maxLength": 64
         },
@@ -366,7 +398,8 @@
           "oneOf": [
             {
               "type": "string",
-              "pattern": "^(?:0|[1-9][0-9]?|1[0-9]{2}|200)(?:(?:, ?(?:0|[1-9][0-9]?|1[0-9]{2}|200)){1}|(?:, ?(?:0|[1-9][0-9]?|1[0-9]{2}|200)){3})?$"
+              "pattern": "^(?:0|[1-9][0-9]?|1[0-9]{2}|200)(?:(?:, ?(?:0|[1-9][0-9]?|1[0-9]{2}|200)){1}|(?:, ?(?:0|[1-9][0-9]?|1[0-9]{2}|200)){3})?$",
+              "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
             },
             {
               "type": "integer",
@@ -395,7 +428,7 @@
           "required": ["colors"],
           "properties": {
             "colors": {
-              "description": "PSReadLine token colors. Keys are the token names accepted by Set-PSReadLineOption -Colors in PSReadLine 2.2. Values are #RRGGBB.",
+              "description": "PSReadLine token colors. Keys are the token names accepted by Set-PSReadLineOption -Colors in PSReadLine 2.2. Values are #RRGGBB. Selection and ListPredictionSelected are background colors: the module converts the hex to a background sequence itself.",
               "type": "object",
               "additionalProperties": false,
               "minProperties": 1,

@@ -1,0 +1,115 @@
+{
+  "ansi-escape-color.json": {
+    "path": "$.prompt.psReadLine.colors.Command",
+    "keyword": "pattern"
+  },
+  "asset-reserved-aux.json": {
+    "path": "$.appearance.backgroundImage",
+    "keyword": "not",
+    "messageIncludes": "[Cc][Oo][Nn]"
+  },
+  "bad-hex.json": {
+    "path": "$.colors.green",
+    "keyword": "pattern"
+  },
+  "bad-slug.json": {
+    "path": "$.metadata.slug",
+    "keyword": "pattern"
+  },
+  "color-trailing-newline.json": {
+    "path": "$.colors.red",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-bidi.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-c1.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-esc.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-zwsp.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "name-trailing-newline.json": {
+    "path": "$.metadata.name",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "oh-my-posh.json": {
+    "path": "$.prompt",
+    "keyword": "additionalProperties"
+  },
+  "path-traversal.json": {
+    "path": "$.appearance.backgroundImage",
+    "keyword": "pattern"
+  },
+  "prompt-script.json": {
+    "path": "$.prompt",
+    "keyword": "additionalProperties"
+  },
+  "prompt-template.json": {
+    "path": "$.prompt.layout",
+    "keyword": "additionalProperties"
+  },
+  "remote-background.json": {
+    "path": "$.appearance.backgroundImage",
+    "keyword": "pattern"
+  },
+  "slug-double-hyphen.json": {
+    "path": "$.metadata.slug",
+    "keyword": "pattern"
+  },
+  "slug-reserved-aux.json": {
+    "path": "$.metadata.slug",
+    "keyword": "not",
+    "messageIncludes": "[Cc][Oo][Nn]"
+  },
+  "slug-reserved-com1.json": {
+    "path": "$.metadata.slug",
+    "keyword": "not",
+    "messageIncludes": "[Cc][Oo][Nn]"
+  },
+  "slug-reserved-con.json": {
+    "path": "$.metadata.slug",
+    "keyword": "not",
+    "messageIncludes": "[Cc][Oo][Nn]"
+  },
+  "slug-reserved-lpt9.json": {
+    "path": "$.metadata.slug",
+    "keyword": "not",
+    "messageIncludes": "[Cc][Oo][Nn]"
+  },
+  "slug-reserved-nul.json": {
+    "path": "$.metadata.slug",
+    "keyword": "not",
+    "messageIncludes": "[Cc][Oo][Nn]"
+  },
+  "slug-trailing-hyphen.json": {
+    "path": "$.metadata.slug",
+    "keyword": "pattern"
+  },
+  "slug-trailing-newline.json": {
+    "path": "$.metadata.slug",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "unknown-color.json": {
+    "path": "$.colors",
+    "keyword": "additionalProperties"
+  },
+  "unknown-key.json": {
+    "path": "$",
+    "keyword": "additionalProperties"
+  }
+}
