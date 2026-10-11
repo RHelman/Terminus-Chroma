@@ -867,6 +867,60 @@ Describe 'list and preview presentation' {
             $lanternVisible | Should -Not -Match '#2C241[^0-9A-Fa-f]'
         }
     }
+
+    It 'keeps every footer word whole and inside the window' {
+        InModuleScope Chroma {
+            $esc = [string][char]27
+            $tick = [string][char]0x258C
+            foreach ($width in @(80, 60)) {
+                foreach ($record in @(Get-ChromaThemeRecords)) {
+                    $background = [string](Get-ChromaDictValue $record.Colors 'background')
+                    $foreground = [string](Get-ChromaDictValue $record.Colors 'foreground')
+                    $contrast = Get-ChromaContrastRatioText -Foreground $foreground -Background $background
+                    $footerText = $record.Name + '  -  chroma apply ' + $record.Slug + '  -  ' + $record.Tone + '  -  bg ' + $background + ' fg ' + $foreground + '  (contrast:' + $contrast + ')'
+                    $expected = New-Object System.Collections.Generic.List[string]
+                    foreach ($word in @($footerText -split ' ')) {
+                        if ($word -ne '') { [void]$expected.Add($word) }
+                    }
+                    foreach ($plainFlag in @($false, $true)) {
+                        $preview = Get-ChromaPreviewLines -Record $record -Plain:$plainFlag -Width $width
+                        $visibleLines = New-Object System.Collections.Generic.List[string]
+                        foreach ($line in @($preview)) {
+                            foreach ($part in @([string]$line -split "`n")) {
+                                $visible = [regex]::Replace($part, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                                [void]$visibleLines.Add($visible)
+                            }
+                        }
+                        $applyText = 'chroma apply ' + [string]$record.Slug
+                        $start = -1
+                        for ($i = 0; $i -lt $visibleLines.Count; $i++) {
+                            if ($visibleLines[$i].Contains($applyText)) { $start = $i; break }
+                        }
+                        $start | Should -BeGreaterOrEqual 0
+                        $footerLines = New-Object System.Collections.Generic.List[string]
+                        for ($i = $start; $i -lt $visibleLines.Count; $i++) {
+                            $candidate = $visibleLines[$i].TrimStart()
+                            if ($candidate.StartsWith($tick)) { $candidate = $candidate.Substring(1).TrimStart() }
+                            if ($candidate -match '^black #') { break }
+                            [void]$footerLines.Add($visibleLines[$i])
+                        }
+                        $footerLines.Count | Should -BeGreaterThan 0
+                        $actual = New-Object System.Collections.Generic.List[string]
+                        foreach ($footerLine in $footerLines) {
+                            $footerLine.TrimEnd().Length | Should -BeLessOrEqual $width
+                            foreach ($word in @($footerLine.TrimEnd() -split ' ')) {
+                                if ($word -ne '') { [void]$actual.Add($word) }
+                            }
+                        }
+                        $actual.Count | Should -Be $expected.Count
+                        for ($i = 0; $i -lt $expected.Count; $i++) {
+                            $actual[$i] | Should -Be $expected[$i]
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 Describe 'apply restores the original setup' {
@@ -1927,10 +1981,10 @@ Describe 'window theme' {
             (Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames $names).ToString() | Should -Be '1.21.3231.0'
             (Get-ChromaRegistryTerminalVersion -Kind 'preview' -PackageNames $names).ToString() | Should -Be '1.23.10732.0'
             Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @('Microsoft.WindowsTerminalPreview_1.23.10732.0_x64__8wekyb3d8bbwe') | Should -BeNullOrEmpty
-            Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @(
+            (Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @(
                 'Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe',
                 'Microsoft.WindowsTerminal_1.22.0.0_x64__8wekyb3d8bbwe'
-            ) | Should -BeNullOrEmpty
+            )).ToString() | Should -Be '1.22.0.0'
 
             Mock Test-ChromaWindows { return $true }
             Mock Get-ChromaAppxRepositoryPackageNames { return $names }
@@ -1947,6 +2001,43 @@ Describe 'window theme' {
             $preview.Version.ToString() | Should -Be '1.23.10732.0'
             Assert-MockCalled Get-ChromaRunningTerminalVersion -Times 0
             Assert-MockCalled Get-ChromaAppxPackageVersion -Times 0
+        }
+    }
+
+    It 'uses the highest registry version when every listed version is 1.16 or newer' {
+        InModuleScope Chroma {
+            (Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @(
+                'Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminal_1.23.10732.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminal_1.22.0.0_arm64__8wekyb3d8bbwe'
+            )).ToString() | Should -Be '1.23.10732.0'
+            Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @(
+                'Microsoft.WindowsTerminal_1.15.0.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe'
+            ) | Should -BeNullOrEmpty
+            Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @(
+                'Microsoft.WindowsTerminal_1.14.0.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminal_1.15.3465.0_x64__8wekyb3d8bbwe'
+            ) | Should -BeNullOrEmpty
+            (Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @(
+                'Microsoft.WindowsTerminal_1.15.3465.0_x64__8wekyb3d8bbwe'
+            )).ToString() | Should -Be '1.15.3465.0'
+
+            $duringUpdate = @(
+                'Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminal_1.23.10732.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminal_1.22.0.0_x64__8wekyb3d8bbwe'
+            )
+            Mock Test-ChromaWindows { return $true }
+            Mock Get-ChromaAppxRepositoryPackageNames { return $duringUpdate }
+            Mock Get-ChromaRunningTerminalVersion { return $null }
+            Mock Get-ChromaPackagedVersionFromRoot { return $null }
+            Mock Get-ChromaAppxPackageVersion { return $null }
+            $stable = Get-ChromaWindowsTerminalVersion -SettingsPath 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
+            $stable.Status | Should -Be 'supported'
+            $stable.Source | Should -Be 'registry'
+            $stable.Version.ToString() | Should -Be '1.23.10732.0'
+            Assert-MockCalled Get-ChromaRunningTerminalVersion -Times 0
         }
     }
 

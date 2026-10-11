@@ -130,6 +130,33 @@ function Select-ChromaSingleVersion {
     return $null
 }
 
+# An update can leave two package names for one install kind. Every listed
+# version must be 1.16 or newer; then the highest is the install. Any older
+# version, or no version, stays unknown. One version is returned as-is, even
+# when it is older than 1.16, so the caller can report too-old.
+function Select-ChromaRegistryVersion {
+    param([object[]]$Versions)
+    $unique = @()
+    foreach ($version in @($Versions)) {
+        if ($null -eq $version -or $version -isnot [version]) { continue }
+        $seen = $false
+        foreach ($existing in $unique) {
+            if ($existing -eq $version) { $seen = $true }
+        }
+        if (-not $seen) { $unique += $version }
+    }
+    if ($unique.Count -eq 0) { return $null }
+    if ($unique.Count -eq 1) { return $unique[0] }
+    foreach ($version in $unique) {
+        if (-not (Test-ChromaWindowThemeSupported $version)) { return $null }
+    }
+    $highest = $unique[0]
+    for ($i = 1; $i -lt $unique.Count; $i++) {
+        if ($unique[$i] -gt $highest) { $highest = $unique[$i] }
+    }
+    return $highest
+}
+
 function Get-ChromaPackagedVersionFromRoot {
     param([AllowNull()][string]$Root, [string]$Kind)
     if (-not $Root) { return $null }
@@ -286,7 +313,7 @@ function Get-ChromaRegistryTerminalVersion {
         $version = ConvertTo-ChromaPackageIdentityVersion -Name $name -Kind $Kind
         if ($version) { $parsed += $version }
     }
-    return (Select-ChromaSingleVersion $parsed)
+    return (Select-ChromaRegistryVersion $parsed)
 }
 
 function Test-ChromaStoreAliasPath {

@@ -1,6 +1,7 @@
 # Install a pinned Windows Terminal build so CI can test registry version detection.
 # Add-AppxPackage fails on some hosted images (Windows Server). That case skips with
 # exit 0 and a log line. A download or hash mismatch fails, because the pins are wrong.
+# A package that is already equal to or newer than its pin is left in place.
 $ErrorActionPreference = 'Stop'
 
 $arch = [string]$env:PROCESSOR_ARCHITECTURE
@@ -10,6 +11,7 @@ if ($arch -ne 'AMD64' -and $arch -ne 'x64') {
 }
 
 $tag = 'v1.24.11321.0'
+$terminalPin = [version]'1.24.11321.0'
 $bundleName = 'Microsoft.WindowsTerminal_1.24.11321.0_8wekyb3d8bbwe.msixbundle'
 $bundleUrl = "https://github.com/microsoft/terminal/releases/download/$tag/$bundleName"
 $bundleHash = '8c162040b3e96c6dbd558fb991e79bc2adff7281ef431ed694554ac6fbe50887'
@@ -22,7 +24,8 @@ $xamlHash = '2e7c2397d95f415ff97e26e3a63d52be4c2e4be3f885517e522b8e94e37b4fe2'
 
 $vclibsUrl = 'https://aka.ms/Microsoft.VCLibs.x64.14.00.Desktop.appx'
 $vclibsHash = 'b56a9101f706f9d95f815f5b7fa6efbac972e86573d378b96a07cff5540c5961'
-$vclibsVersion = '14.0.33321.0'
+$vclibsName = 'Microsoft.VCLibs.140.00.UWPDesktop'
+$vclibsPin = [version]'14.0.33321.0'
 
 function Save-ChromaPinnedFile {
     param([string]$Url, [string]$Destination, [string]$ExpectedHash)
@@ -34,14 +37,42 @@ function Save-ChromaPinnedFile {
     }
 }
 
+function Get-ChromaHighestAppxVersion {
+    param([string]$Name)
+    $packages = @(Get-AppxPackage -Name $Name -ErrorAction SilentlyContinue)
+    $highest = $null
+    foreach ($package in $packages) {
+        if (-not $package -or -not $package.Version) { continue }
+        $parsed = $null
+        try { $parsed = [version]([string]$package.Version) } catch { continue }
+        if ($null -eq $highest -or $parsed -gt $highest) { $highest = $parsed }
+    }
+    return $highest
+}
+
+$installedTerminal = Get-ChromaHighestAppxVersion -Name 'Microsoft.WindowsTerminal'
+if ($installedTerminal -and $installedTerminal -ge $terminalPin) {
+    Write-Host "SKIP: Microsoft.WindowsTerminal $installedTerminal is already installed, which is equal to or newer than $terminalPin."
+    exit 0
+}
+
+$installedVclibs = Get-ChromaHighestAppxVersion -Name $vclibsName
+$skipVclibs = $false
+if ($installedVclibs -and $installedVclibs -ge $vclibsPin) {
+    Write-Host "SKIP: $vclibsName $installedVclibs is already installed, which is equal to or newer than $vclibsPin."
+    $skipVclibs = $true
+}
+
 $work = Join-Path ([System.IO.Path]::GetTempPath()) 'chroma-windows-terminal'
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 New-Item -ItemType Directory -Path $work | Out-Null
 
-$vclibs = Join-Path $work 'Microsoft.VCLibs.140.00.UWPDesktop_14.0.33321.0_x64__8wekyb3d8bbwe.appx'
 $bundle = Join-Path $work $bundleName
 $kit = Join-Path $work $kitName
-Save-ChromaPinnedFile -Url $vclibsUrl -Destination $vclibs -ExpectedHash $vclibsHash
+if (-not $skipVclibs) {
+    $vclibs = Join-Path $work 'Microsoft.VCLibs.140.00.UWPDesktop_14.0.33321.0_x64__8wekyb3d8bbwe.appx'
+    Save-ChromaPinnedFile -Url $vclibsUrl -Destination $vclibs -ExpectedHash $vclibsHash
+}
 Save-ChromaPinnedFile -Url $bundleUrl -Destination $bundle -ExpectedHash $bundleHash
 Save-ChromaPinnedFile -Url $kitUrl -Destination $kit -ExpectedHash $kitHash
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -61,20 +92,28 @@ if ($xamlActual -ne $xamlHash) {
 }
 
 try {
-    Write-Host "Installing VCLibs $vclibsVersion, UI.Xaml 8.2501.31001.0, and Windows Terminal $tag"
-    Add-AppxPackage -Path $vclibs
-    Add-AppxPackage -Path $xaml
-    Add-AppxPackage -Path $bundle -DependencyPath @($vclibs, $xaml)
+    if ($skipVclibs) {
+        Write-Host "Installing UI.Xaml 8.2501.31001.0 and Windows Terminal $tag"
+        Add-AppxPackage -Path $xaml
+        Add-AppxPackage -Path $bundle -DependencyPath @($xaml)
+    }
+    else {
+        Write-Host "Installing VCLibs $vclibsPin, UI.Xaml 8.2501.31001.0, and Windows Terminal $tag"
+        Add-AppxPackage -Path $vclibs
+        Add-AppxPackage -Path $xaml
+        Add-AppxPackage -Path $bundle -DependencyPath @($vclibs, $xaml)
+    }
 }
 catch {
     Write-Host "SKIP: Windows Terminal could not be installed on this runner. $($_.Exception.Message)"
-    Write-Host 'Registry detection was not run. Hosted Windows Server images often reject the packaged app.'
+    Write-Host 'The next step still runs registry detection against any Windows Terminal package already registered for this user.'
     exit 0
 }
 
 $package = Get-AppxPackage -Name 'Microsoft.WindowsTerminal' -ErrorAction SilentlyContinue
 if (-not $package) {
-    Write-Host 'SKIP: Add-AppxPackage returned, but Microsoft.WindowsTerminal is not registered for this user. Registry detection was not run.'
+    Write-Host 'SKIP: Add-AppxPackage returned, but Microsoft.WindowsTerminal is not registered for this user.'
+    Write-Host 'The next step still runs registry detection against any Windows Terminal package already registered for this user.'
     exit 0
 }
 Write-Host "Installed $($package.PackageFullName)"
