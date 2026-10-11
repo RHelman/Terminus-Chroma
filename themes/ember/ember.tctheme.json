@@ -1,0 +1,79 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Ember",
+    "slug": "ember",
+    "author": "Terminus-Chroma",
+    "version": "1.0.0",
+    "description": "Warm charcoal with amber and coral accents, like a fire burning low.",
+    "tone": "dark",
+    "accentColor": "#FF9E5E",
+    "tags": [
+      "dark",
+      "warm",
+      "amber"
+    ]
+  },
+  "colors": {
+    "background": "#1A1311",
+    "foreground": "#F1E3D3",
+    "cursorColor": "#FF9E5E",
+    "selectionBackground": "#4A3128",
+    "black": "#2A201C",
+    "red": "#E55B4C",
+    "green": "#A8DC8F",
+    "yellow": "#F2B44A",
+    "blue": "#86AAE0",
+    "purple": "#D88CC6",
+    "cyan": "#6FC7B8",
+    "white": "#D9C9B6",
+    "brightBlack": "#8F7A6A",
+    "brightRed": "#FF8A78",
+    "brightGreen": "#C4F5B8",
+    "brightYellow": "#FFD685",
+    "brightBlue": "#B0CBF5",
+    "brightPurple": "#F0B6E0",
+    "brightCyan": "#A0E6D8",
+    "brightWhite": "#FFF6EA"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Code",
+      "size": 12,
+      "weight": "normal"
+    },
+    "opacity": 96,
+    "useAcrylic": false,
+    "cursorShape": "filledBox",
+    "padding": "10, 8",
+    "intenseTextStyle": "bright"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#8F7A6A",
+        "Emphasis": "#FFD685",
+        "Error": "#FF8A78",
+        "Selection": "#3F2A1E",
+        "Default": "#F1E3D3",
+        "Comment": "#8F7A6A",
+        "Keyword": "#D88CC6",
+        "String": "#A8DC8F",
+        "Operator": "#B0CBF5",
+        "Variable": "#F0B6E0",
+        "Command": "#86AAE0",
+        "Parameter": "#6FC7B8",
+        "Type": "#FFD685",
+        "Number": "#F2B44A",
+        "Member": "#A0E6D8",
+        "InlinePrediction": "#8F7A6A",
+        "ListPrediction": "#6FC7B8",
+        "ListPredictionSelected": "#38302C"
+      }
+    },
+    "layout": {
+      "preset": "pathAndBranch"
+    }
+  }
+}

@@ -9,7 +9,10 @@
     "description": "Warm paper colors with ink text and an amber cursor.",
     "tone": "light",
     "accentColor": "#C45C26",
-    "tags": ["light", "warm"]
+    "tags": [
+      "light",
+      "warm"
+    ]
   },
   "colors": {
     "background": "#FBF6EE",
@@ -18,19 +21,19 @@
     "selectionBackground": "#E8D3B0",
     "black": "#2C2416",
     "red": "#B42318",
-    "green": "#1F7A4D",
-    "yellow": "#A15C07",
+    "green": "#156B46",
+    "yellow": "#914D00",
     "blue": "#1D4E89",
-    "purple": "#7A3E9D",
-    "cyan": "#0F6E6E",
-    "white": "#F4EDE3",
+    "purple": "#743898",
+    "cyan": "#13666A",
+    "white": "#E6DCCC",
     "brightBlack": "#6B5E4E",
-    "brightRed": "#D94A38",
-    "brightGreen": "#2E9A62",
-    "brightYellow": "#C4841D",
+    "brightRed": "#C34A25",
+    "brightGreen": "#068250",
+    "brightYellow": "#9D6601",
     "brightBlue": "#2F6FBF",
-    "brightPurple": "#9A5BB8",
-    "brightCyan": "#1A8A8A",
+    "brightPurple": "#9657B4",
+    "brightCyan": "#037F7A",
     "brightWhite": "#FFFCF7"
   },
   "appearance": {
@@ -48,16 +51,18 @@
   "prompt": {
     "psReadLine": {
       "colors": {
-        "Command": "#1D4E89",
-        "Parameter": "#0F6E6E",
-        "String": "#1F7A4D",
-        "Comment": "#6B5E4E",
-        "Keyword": "#7A3E9D",
-        "Variable": "#B42318",
-        "Number": "#A15C07",
-        "Operator": "#A15C07",
         "Error": "#B42318",
-        "Default": "#2C2416"
+        "Selection": "#EED3C0",
+        "Default": "#2C2416",
+        "Comment": "#6B5E4E",
+        "Keyword": "#743898",
+        "String": "#156B46",
+        "Operator": "#914D00",
+        "Variable": "#B42318",
+        "Command": "#1D4E89",
+        "Parameter": "#13666A",
+        "Number": "#914D00",
+        "ListPredictionSelected": "#E8D6BD"
       }
     },
     "layout": {

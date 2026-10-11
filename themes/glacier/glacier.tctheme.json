@@ -1,0 +1,79 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Glacier",
+    "slug": "glacier",
+    "author": "Terminus-Chroma",
+    "version": "1.0.0",
+    "description": "Crisp cool white with slate ink and clear ice-blue accents.",
+    "tone": "light",
+    "accentColor": "#1F6FC2",
+    "tags": [
+      "light",
+      "cool",
+      "crisp"
+    ]
+  },
+  "colors": {
+    "background": "#F2F7FA",
+    "foreground": "#1A2733",
+    "cursorColor": "#1F6FC2",
+    "selectionBackground": "#CFE2F2",
+    "black": "#1A2733",
+    "red": "#96160A",
+    "green": "#005C38",
+    "yellow": "#6D4800",
+    "blue": "#034F98",
+    "purple": "#6932A0",
+    "cyan": "#03576E",
+    "white": "#D2DEE8",
+    "brightBlack": "#617386",
+    "brightRed": "#C8391E",
+    "brightGreen": "#007E54",
+    "brightYellow": "#966402",
+    "brightBlue": "#176DCE",
+    "brightPurple": "#8C4ED0",
+    "brightCyan": "#007898",
+    "brightWhite": "#FFFFFF"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Code",
+      "size": 12,
+      "weight": "normal"
+    },
+    "opacity": 100,
+    "useAcrylic": false,
+    "cursorShape": "bar",
+    "padding": "10, 8",
+    "intenseTextStyle": "bold"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#617386",
+        "Emphasis": "#7D5201",
+        "Error": "#96160A",
+        "Selection": "#C1D8ED",
+        "Default": "#1A2733",
+        "Comment": "#617386",
+        "Keyword": "#6932A0",
+        "String": "#005C38",
+        "Operator": "#105AAD",
+        "Variable": "#B0200B",
+        "Command": "#034F98",
+        "Parameter": "#03576E",
+        "Type": "#763ABA",
+        "Number": "#6D4800",
+        "Member": "#07627C",
+        "InlinePrediction": "#617386",
+        "ListPrediction": "#03576E",
+        "ListPredictionSelected": "#C1D5E6"
+      }
+    },
+    "layout": {
+      "preset": "pathAndBranch"
+    }
+  }
+}

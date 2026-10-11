@@ -23,5 +23,5 @@ jobs:
       - name: Install check-jsonschema
         run: pip install "check-jsonschema==0.38.2"
 
-      - name: Validate theme documents
+      - name: Validate theme documents and contrast
         run: bash scripts/validate-themes.sh

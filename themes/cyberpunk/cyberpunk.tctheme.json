@@ -1,0 +1,80 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Cyberpunk",
+    "slug": "cyberpunk",
+    "author": "Terminus-Chroma",
+    "version": "1.0.0",
+    "description": "Rain-slick chrome on a cold blue-black city night, cut with electric yellow and hot magenta.",
+    "tone": "dark",
+    "accentColor": "#F2E33D",
+    "tags": [
+      "dark",
+      "bold",
+      "cyberpunk",
+      "high-tech"
+    ]
+  },
+  "colors": {
+    "background": "#0A0C13",
+    "foreground": "#D9E0EA",
+    "cursorColor": "#F2E33D",
+    "selectionBackground": "#262B40",
+    "black": "#161A25",
+    "red": "#FF4D4D",
+    "green": "#8FEA3C",
+    "yellow": "#F2E33D",
+    "blue": "#4F8DFF",
+    "purple": "#F552AE",
+    "cyan": "#2DE2E6",
+    "white": "#A7B1C2",
+    "brightBlack": "#6F7A90",
+    "brightRed": "#FF8A8F",
+    "brightGreen": "#C6FF85",
+    "brightYellow": "#FFF7A1",
+    "brightBlue": "#93BAFF",
+    "brightPurple": "#FF8BCB",
+    "brightCyan": "#A0FBFF",
+    "brightWhite": "#F0F4F9"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Code",
+      "size": 12,
+      "weight": "normal"
+    },
+    "opacity": 95,
+    "useAcrylic": false,
+    "cursorShape": "filledBox",
+    "padding": "10, 8",
+    "intenseTextStyle": "bright"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#6F7A90",
+        "Emphasis": "#FFF7A1",
+        "Error": "#FF8A8F",
+        "Selection": "#421D38",
+        "Default": "#D9E0EA",
+        "Comment": "#6F7A90",
+        "Keyword": "#F552AE",
+        "String": "#8FEA3C",
+        "Operator": "#FF8BCB",
+        "Variable": "#A0FBFF",
+        "Command": "#F2E33D",
+        "Parameter": "#2DE2E6",
+        "Type": "#FFF7A1",
+        "Number": "#FF8BCB",
+        "Member": "#93BAFF",
+        "InlinePrediction": "#6F7A90",
+        "ListPrediction": "#F552AE",
+        "ListPredictionSelected": "#102F36"
+      }
+    },
+    "layout": {
+      "preset": "pathAndBranch"
+    }
+  }
+}

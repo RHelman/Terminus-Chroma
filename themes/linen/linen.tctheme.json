@@ -1,0 +1,79 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Linen",
+    "slug": "linen",
+    "author": "Terminus-Chroma",
+    "version": "1.0.0",
+    "description": "Soft unbleached paper with ink-brown text and earthy accents.",
+    "tone": "light",
+    "accentColor": "#B5532D",
+    "tags": [
+      "light",
+      "warm",
+      "paper"
+    ]
+  },
+  "colors": {
+    "background": "#F6F0E6",
+    "foreground": "#2E2620",
+    "cursorColor": "#B5532D",
+    "selectionBackground": "#E3D3B8",
+    "black": "#2E2620",
+    "red": "#991306",
+    "green": "#195732",
+    "yellow": "#684600",
+    "blue": "#1F4B8E",
+    "purple": "#762F7A",
+    "cyan": "#02555C",
+    "white": "#E6DCCB",
+    "brightBlack": "#796C5D",
+    "brightRed": "#C4380E",
+    "brightGreen": "#277945",
+    "brightYellow": "#906203",
+    "brightBlue": "#3366CB",
+    "brightPurple": "#A242AA",
+    "brightCyan": "#02767D",
+    "brightWhite": "#FFFCF6"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Mono",
+      "size": 12,
+      "weight": "normal"
+    },
+    "opacity": 100,
+    "useAcrylic": false,
+    "cursorShape": "bar",
+    "padding": 10,
+    "intenseTextStyle": "bold"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#796C5D",
+        "Emphasis": "#775000",
+        "Error": "#991306",
+        "Selection": "#E7CBBA",
+        "Default": "#2E2620",
+        "Comment": "#796C5D",
+        "Keyword": "#762F7A",
+        "String": "#195732",
+        "Operator": "#0053B5",
+        "Variable": "#A92300",
+        "Command": "#1F4B8E",
+        "Parameter": "#02555C",
+        "Type": "#8C2C94",
+        "Number": "#684600",
+        "Member": "#006167",
+        "InlinePrediction": "#796C5D",
+        "ListPrediction": "#02555C",
+        "ListPredictionSelected": "#DCCCAC"
+      }
+    },
+    "layout": {
+      "preset": "twoLine"
+    }
+  }
+}

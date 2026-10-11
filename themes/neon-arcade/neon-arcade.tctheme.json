@@ -1,0 +1,81 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Neon Arcade",
+    "slug": "neon-arcade",
+    "author": "Terminus-Chroma",
+    "version": "1.0.0",
+    "description": "Retro arcade neon on deep indigo, loud but still easy to read.",
+    "tone": "dark",
+    "accentColor": "#FF4FD8",
+    "tags": [
+      "dark",
+      "bold",
+      "colorful",
+      "retro"
+    ]
+  },
+  "colors": {
+    "background": "#0E0B1A",
+    "foreground": "#F0EAFF",
+    "cursorColor": "#FF4FD8",
+    "selectionBackground": "#3A2A63",
+    "black": "#1C1630",
+    "red": "#FF4A6E",
+    "green": "#45F8BF",
+    "yellow": "#FFE15A",
+    "blue": "#52A8FF",
+    "purple": "#C774FF",
+    "cyan": "#2FE6F0",
+    "white": "#D6CEF0",
+    "brightBlack": "#7F73A5",
+    "brightRed": "#FF85A0",
+    "brightGreen": "#A5FFE0",
+    "brightYellow": "#FFF2A0",
+    "brightBlue": "#96CCFF",
+    "brightPurple": "#E2AEFF",
+    "brightCyan": "#9AF8FF",
+    "brightWhite": "#FFFFFF"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Code",
+      "size": 13,
+      "weight": "normal"
+    },
+    "opacity": 92,
+    "useAcrylic": false,
+    "cursorShape": "vintage",
+    "cursorHeight": 40,
+    "padding": "12, 10",
+    "intenseTextStyle": "all"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#7F73A5",
+        "Emphasis": "#FFF2A0",
+        "Error": "#FF85A0",
+        "Selection": "#431A44",
+        "Default": "#F0EAFF",
+        "Comment": "#7F73A5",
+        "Keyword": "#C774FF",
+        "String": "#45F8BF",
+        "Operator": "#96CCFF",
+        "Variable": "#E2AEFF",
+        "Command": "#52A8FF",
+        "Parameter": "#2FE6F0",
+        "Type": "#FFF2A0",
+        "Number": "#FFE15A",
+        "Member": "#9AF8FF",
+        "InlinePrediction": "#7F73A5",
+        "ListPrediction": "#2FE6F0",
+        "ListPredictionSelected": "#1D2D4C"
+      }
+    },
+    "layout": {
+      "preset": "pathAndBranch"
+    }
+  }
+}
