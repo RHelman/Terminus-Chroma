@@ -137,9 +137,9 @@ function Invoke-DiscoveryRun {
     $repo = Split-Path -Parent $PSScriptRoot
     Import-Module (Join-Path $repo 'Chroma\Chroma.psd1') -Force
     $module = Get-Module Chroma
-    $isWindows = & $module { Test-ChromaWindows }
-    if ($isWindows -ne $true) {
-        throw "Test-ChromaWindows returned '$isWindows'."
+    $onWindows = & $module { Test-ChromaWindows }
+    if ($onWindows -ne $true) {
+        throw "Test-ChromaWindows returned '$onWindows'."
     }
     $edition = & $module { Get-ChromaEdition }
     if ($PSVersionTable.PSVersion.Major -lt 6) {
@@ -176,9 +176,9 @@ function Invoke-DiscoveryRun {
     if ($core[0].Path -match 'WindowsPowerShell') {
         throw "Core profile path is '$($core[0].Path)'."
     }
-    $home = & $module { Get-ChromaHome }
-    $state = & $module { Get-ChromaStatePath }
-    foreach ($path in @($desktop[0].Path, $core[0].Path, $home, $state)) {
+    $chromaHome = & $module { Get-ChromaHome }
+    $statePath = & $module { Get-ChromaStatePath }
+    foreach ($path in @($desktop[0].Path, $core[0].Path, $chromaHome, $statePath)) {
         if (-not (Test-PathUnderRoot $path $Root)) {
             throw "Discovered path is outside the temp root: $path"
         }
