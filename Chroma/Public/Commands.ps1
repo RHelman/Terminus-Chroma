@@ -365,6 +365,10 @@ function Set-ChromaTheme {
     foreach ($profilePlan in $profilePlans) {
         $planLines += ("Profile line in " + $profilePlan.Path)
     }
+    $stylePlan = Invoke-ChromaPsStyleApply -Document $record.Document -State $state
+    foreach ($styleLine in @($stylePlan.PlanLines)) {
+        if ($styleLine) { $planLines += [string]$styleLine }
+    }
     $targetName = $record.Scheme
     if (-not $PSCmdlet.ShouldProcess($targetName, "Apply theme $($record.Slug)")) {
         $global:LASTEXITCODE = 0
@@ -376,6 +380,7 @@ function Set-ChromaTheme {
             $payload.Add('slug', $record.Slug)
             $payload.Add('scheme', $record.Scheme)
             $payload.Add('plan', @($planLines))
+            $payload.Add('psStyle', (ConvertTo-ChromaPsStyleJson $stylePlan))
             Write-Output (ConvertTo-ChromaResultJson $payload)
         }
         else {
@@ -417,6 +422,8 @@ function Set-ChromaTheme {
     $newState.Add('ownedSchemes', @($owned))
     $newState.Add('files', $files.ToArray())
     if ($snapshot) { $newState.Add('psReadLinePrevious', $snapshot) } else { $newState.Add('psReadLinePrevious', $null) }
+    if ($stylePlan.Previous) { $newState.Add('psStylePrevious', $stylePlan.Previous) } else { $newState.Add('psStylePrevious', $null) }
+    if ($stylePlan.Applied) { $newState.Add('psStyleApplied', $stylePlan.Applied) } else { $newState.Add('psStyleApplied', $null) }
     $previousState = $null
     if (Test-Path -LiteralPath $statePath) {
         $previousState = Read-ChromaUtf8File $statePath
@@ -517,7 +524,7 @@ function Set-ChromaTheme {
         return
     }
     try {
-        Set-ChromaSessionFromDocument $record.Document
+        Set-ChromaSessionFromDocument -Document $record.Document -State $state
     }
     catch {
         Write-Warning ("The theme was written, but the current session could not be updated: " + $_.Exception.Message)
@@ -535,6 +542,7 @@ function Set-ChromaTheme {
         $payload.Add('settings', @($plans | ForEach-Object { $_.Path }))
         $payload.Add('profiles', @($profilePlans | ForEach-Object { $_.Path }))
         $payload.Add('backups', @($backups.ToArray()))
+        $payload.Add('psStyle', (ConvertTo-ChromaPsStyleJson $stylePlan))
         $payload.Add('warnings', @($warnings.ToArray()))
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
@@ -568,6 +576,10 @@ function Restore-ChromaTheme {
         $files = @(Get-ChromaDictValue $state 'files')
     }
     $planLines = @('Revert Chroma keys in settings.json and remove the profile line')
+    $styleUndoPlan = Restore-ChromaPsStyle -State $state
+    foreach ($styleLine in @($styleUndoPlan.PlanLines)) {
+        if ($styleLine) { $planLines += [string]$styleLine }
+    }
     if (-not $PSCmdlet.ShouldProcess('Chroma theme', 'Undo')) {
         $global:LASTEXITCODE = 0
         if ($Json) {
@@ -576,9 +588,12 @@ function Restore-ChromaTheme {
             $payload.Add('code', 0)
             $payload.Add('whatIf', $true)
             $payload.Add('plan', @($planLines))
+            $payload.Add('psStyle', (ConvertTo-ChromaPsStyleUndoJson $styleUndoPlan))
             Write-Output (ConvertTo-ChromaResultJson $payload)
         }
-        else { Write-Output 'What if: Revert Chroma keys and remove the profile line' }
+        else {
+            foreach ($planLine in $planLines) { Write-Output ("What if: " + $planLine) }
+        }
         return
     }
     $warnings = New-Object System.Collections.Generic.List[string]
@@ -664,9 +679,17 @@ function Restore-ChromaTheme {
     $newState.Add('ownedSchemes', @($owned))
     $newState.Add('files', @())
     $newState.Add('psReadLinePrevious', $null)
+    $newState.Add('psStylePrevious', $null)
+    $newState.Add('psStyleApplied', $null)
     Write-ChromaState $newState
     Restore-ChromaPsReadLineColors (Get-ChromaDictValue $state 'psReadLinePrevious')
     Reset-ChromaPrompt
+    try {
+        $styleUndoPlan = Restore-ChromaPsStyle -State $state -Apply
+    }
+    catch {
+        Write-Warning ('Could not restore PSStyle formatting colors: ' + $_.Exception.Message)
+    }
     foreach ($warning in @($warnings)) { Write-Warning $warning }
     $global:LASTEXITCODE = 0
     if ($Json) {
@@ -678,6 +701,7 @@ function Restore-ChromaTheme {
         $payload.Add('reverted', @($reverted.ToArray()))
         $payload.Add('conflicts', @($conflicts.ToArray()))
         $payload.Add('warnings', @($warnings.ToArray()))
+        $payload.Add('psStyle', (ConvertTo-ChromaPsStyleUndoJson $styleUndoPlan))
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
@@ -728,7 +752,7 @@ function Test-ChromaTheme {
 function Import-ChromaSession {
     <#
     .SYNOPSIS
-        Loads the active theme's prompt and PSReadLine colors. The profile line calls this.
+        Loads the active theme's prompt, PSReadLine colors, and PSStyle formatting colors.
     #>
     [CmdletBinding()]
     param()
@@ -751,6 +775,13 @@ function Import-ChromaSession {
     Set-ChromaPromptFromDocument $record.Document
     # Profile startup in pwsh -Command or a script must not warn about PSReadLine.
     Update-ChromaSessionColors $record.Document
+    try {
+        $stylePlan = Invoke-ChromaPsStyleApply -Document $record.Document -State $state -Apply
+        Save-ChromaPsStyleOwnership -State $state -Plan $stylePlan
+    }
+    catch {
+        Write-Warning ('Could not apply PSStyle formatting colors: ' + $_.Exception.Message)
+    }
 }
 
 function chroma {

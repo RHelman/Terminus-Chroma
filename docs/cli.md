@@ -154,7 +154,7 @@ Without `-Json`, the same samples are written with truecolor ANSI. Unknown slug:
 
 ## chroma apply
 
-`chroma apply <slug>` writes a Windows Terminal color scheme named `Chroma - <metadata.name>` and points PowerShell profiles at it. It also updates PSReadLine colors and the prompt in the current session.
+`chroma apply <slug>` writes a Windows Terminal color scheme named `Chroma - <metadata.name>` and points PowerShell profiles at it. It also updates PSReadLine colors, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt in the current session.
 
 Settings files, when they exist:
 
@@ -180,7 +180,7 @@ A later apply replaces an older marked line, including `Import-Module Chroma -Er
 
 A new Windows PowerShell profile is created as UTF-8 with a BOM. An existing profile keeps the BOM it already had. Writes go to a temporary file in the same directory and then replace the target. If a write fails, Chroma restores the files it already changed, deletes images copied for that apply, removes a new state file, and exits 3. The message says that no changes were written.
 
-Switching themes does not forget the original terminal. Apply restores the previous theme's keys in memory first, then writes the new theme on top of that original baseline. `chroma undo` after `ember` then `cyberpunk` puts back the settings, profile, and PSReadLine colors from before the first apply.
+Switching themes does not forget the original terminal. Apply restores the previous theme's keys in memory first, then writes the new theme on top of that original baseline. `chroma undo` after `ember` then `cyberpunk` puts back the settings, profile, PSReadLine colors, and PSStyle formatting colors from before the first apply.
 
 `CHROMA_PROFILE_DESKTOP` and `CHROMA_PROFILE_CORE` override the two profile paths.
 
@@ -189,6 +189,26 @@ Appearance keys that the theme sets are written onto those profiles. Omitted key
 PSReadLine `#RRGGBB` needs version 2.0.0. Prediction colors need 2.2.0. Older versions warn and skip those keys. `Selection` and `ListPredictionSelected` are sent as background sequences (`e[48;2;R;G;Bm`). The Windows Terminal scheme is still applied.
 
 Prompt presets are `classic`, `twoLine`, and `pathAndBranch`. The templates live in the module. `pathAndBranch` reads the branch with a fixed `git rev-parse` and restores `$LASTEXITCODE`.
+
+On PowerShell 7.2 and newer, apply also sets PSStyle formatting colors in the current session. `Import-ChromaSession` sets them again when a new session loads the profile line. The sequences are indexed ANSI colors, built in the module with `[char]27`, so they track the Windows Terminal scheme that apply just selected. The theme file has no PSStyle keys. `FileInfo.Extension` is left as it is.
+
+| Property | Sequence | What it colors |
+| --- | --- | --- |
+| `FileInfo.Directory` | `ESC[1;34m` | Directories. Bold blue, no background |
+| `FileInfo.SymbolicLink` | `ESC[36m` | Symbolic links. Cyan |
+| `FileInfo.Executable` | `ESC[32m` | Executables. Green |
+| `Formatting.TableHeader` | `ESC[1;39m` | Table headers. Bold scheme foreground |
+| `Formatting.FormatAccent` | `ESC[1;34m` | Format accents. Bold blue |
+| `Formatting.Warning` | `ESC[33m` | Warning messages. Yellow |
+| `Formatting.Error`, `Formatting.ErrorAccent` | `ESC[38;2;R;G;Bm` | The theme's PSReadLine `Error` color as truecolor. Bright red `ESC[91m` when the theme has no `Error` color |
+| `Formatting.Verbose` | `ESC[36m` | Verbose messages. Cyan |
+| `Formatting.Debug` | `ESC[90m` | Debug messages. Bright black |
+
+Apply reads each property and writes a new sequence only when the current value is still PowerShell's default, or still a sequence Chroma itself wrote. A customization is left in place and listed under `psStyle.unchanged`. The first values Chroma replaces are stored in state as `psStylePrevious`. A later apply keeps those originals and updates `psStyleApplied`. `chroma undo` writes the originals back when the live value is still the one Chroma wrote.
+
+Windows PowerShell 5.1 and PowerShell 7.0 and 7.1 have no PSStyle variable. Apply skips the step, records nothing new, and does not write an error. `-Json` reports `"supported": false`.
+
+`-WhatIf` lists each PSStyle change in `plan` (`PSStyle FileInfo.Directory -> 1;34`, or `PSStyle FileInfo.Directory unchanged`) and includes the `psStyle` object. It does not change the live values.
 
 A timestamped backup is written under the Chroma home `backups` directory before each file write.
 
@@ -203,11 +223,27 @@ A timestamped backup is written under the Chroma home `backups` directory before
   "settings": ["C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows Terminal\\settings.json"],
   "profiles": ["C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1"],
   "backups": ["C:\\Users\\me\\AppData\\Local\\Chroma\\backups\\20261011T120000000Z-settings.json"],
+  "psStyle": {
+    "supported": true,
+    "set": [
+      { "name": "FileInfo.Directory", "sgr": "1;34" },
+      { "name": "FileInfo.SymbolicLink", "sgr": "36" },
+      { "name": "FileInfo.Executable", "sgr": "32" },
+      { "name": "Formatting.TableHeader", "sgr": "1;39" },
+      { "name": "Formatting.FormatAccent", "sgr": "1;34" },
+      { "name": "Formatting.Warning", "sgr": "33" },
+      { "name": "Formatting.Error", "sgr": "38;2;255;138;120" },
+      { "name": "Formatting.ErrorAccent", "sgr": "38;2;255;138;120" },
+      { "name": "Formatting.Verbose", "sgr": "36" },
+      { "name": "Formatting.Debug", "sgr": "90" }
+    ],
+    "unchanged": []
+  },
   "warnings": []
 }
 ```
 
-`-WhatIf` returns `whatIf: true`, a `plan` array, and does not include `settings` or `backups`. Missing `settings.json` is code 3.
+`-WhatIf` returns `whatIf: true`, a `plan` array, a `psStyle` object, and does not include `settings` or `backups`. Missing `settings.json` is code 3. The `sgr` field is the ANSI parameter list without the ESC character, so `-Json` stays free of color sequences.
 
 ## chroma import
 
@@ -233,7 +269,7 @@ A slug that is already installed fails with code 1 unless `-Force`. `-Force` bac
 
 Apply stores a hash of each file it wrote. When the current hash differs, undo warns and still reverts a key whose raw JSON text is exactly what Chroma wrote. A key the user changed is left in place and listed under `conflicts`. Unrelated edits, including edits inside other schemes, stay. The profile line is removed only when it still equals the recorded line.
 
-Undo also restores the PSReadLine colors captured at apply, when that snapshot exists, and resets the prompt in this session. Profile lines above the Chroma line come back on the next new session.
+Undo also restores the PSReadLine colors captured at apply, when that snapshot exists, restores PSStyle properties from `psStylePrevious` when the live value is still the one Chroma wrote, and resets the prompt in this session. A PSStyle property the user changed after apply is left as they set it. Profile lines above the Chroma line come back on the next new session. On a host without PSStyle, undo skips that restore and still clears the record.
 
 ```json
 {
@@ -243,9 +279,15 @@ Undo also restores the PSReadLine colors captured at apply, when that snapshot e
   "hashMismatch": false,
   "reverted": ["Chroma - Ember", "colorScheme"],
   "conflicts": [],
-  "warnings": []
+  "warnings": [],
+  "psStyle": {
+    "supported": true,
+    "restored": ["FileInfo.Directory", "Formatting.TableHeader", "Formatting.Error"]
+  }
 }
 ```
+
+`restored` lists every PSStyle property whose recorded original was written back. The example above is shortened; a full undo lists each property Chroma had claimed.
 
 ## chroma validate
 
@@ -277,7 +319,7 @@ Display names are trimmed before the empty check. A name that is only whitespace
 
 ## State and environment
 
-State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records the active slug, owned scheme names, the files Chroma wrote, the hash and raw text of each value, and the previous PSReadLine colors. The profile line does not contain the slug.
+State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records the active slug, owned scheme names, the files Chroma wrote, the hash and raw text of each value, the previous PSReadLine colors, and the previous PSStyle sequences (`psStylePrevious`) plus the sequences Chroma last wrote (`psStyleApplied`). The first PSStyle snapshot is kept when a later apply switches themes. The profile line does not contain the slug or any PSStyle assignment. New sessions pick up formatting colors when `Import-ChromaSession` reads that state.
 
 | Variable | Use |
 | --- | --- |

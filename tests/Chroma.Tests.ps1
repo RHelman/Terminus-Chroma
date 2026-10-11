@@ -1114,3 +1114,318 @@ Describe 'module sources' {
         $blob | Should -Match '\[char\]27'
     }
 }
+
+Describe 'PSStyle formatting colors' {
+    BeforeAll {
+        function script:Reset-ChromaPsStyle {
+            if ($PSVersionTable.PSVersion -lt [version]'7.2') { return }
+            $style = Get-Variable -Name 'PSStyle' -ValueOnly -ErrorAction SilentlyContinue
+            if (-not $style) { return }
+            $esc = [string][char]27
+            $style.FileInfo.Directory = $esc + '[44;1m'
+            $style.FileInfo.SymbolicLink = $esc + '[36;1m'
+            $style.FileInfo.Executable = $esc + '[32;1m'
+            $style.Formatting.FormatAccent = $esc + '[32;1m'
+            $style.Formatting.TableHeader = $esc + '[32;1m'
+            $style.Formatting.ErrorAccent = $esc + '[36;1m'
+            $style.Formatting.Error = $esc + '[31;1m'
+            $style.Formatting.Warning = $esc + '[33;1m'
+            $style.Formatting.Verbose = $esc + '[33;1m'
+            $style.Formatting.Debug = $esc + '[33;1m'
+        }
+        function script:Get-ChromaLabStyle {
+            param([string]$Group, [string]$Name)
+            $style = Get-Variable -Name 'PSStyle' -ValueOnly
+            return [string]$style.$Group.$Name
+        }
+        function script:Get-ChromaLabExtension {
+            param([string]$Extension)
+            $style = Get-Variable -Name 'PSStyle' -ValueOnly
+            return [string]$style.FileInfo.Extension[$Extension]
+        }
+        function script:Get-ChromaPsStyleSgr {
+            param($Doc, [string]$Name)
+            foreach ($item in @($Doc.psStyle.set)) {
+                if ($item -and [string]$item.name -eq $Name) { return [string]$item.sgr }
+            }
+            return $null
+        }
+    }
+
+    BeforeEach {
+        Reset-ChromaLab
+        Reset-ChromaPsStyle
+    }
+
+    AfterAll {
+        if (Get-Command Reset-ChromaPsStyle -ErrorAction SilentlyContinue) {
+            Reset-ChromaPsStyle
+        }
+    }
+
+    It 'sets indexed formatting colors after apply on pwsh 7.2+' {
+        if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+            Set-ItResult -Skipped -Because 'PSStyle requires PowerShell 7.2 or newer.'
+            return
+        }
+        $esc = [string][char]27
+        $zipBefore = Get-ChromaLabExtension '.zip'
+        $ps1Before = Get-ChromaLabExtension '.ps1'
+        $raw = @(chroma apply ember -Json) -join "`n"
+        $raw | Should -Not -Match ([string][char]27)
+        $doc = $raw | ConvertFrom-Json
+        $doc.ok | Should -BeTrue
+        $doc.psStyle.supported | Should -BeTrue
+        @(
+            'FileInfo.Directory',
+            'FileInfo.SymbolicLink',
+            'FileInfo.Executable',
+            'Formatting.TableHeader',
+            'Formatting.FormatAccent',
+            'Formatting.Warning',
+            'Formatting.Error',
+            'Formatting.ErrorAccent',
+            'Formatting.Verbose',
+            'Formatting.Debug'
+        ) | ForEach-Object {
+            @($doc.psStyle.set | ForEach-Object { $_.name }) | Should -Contain $_
+        }
+        (Get-ChromaPsStyleSgr $doc 'FileInfo.Directory') | Should -Be '1;34'
+        (Get-ChromaPsStyleSgr $doc 'Formatting.TableHeader') | Should -Be '1;39'
+        (Get-ChromaPsStyleSgr $doc 'Formatting.Error') | Should -Be '38;2;255;138;120'
+        (Get-ChromaPsStyleSgr $doc 'Formatting.ErrorAccent') | Should -Be '38;2;255;138;120'
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
+        (Get-ChromaLabStyle 'FileInfo' 'SymbolicLink') | Should -Be ($esc + '[36m')
+        (Get-ChromaLabStyle 'FileInfo' 'Executable') | Should -Be ($esc + '[32m')
+        (Get-ChromaLabStyle 'Formatting' 'TableHeader') | Should -Be ($esc + '[1;39m')
+        (Get-ChromaLabStyle 'Formatting' 'FormatAccent') | Should -Be ($esc + '[1;34m')
+        (Get-ChromaLabStyle 'Formatting' 'Warning') | Should -Be ($esc + '[33m')
+        (Get-ChromaLabStyle 'Formatting' 'Verbose') | Should -Be ($esc + '[36m')
+        (Get-ChromaLabStyle 'Formatting' 'Debug') | Should -Be ($esc + '[90m')
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[38;2;255;138;120m')
+        (Get-ChromaLabStyle 'Formatting' 'ErrorAccent') | Should -Be ($esc + '[38;2;255;138;120m')
+        (Get-ChromaLabExtension '.zip') | Should -Be $zipBefore
+        (Get-ChromaLabExtension '.ps1') | Should -Be $ps1Before
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Not -Match 'PSStyle'
+    }
+
+    It 'leaves user-customized PSStyle keys alone' {
+        if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+            Set-ItResult -Skipped -Because 'PSStyle requires PowerShell 7.2 or newer.'
+            return
+        }
+        $esc = [string][char]27
+        $custom = $esc + '[35m'
+        $style = Get-Variable -Name 'PSStyle' -ValueOnly
+        $style.FileInfo.Directory = $custom
+        $json = chroma apply ember -Json | ConvertFrom-Json
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be $custom
+        @($json.psStyle.unchanged) | Should -Contain 'FileInfo.Directory'
+        @($json.psStyle.set | ForEach-Object { $_.name }) | Should -Not -Contain 'FileInfo.Directory'
+        (Get-ChromaLabStyle 'Formatting' 'TableHeader') | Should -Be ($esc + '[1;39m')
+        chroma apply cyberpunk -Json | Out-Null
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be $custom
+        chroma undo -Json | Out-Null
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be $custom
+        (Get-ChromaLabStyle 'Formatting' 'TableHeader') | Should -Be ($esc + '[32;1m')
+    }
+
+    It 'restores PowerShell defaults on undo' {
+        if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+            Set-ItResult -Skipped -Because 'PSStyle requires PowerShell 7.2 or newer.'
+            return
+        }
+        $esc = [string][char]27
+        chroma apply ember -Json | Out-Null
+        $undo = chroma undo -Json | ConvertFrom-Json
+        $undo.ok | Should -BeTrue
+        $undo.psStyle.supported | Should -BeTrue
+        @($undo.psStyle.restored) | Should -Contain 'FileInfo.Directory'
+        @($undo.psStyle.restored) | Should -Contain 'Formatting.Error'
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[44;1m')
+        (Get-ChromaLabStyle 'FileInfo' 'SymbolicLink') | Should -Be ($esc + '[36;1m')
+        (Get-ChromaLabStyle 'FileInfo' 'Executable') | Should -Be ($esc + '[32;1m')
+        (Get-ChromaLabStyle 'Formatting' 'TableHeader') | Should -Be ($esc + '[32;1m')
+        (Get-ChromaLabStyle 'Formatting' 'FormatAccent') | Should -Be ($esc + '[32;1m')
+        (Get-ChromaLabStyle 'Formatting' 'Warning') | Should -Be ($esc + '[33;1m')
+        (Get-ChromaLabStyle 'Formatting' 'Verbose') | Should -Be ($esc + '[33;1m')
+        (Get-ChromaLabStyle 'Formatting' 'Debug') | Should -Be ($esc + '[33;1m')
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[31;1m')
+        (Get-ChromaLabStyle 'Formatting' 'ErrorAccent') | Should -Be ($esc + '[36;1m')
+    }
+
+    It 'restores the original PSStyle values after switching themes' {
+        if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+            Set-ItResult -Skipped -Because 'PSStyle requires PowerShell 7.2 or newer.'
+            return
+        }
+        $esc = [string][char]27
+        $dirBefore = Get-ChromaLabStyle 'FileInfo' 'Directory'
+        $errBefore = Get-ChromaLabStyle 'Formatting' 'Error'
+        $headerBefore = Get-ChromaLabStyle 'Formatting' 'TableHeader'
+        chroma apply ember -Json | Out-Null
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[38;2;255;138;120m')
+        chroma apply cyberpunk -Json | Out-Null
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[38;2;255;138;143m')
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
+        $saved = InModuleScope Chroma {
+            $previous = Get-ChromaDictValue (Read-ChromaState) 'psStylePrevious'
+            [pscustomobject]@{
+                Directory = [string](Get-ChromaDictValue $previous 'FileInfo.Directory')
+                Error     = [string](Get-ChromaDictValue $previous 'Formatting.Error')
+            }
+        }
+        $saved.Directory | Should -Be $dirBefore
+        $saved.Error | Should -Be $errBefore
+        $undo = chroma undo -Json | ConvertFrom-Json
+        $undo.ok | Should -BeTrue
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be $dirBefore
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be $errBefore
+        (Get-ChromaLabStyle 'Formatting' 'TableHeader') | Should -Be $headerBefore
+        (Get-ChromaLabStyle 'Formatting' 'ErrorAccent') | Should -Be ($esc + '[36;1m')
+    }
+
+    It 'includes PSStyle in WhatIf output and writes nothing' {
+        if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+            Set-ItResult -Skipped -Because 'PSStyle requires PowerShell 7.2 or newer.'
+            return
+        }
+        $dir = Get-ChromaLabStyle 'FileInfo' 'Directory'
+        $raw = @(chroma apply ember -WhatIf -Json) -join "`n"
+        $raw | Should -Not -Match ([string][char]27)
+        $doc = $raw | ConvertFrom-Json
+        $doc.whatIf | Should -BeTrue
+        $doc.psStyle.supported | Should -BeTrue
+        (Get-ChromaPsStyleSgr $doc 'FileInfo.Directory') | Should -Be '1;34'
+        (Get-ChromaPsStyleSgr $doc 'Formatting.TableHeader') | Should -Be '1;39'
+        (Get-ChromaPsStyleSgr $doc 'Formatting.Error') | Should -Be '38;2;255;138;120'
+        (@($doc.plan) -join "`n") | Should -Match 'PSStyle FileInfo.Directory -> 1;34'
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be $dir
+        Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+        chroma apply ember -Json | Out-Null
+        $live = Get-ChromaLabStyle 'FileInfo' 'Directory'
+        $undoRaw = @(chroma undo -WhatIf -Json) -join "`n"
+        $undoRaw | Should -Not -Match ([string][char]27)
+        $undoDoc = $undoRaw | ConvertFrom-Json
+        $undoDoc.whatIf | Should -BeTrue
+        @($undoDoc.psStyle.restored) | Should -Contain 'FileInfo.Directory'
+        (@($undoDoc.plan) -join "`n") | Should -Match 'Restore PSStyle FileInfo.Directory'
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be $live
+    }
+
+    It 'applies PSStyle again from Import-ChromaSession' {
+        if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+            Set-ItResult -Skipped -Because 'PSStyle requires PowerShell 7.2 or newer.'
+            return
+        }
+        $esc = [string][char]27
+        chroma apply ember -Json | Out-Null
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Match 'Import-ChromaSession'
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Not -Match 'PSStyle'
+        Reset-ChromaPsStyle
+        Import-ChromaSession
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[38;2;255;138;120m')
+        InModuleScope Chroma {
+            $state = Read-ChromaState
+            $state['psStylePrevious'] = $null
+            $state['psStyleApplied'] = $null
+            Write-ChromaState $state
+        }
+        Reset-ChromaPsStyle
+        Import-ChromaSession
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
+        $recorded = InModuleScope Chroma {
+            $previous = Get-ChromaDictValue (Read-ChromaState) 'psStylePrevious'
+            [string](Get-ChromaDictValue $previous 'FileInfo.Directory')
+        }
+        $recorded | Should -Be ($esc + '[44;1m')
+        Reset-ChromaPsStyle
+        $style = Get-Variable -Name 'PSStyle' -ValueOnly
+        $style.Formatting.Warning = $esc + '[35m'
+        Import-ChromaSession
+        (Get-ChromaLabStyle 'Formatting' 'Warning') | Should -Be ($esc + '[35m')
+        (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
+    }
+
+    It 'falls back to bright red when the theme has no Error color' {
+        InModuleScope Chroma {
+            $esc = [string][char]27
+            $empty = New-Object System.Collections.Specialized.OrderedDictionary
+            $missing = @(Get-ChromaPsStyleEntries -Document $empty | Where-Object { $_.Id -eq 'Formatting.Error' -or $_.Id -eq 'Formatting.ErrorAccent' })
+            @($missing).Count | Should -Be 2
+            foreach ($entry in $missing) {
+                $entry.Sgr | Should -Be '91'
+                $entry.Target | Should -Be ($esc + '[91m')
+                $entry.Target | Should -Not -Match '#'
+            }
+            $colors = New-Object System.Collections.Specialized.OrderedDictionary
+            $colors.Add('Error', '#00FF80')
+            $ps = New-Object System.Collections.Specialized.OrderedDictionary
+            $ps.Add('colors', $colors)
+            $prompt = New-Object System.Collections.Specialized.OrderedDictionary
+            $prompt.Add('psReadLine', $ps)
+            $doc = New-Object System.Collections.Specialized.OrderedDictionary
+            $doc.Add('prompt', $prompt)
+            $errorEntry = @(Get-ChromaPsStyleEntries -Document $doc | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
+            $errorEntry.Sgr | Should -Be '38;2;0;255;128'
+            $errorEntry.Target | Should -Be ($esc + '[38;2;0;255;128m')
+            $errorEntry.Target | Should -Not -Match '#'
+            $colors['Error'] = '#ABC'
+            $short = @(Get-ChromaPsStyleEntries -Document $doc | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
+            $short.Sgr | Should -Be '91'
+            $ember = Resolve-ChromaThemeRecord -Slug 'ember'
+            $emberError = @(Get-ChromaPsStyleEntries -Document $ember.Document | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
+            $emberError.Sgr | Should -Be '38;2;255;138;120'
+        }
+        if ($PSVersionTable.PSVersion -ge [version]'7.2') {
+            $esc = [string][char]27
+            $source = Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json'
+            chroma import $source -Json | Out-Null
+            $applied = chroma apply colors-only -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            (Get-ChromaPsStyleSgr $applied 'Formatting.Error') | Should -Be '91'
+            (Get-ChromaPsStyleSgr $applied 'Formatting.ErrorAccent') | Should -Be '91'
+            (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[91m')
+            (Get-ChromaLabStyle 'Formatting' 'ErrorAccent') | Should -Be ($esc + '[91m')
+            (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
+        }
+    }
+
+    It 'does not touch or reference PSStyle on Windows PowerShell 5.1' {
+        $files = @(Get-ChildItem -Path (Join-Path $script:Repo 'Chroma') -Recurse -Include '*.ps1', '*.psd1', '*.psm1', '*.ps1xml')
+        $blob = (($files | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n")
+        $blob | Should -Not -Match '\$PSStyle'
+        $directoryBefore = $null
+        if ($PSVersionTable.PSVersion -ge [version]'7.2') {
+            $directoryBefore = Get-ChromaLabStyle 'FileInfo' 'Directory'
+        }
+        InModuleScope Chroma {
+            Test-ChromaPsStyleVersion -Version ([version]'5.1') | Should -BeFalse
+            Test-ChromaPsStyleVersion -Version ([version]'7.0') | Should -BeFalse
+            Test-ChromaPsStyleVersion -Version ([version]'7.1') | Should -BeFalse
+            Test-ChromaPsStyleVersion -Version ([version]'7.2') | Should -BeTrue
+            $ember = Resolve-ChromaThemeRecord -Slug 'ember'
+            $plan = Invoke-ChromaPsStyleApply -Document $ember.Document -State $null -Version ([version]'5.1') -Apply
+            $plan.Supported | Should -BeFalse
+            @($plan.Set | Where-Object { $_ }).Count | Should -Be 0
+            @($plan.PlanLines) -join "`n" | Should -Match 'PSStyle formatting colors skipped'
+        }
+        if ($null -ne $directoryBefore) {
+            (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be $directoryBefore
+        }
+        if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+            $raw = @(chroma apply ember -Json) -join "`n"
+            $raw | Should -Not -Match '\$PSStyle'
+            $doc = $raw | ConvertFrom-Json
+            $doc.ok | Should -BeTrue
+            $doc.psStyle.supported | Should -BeFalse
+            @($doc.psStyle.set | Where-Object { $_ }).Count | Should -Be 0
+            $whatIf = @(chroma apply cyberpunk -WhatIf -Json) -join "`n"
+            $whatIf | Should -Not -Match ([string][char]27)
+            $dry = $whatIf | ConvertFrom-Json
+            $dry.psStyle.supported | Should -BeFalse
+            (@($dry.plan) -join "`n") | Should -Match 'PSStyle formatting colors skipped'
+        }
+    }
+}
