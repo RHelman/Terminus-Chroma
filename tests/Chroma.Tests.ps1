@@ -2781,9 +2781,18 @@ exit 0
             $failed.code | Should -Be 3
             $failed.error | Should -Match ([regex]::Escape($locked))
             $env:CHROMA_DOCUMENTS = $script:InstallDocs
-            $io = & $script:InstallShell -NoProfile -File $script:InstallScript 2>&1
+            # GitHub Actions sets ErrorActionPreference to Stop. On Windows PowerShell,
+            # stderr from powershell.exe still throws through 2>&1 in that mode.
+            $preference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $io = @(& $script:InstallShell -NoProfile -File $script:InstallScript 2>&1 | ForEach-Object { "$_" }) -join "`n"
+            }
+            finally {
+                $ErrorActionPreference = $preference
+            }
             $LASTEXITCODE | Should -Be 3
-            ($io | Out-String) | Should -Match ([regex]::Escape($locked))
+            $io | Should -Match ([regex]::Escape($locked))
         }
         finally {
             if ($env:OS -eq 'Windows_NT') {
