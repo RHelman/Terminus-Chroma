@@ -2382,6 +2382,7 @@ Describe 'user module install' {
         Reset-ChromaLab
         $env:PSModulePath = $script:SavedModulePath
         $env:CHROMA_DOCUMENTS = $script:InstallDocs
+        InModuleScope Chroma { $script:ChromaInstallFault = '' }
         foreach ($modules in @($script:DesktopModules, $script:CoreModules)) {
             $installed = Join-Path $modules 'Chroma'
             if (Test-Path -LiteralPath $installed) {
@@ -2419,7 +2420,7 @@ Describe 'user module install' {
         $installed = chroma install -Json | ConvertFrom-Json
         $installed.ok | Should -BeTrue
         $installed.whatIf | Should -BeFalse
-        $installed.next | Should -Be 'chroma list'
+        $installed.next | Should -Be 'Open a new tab, then run chroma list to pick a theme.'
         $installed.version | Should -Be '1.0.0'
         $desktop = Get-ChromaInstalledManifest $script:DesktopModules
         $core = Get-ChromaInstalledManifest $script:CoreModules
@@ -2508,5 +2509,123 @@ Describe 'user module install' {
         $LASTEXITCODE | Should -Be 0
         (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
         (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+    }
+
+    It 'compares install paths without case and through a symlink' {
+        InModuleScope Chroma {
+            (Test-ChromaPathIsInside -Inner '/TMP/Chroma/1.0.0' -Outer '/tmp/chroma/1.0.0') | Should -BeTrue
+            (Test-ChromaPathIsInside -Inner '/tmp/chroma/1.0.0/Public' -Outer '/tmp/Chroma/1.0.0') | Should -BeTrue
+            (Test-ChromaPathIsInside -Inner '/tmp/other/1.0.0' -Outer '/tmp/chroma/1.0.0') | Should -BeFalse
+        }
+        $linkTarget = Join-Path $script:Lab 'install-link-target'
+        $linkPath = Join-Path $script:Lab 'install-link'
+        if (Test-Path -LiteralPath $linkTarget) { Remove-Item -LiteralPath $linkTarget -Recurse -Force }
+        if (Test-Path -LiteralPath $linkPath) { Remove-Item -LiteralPath $linkPath -Force }
+        New-Item -ItemType Directory -Path $linkTarget | Out-Null
+        $linked = $false
+        try {
+            New-Item -ItemType SymbolicLink -Path $linkPath -Target $linkTarget -ErrorAction Stop | Out-Null
+            $probe = Get-Item -LiteralPath $linkPath -Force
+            $linked = [bool]($probe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not [string]::IsNullOrWhiteSpace([string]$probe.LinkType)
+        }
+        catch { $linked = $false }
+        if (-not $linked) { return }
+        InModuleScope Chroma -Parameters @{ Link = $linkPath; Target = $linkTarget } {
+            (Test-ChromaPathIsInside -Inner $Link -Outer $Target) | Should -BeTrue
+            (Test-ChromaPathIsInside -Inner (Join-Path $Link 'Chroma.psd1') -Outer $Target) | Should -BeTrue
+        }
+    }
+
+    It 'keeps themes when chroma install runs from the installed copy' {
+        chroma install -Json | Out-Null
+        $editionFolder = 'PowerShell'
+        if ($PSVersionTable.PSVersion.Major -lt 6) { $editionFolder = 'WindowsPowerShell' }
+        $modules = Join-Path $script:InstallDocs (Join-Path $editionFolder 'Modules')
+        $manifest = Get-ChromaInstalledManifest $modules
+        $versionDir = Split-Path -Parent $manifest
+        $ember = Join-Path $versionDir (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))
+        $before = (Get-FileHash -LiteralPath $ember -Algorithm SHA256).Hash
+        $runner = Join-Path $script:Lab 'reinstall-from-installed.ps1'
+        @'
+param(
+    [string]$Manifest,
+    [string]$Documents,
+    [string]$Modules
+)
+$ErrorActionPreference = 'Stop'
+$env:CHROMA_DOCUMENTS = $Documents
+$env:PSModulePath = $Modules
+Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue
+Import-Module -Name $Manifest -Force
+$module = Get-Module Chroma
+$root = & $module { Get-ChromaRepoRoot }
+$theme = Join-Path $root (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))
+if (-not (Test-Path -LiteralPath $theme)) { throw "Get-ChromaRepoRoot '$root' has no bundled themes." }
+$result = @(chroma install -Json) -join "`n" | ConvertFrom-Json
+if (-not $result.ok) { throw $result.error }
+$blob = @($result.messages) -join "`n"
+if ($blob -notmatch 'already installed \(version 1\.0\.0\)') { throw "missing already-installed line: $blob" }
+if ($blob -notmatch 'git pull in your Terminus-Chroma folder') { throw "missing update line: $blob" }
+if (-not (Test-Path -LiteralPath $theme)) { throw 'themes were removed from the running install' }
+exit 0
+'@ | Set-Content -LiteralPath $runner -Encoding utf8
+        & $script:InstallShell -NoProfile -File $runner -Manifest $manifest -Documents $script:InstallDocs -Modules $modules
+        $LASTEXITCODE | Should -Be 0
+        Test-Path -LiteralPath $ember | Should -BeTrue
+        (Get-FileHash -LiteralPath $ember -Algorithm SHA256).Hash | Should -Be $before
+        $otherFolder = 'WindowsPowerShell'
+        if ($editionFolder -eq 'WindowsPowerShell') { $otherFolder = 'PowerShell' }
+        $other = Get-ChromaInstalledManifest (Join-Path $script:InstallDocs (Join-Path $otherFolder 'Modules'))
+        $other | Should -Not -BeNullOrEmpty
+        Test-Path -LiteralPath (Join-Path (Split-Path -Parent $other) (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))) | Should -BeTrue
+        $freshHome = Join-Path $script:Lab 'fresh-home-installed'
+        $listCommand = "`$env:PSModulePath = '" + $modules.Replace("'", "''") + "'; `$env:CHROMA_HOME = '" + $freshHome.Replace("'", "''") + "'; Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue; Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue; Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue; chroma list; exit `$LASTEXITCODE"
+        $listed = @(& $script:InstallShell -NoProfile -Command $listCommand)
+        $LASTEXITCODE | Should -Be 0
+        $listing = $listed -join "`n"
+        foreach ($slug in @('ember', 'moss', 'linen', 'glacier', 'cyberpunk', 'tidepool', 'neon-arcade')) {
+            $listing | Should -Match $slug
+        }
+    }
+
+    It 'leaves the previous install intact when the copy fails, and clears leftover temp folders' {
+        chroma install -Json | Out-Null
+        $hashes = @{}
+        foreach ($modulesRoot in @($script:DesktopModules, $script:CoreModules)) {
+            $manifest = Get-ChromaInstalledManifest $modulesRoot
+            $versionDir = Split-Path -Parent $manifest
+            $ember = Join-Path $versionDir (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))
+            $hashes[$ember] = (Get-FileHash -LiteralPath $ember -Algorithm SHA256).Hash
+            $parent = Split-Path -Parent $versionDir
+            $leftover = Join-Path $parent '.1.0.0.tmp-leftover'
+            New-Item -ItemType Directory -Path $leftover -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $leftover 'marker.txt'), 'stale')
+        }
+        InModuleScope Chroma { $script:ChromaInstallFault = 'copy' }
+        try {
+            $failed = chroma install -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            $failed.error | Should -Match 'Simulated install failure during copy'
+        }
+        finally {
+            InModuleScope Chroma { $script:ChromaInstallFault = '' }
+        }
+        foreach ($emberPath in @($hashes.Keys)) {
+            Test-Path -LiteralPath $emberPath | Should -BeTrue
+            (Get-FileHash -LiteralPath $emberPath -Algorithm SHA256).Hash | Should -Be $hashes[$emberPath]
+            $versionDir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $emberPath))
+            Test-Path -LiteralPath (Join-Path $versionDir 'Chroma.psd1') | Should -BeTrue
+        }
+        $unexpected = @(Get-ChildItem -LiteralPath $script:InstallDocs -Recurse -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.*.tmp-*' -and $_.Name -cne '.1.0.0.tmp-leftover' })
+        @($unexpected).Count | Should -Be 0
+        $again = chroma install -Json | ConvertFrom-Json
+        $again.ok | Should -BeTrue
+        $temps = @(Get-ChildItem -LiteralPath $script:InstallDocs -Recurse -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.*.tmp-*' })
+        @($temps).Count | Should -Be 0
+        foreach ($emberPath in @($hashes.Keys)) {
+            (Get-FileHash -LiteralPath $emberPath -Algorithm SHA256).Hash | Should -Be $hashes[$emberPath]
+        }
     }
 }

@@ -28,8 +28,9 @@ From a clone of this repository, install is step 1. It copies Chroma into your D
 
 ```powershell
 .\install.ps1
-chroma list
 ```
+
+Open a new tab, then run `chroma list` to pick a theme.
 
 To update after you have already installed:
 
@@ -38,7 +39,7 @@ git pull
 .\install.ps1
 ```
 
-Re-running the script replaces the installed version in place. `.\install.ps1 -Uninstall` removes it. `.\install.ps1 -WhatIf` prints the copy and writes nothing.
+`install.ps1` always copies from this repository. `chroma install` from a session that loaded the installed module does not delete that copy. It tells you to update from the repository instead. `.\install.ps1 -Uninstall` removes the installed folders. `.\install.ps1 -WhatIf` prints the copy and writes nothing.
 
 The manifest is ready for the PowerShell Gallery (`PowerShellVersion` 5.1, editions Desktop and Core). This repository does not publish the package. To load the theme in every new session, `chroma apply` writes one marked line into the PowerShell profile. That line imports the module and calls `Import-ChromaSession`. When Chroma is on `PSModulePath`, the line is `Import-Module Chroma`. When this checkout is not on `PSModulePath`, apply keeps a path import and suggests `.\install.ps1` or `chroma install`.
 

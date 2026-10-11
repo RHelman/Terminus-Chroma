@@ -86,6 +86,10 @@ function Join-ChromaPath {
 }
 
 function Get-ChromaRepoRoot {
+    # An installed copy keeps bundled themes inside the version folder. A repo
+    # checkout keeps them next to the Chroma module directory.
+    $inside = Join-Path $script:ChromaModuleRoot 'themes'
+    if (Test-Path -LiteralPath $inside) { return $script:ChromaModuleRoot }
     return (Split-Path -Parent $script:ChromaModuleRoot)
 }
 

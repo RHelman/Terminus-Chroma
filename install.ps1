@@ -15,9 +15,12 @@ if (-not (Test-Path -LiteralPath $manifest)) {
     throw "Could not find $manifest. Run install.ps1 from the Chroma repository."
 }
 Import-Module -Name $manifest -Force
+# This script is the repo checkout. Always copy from these files, even if a
+# session had previously loaded the copy under Documents.
+$moduleRoot = Join-Path $PSScriptRoot 'Chroma'
 if ($Uninstall) {
     Install-ChromaModule -Uninstall
 }
 else {
-    Install-ChromaModule
+    Install-ChromaModule -SourceRoot $moduleRoot -ContentRoot $PSScriptRoot
 }

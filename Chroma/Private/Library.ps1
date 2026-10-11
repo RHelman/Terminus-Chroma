@@ -22,15 +22,9 @@ function Get-ChromaThemeFilesIn {
     return $found
 }
 
-function Get-ChromaContentRoot {
-    $inside = Join-Path $script:ChromaModuleRoot 'themes'
-    if (Test-Path -LiteralPath $inside) { return $script:ChromaModuleRoot }
-    return (Get-ChromaRepoRoot)
-}
-
 function Get-ChromaDiscoverableFiles {
     $files = @()
-    $contentRoot = Get-ChromaContentRoot
+    $contentRoot = Get-ChromaRepoRoot
     $bundled = $env:CHROMA_THEMES_PATH
     if (-not $bundled) { $bundled = Join-Path $contentRoot 'themes' }
     $examples = $env:CHROMA_EXAMPLES_PATH
