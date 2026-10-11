@@ -337,6 +337,73 @@ Describe 'apply, undo, and import' {
         $branch | Should -Not -Match 'C:\\src\\chroma'
     }
 
+    It 'keeps a themed prompt in a fresh runspace when LASTEXITCODE is unset' {
+        $modulePath = Join-Path $script:Repo 'Chroma/Chroma.psd1'
+        $scriptText = @'
+param([string]$ModulePath, [string]$RepoPath)
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $RepoPath
+if (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore) {
+    throw 'LASTEXITCODE was set in the fresh runspace'
+}
+Import-Module -Name $ModulePath -Force
+$module = Get-Module Chroma
+$records = @(& $module { @(Get-ChromaThemeRecords | Where-Object { $_.Source -ceq 'bundled' }) })
+if (@($records).Count -ne 7) {
+    throw ('expected 7 bundled themes, got ' + @($records).Count)
+}
+foreach ($record in $records) {
+    & $module { param($Item) Set-ChromaPromptFromDocument $Item.Document } $record
+    $text = [string](prompt)
+    if ($text -ceq 'PS>') { throw ('bare prompt for ' + $record.Slug) }
+    if ($record.Preset -ceq 'twoLine') {
+        if ($text -notmatch '\n> ') { throw ('twoLine prompt for ' + $record.Slug) }
+    }
+    else {
+        if ($text -notmatch ' > ') { throw ('prompt for ' + $record.Slug) }
+    }
+}
+if (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore) {
+    throw 'prompt left LASTEXITCODE set'
+}
+$global:LASTEXITCODE = 41
+foreach ($record in $records) {
+    & $module { param($Item) Set-ChromaPromptFromDocument $Item.Document } $record
+    $null = prompt
+}
+$saved = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Stop
+if ($saved.Value -ne 41) { throw ('LASTEXITCODE changed to ' + $saved.Value) }
+if ($Error.Count -ne 0) {
+    throw ('prompt recorded errors: ' + (($Error | ForEach-Object { "$_" }) -join ' | '))
+}
+Write-Output 'ok'
+'@
+        $ps = [powershell]::Create()
+        try {
+            $null = $ps.AddScript($scriptText).AddArgument($modulePath).AddArgument($script:Repo)
+            $output = @($ps.Invoke())
+            $detail = @($ps.Streams.Error | ForEach-Object { "$_" }) -join "`n"
+            $detail | Should -Be ''
+            $output | Should -Be 'ok'
+        }
+        finally {
+            $ps.Dispose()
+        }
+    }
+
+    It 'falls back to a plain path prompt when the themed prompt throws' {
+        chroma apply moss | Out-Null
+        InModuleScope Chroma {
+            Mock Get-ChromaThemedPromptText { throw 'forced prompt failure' }
+            $expected = 'PS ' + [string]$executionContext.SessionState.Path.CurrentLocation + '> '
+            $actual = prompt
+            $actual | Should -Be $expected
+            $actual | Should -Not -Match ([string][char]27)
+            Invoke-ChromaPrompt | Should -Be $expected
+        }
+    }
+
     It 'refuses a user scheme with the generated name and writes nothing' {
         $text = $script:SettingsTemplate.Replace('"Chroma - Not Chroma"', '"Chroma - Ember"')
         [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $text, $script:Utf8)
@@ -1032,6 +1099,30 @@ Describe 'apply restores the original setup' {
         finally {
             $env:CHROMA_SETTINGS_PATH = $savedSettings
             $env:CHROMA_PROFILE_CORE = $savedProfile
+        }
+    }
+
+    It 'stays quiet on import when prediction colors are skipped' {
+        chroma apply ember -Json | Out-Null
+        Import-Module PSReadLine -ErrorAction Stop
+        InModuleScope Chroma {
+            $savedPrediction = $script:ChromaPsReadLinePrediction
+            $savedOverride = $script:ChromaInteractiveOverride
+            $script:ChromaPsReadLinePrediction = [version]'99.0.0'
+            $script:ChromaInteractiveOverride = $true
+            $record = Resolve-ChromaThemeRecord -Slug 'ember'
+            try {
+                $imported = @(Import-ChromaSession 3>&1 | ForEach-Object { "$_" })
+                ($imported -join "`n") | Should -Be ''
+                $applied = @(Set-ChromaPsReadLineColors -Document $record.Document 3>&1 | ForEach-Object { "$_" })
+                $text = $applied -join "`n"
+                $text | Should -Match 'PSReadLine 2.2.0'
+                $text | Should -Match 'Install-Module PSReadLine -Scope CurrentUser -Force'
+            }
+            finally {
+                $script:ChromaPsReadLinePrediction = $savedPrediction
+                $script:ChromaInteractiveOverride = $savedOverride
+            }
         }
     }
 

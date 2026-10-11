@@ -37,19 +37,31 @@ function Update-ChromaSessionColors {
     if (Test-ChromaSkipSessionColors -ModuleLoaded $loaded -Interactive (Test-ChromaInteractiveHost)) {
         return
     }
-    Set-ChromaPsReadLineColors $Document
+    Set-ChromaPsReadLineColors $Document -Quiet
+}
+
+function Get-ChromaExitCodeVariable {
+    # Ignore, not SilentlyContinue: a missing variable must not land in $Error.
+    return (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore)
 }
 
 function Get-ChromaGitBranch {
-    $saved = $global:LASTEXITCODE
+    # A fresh session has no LASTEXITCODE. Strict mode throws if it is read.
+    # Copy the value now. The PSVariable object tracks later writes from git.
+    $saved = Get-ChromaExitCodeVariable
+    $existed = $null -ne $saved
+    $savedValue = $null
+    if ($existed) { $savedValue = $saved.Value }
     try {
         $git = Get-Command git -ErrorAction SilentlyContinue
         if (-not $git) { return $null }
         $inside = & git rev-parse --is-inside-work-tree 2>$null
-        if ($LASTEXITCODE -ne 0) { return $null }
+        $code = Get-ChromaExitCodeVariable
+        if (-not $code -or $code.Value -ne 0) { return $null }
         if (([string]$inside).Trim() -cne 'true') { return $null }
         $branch = & git rev-parse --abbrev-ref HEAD 2>$null
-        if ($LASTEXITCODE -ne 0) { return $null }
+        $code = Get-ChromaExitCodeVariable
+        if (-not $code -or $code.Value -ne 0) { return $null }
         $branch = ([string]$branch).Trim()
         if (-not $branch -or $branch -ceq 'HEAD') { return $null }
         return $branch
@@ -58,11 +70,29 @@ function Get-ChromaGitBranch {
         return $null
     }
     finally {
-        $global:LASTEXITCODE = $saved
+        if ($existed) {
+            $global:LASTEXITCODE = $savedValue
+        }
+        elseif (Get-ChromaExitCodeVariable) {
+            Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+        }
     }
 }
 
-function Invoke-ChromaPrompt {
+function Get-ChromaFallbackPrompt {
+    # Plain text, no color. Avoid $nestedPromptLevel; it is unset in some hosts
+    # and strict mode would throw, which is what turns the prompt into bare PS>.
+    $location = ''
+    try {
+        $location = [string]$executionContext.SessionState.Path.CurrentLocation
+    }
+    catch {
+        $location = ''
+    }
+    return ('PS ' + $location + '> ')
+}
+
+function Get-ChromaThemedPromptText {
     $state = $script:ChromaPromptState
     if ($null -eq $state) { return '> ' }
     $path = (Get-Location).Path
@@ -79,6 +109,15 @@ function Invoke-ChromaPrompt {
         return ($fg + $path + $reset + ' > ')
     }
     return ($fg + $path + $reset + ' > ')
+}
+
+function Invoke-ChromaPrompt {
+    try {
+        return (Get-ChromaThemedPromptText)
+    }
+    catch {
+        return (Get-ChromaFallbackPrompt)
+    }
 }
 
 function Set-ChromaPromptFromDocument {
@@ -184,7 +223,10 @@ function Get-ChromaPsReadLineSnapshot {
 }
 
 function Set-ChromaPsReadLineColors {
-    param($Document)
+    param(
+        $Document,
+        [switch]$Quiet
+    )
     $prompt = Get-ChromaDictValue $Document 'prompt'
     $ps = Get-ChromaDictValue $prompt 'psReadLine'
     $colors = Get-ChromaDictValue $ps 'colors'
@@ -209,8 +251,8 @@ function Set-ChromaPsReadLineColors {
             $map[$key] = $hex
         }
     }
-    if ($skipped) {
-        Write-Warning 'PSReadLine 2.2.0 or newer is required for prediction colors. Those keys were skipped.'
+    if ($skipped -and -not $Quiet) {
+        Write-Warning 'PSReadLine 2.2.0 or newer is required for prediction colors. Those keys were skipped. Install-Module PSReadLine -Scope CurrentUser -Force'
     }
     if ($map.Count -eq 0) { return }
     try {

@@ -240,7 +240,7 @@ The module writes those colors two ways:
 - Into the current session, by calling `Set-PSReadLineOption` directly, so the change is immediate.
 - Into the next session, by the single marked profile line, which calls `Import-ChromaSession`. That command reads the active theme from state and applies the built-in template. Theme text is not interpolated into the profile.
 
-`#RRGGBB` token colors need PSReadLine 2.0.0 or newer. `InlinePrediction`, `ListPrediction`, and `ListPredictionSelected` need PSReadLine 2.2.0 or newer. An older module warns, skips the colors it cannot set, and still writes the Windows Terminal scheme.
+`#RRGGBB` token colors need PSReadLine 2.0.0 or newer. `InlinePrediction`, `ListPrediction`, and `ListPredictionSelected` need PSReadLine 2.2.0 or newer. `chroma apply` warns when those prediction keys are skipped and points at `Install-Module PSReadLine -Scope CurrentUser -Force`. `Import-ChromaSession` skips them without a warning. The Windows Terminal scheme is still written.
 
 Handlers are not representable: `AddToHistoryHandler`, `CommandValidationHandler`, `ViModeChangeHandler`, `PromptText`, and `PredictionSource` are outside this object on purpose. Prediction plugins can load code, so v1 does not set `PredictionSource`.
 
