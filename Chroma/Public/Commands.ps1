@@ -597,7 +597,10 @@ function Restore-ChromaTheme {
         Reverts the keys Chroma wrote, keeping later user edits that changed those keys.
     #>
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
-    param([switch]$Json)
+    param(
+        [switch]$Json,
+        [switch]$SuppressModuleWarning
+    )
     $state = $null
     if (Test-Path -LiteralPath (Get-ChromaStatePath)) {
         try { $state = Read-ChromaState }
@@ -637,9 +640,37 @@ function Restore-ChromaTheme {
         }
         return
     }
+    foreach ($file in @($files)) {
+        if ($null -eq $file) { continue }
+        $probePath = [string](Get-ChromaDictValue $file 'path')
+        $probeKind = [string](Get-ChromaDictValue $file 'kind')
+        if (-not $probePath -or -not (Test-Path -LiteralPath $probePath)) { continue }
+        $probe = $null
+        try { $probe = Read-ChromaUtf8File $probePath }
+        catch {
+            $why = 'it could not be read'
+            $detail = ''
+            if ($_.Exception -and $_.Exception.Message) { $detail = [string]$_.Exception.Message }
+            if ($detail -match 'access was denied') { $why = 'access was denied' }
+            elseif ($detail -match 'UTF-16') { $why = 'it is UTF-16 and cannot be edited safely' }
+            Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because " + $why + ". The installed module was left in place.") -Json:$Json
+            return
+        }
+        if ($probeKind -ne 'settings') { continue }
+        try { $null = Read-ChromaJsonCDocument $probe.Text }
+        catch {
+            Write-Warning 'Left settings.json could not be parsed unchanged'
+            Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because it could not be parsed. The installed module was left in place.") -Json:$Json
+            return
+        }
+    }
     $warnings = New-Object System.Collections.Generic.List[string]
-    $moduleWarning = Get-ChromaUndoModuleWarning
+    $moduleWarning = ''
+    if (-not $SuppressModuleWarning) { $moduleWarning = Get-ChromaUndoModuleWarning }
     if ($moduleWarning) { Write-Warning $moduleWarning }
+    $parseFailed = $false
+    $parseWarned = $false
+    $unparsedPath = ''
     $conflicts = New-Object System.Collections.Generic.List[string]
     $reverted = New-Object System.Collections.Generic.List[string]
     $hashMismatch = $false
@@ -699,8 +730,18 @@ function Restore-ChromaTheme {
             if ($null -eq $entry) { continue }
             $result = Undo-ChromaSettingsEntry -Text $text -Entry $entry
             if ($result.Status -eq 'conflict') {
-                $conflicts.Add([string]$result.Detail)
-                $warnings.Add("Left '$($result.Detail)' unchanged because it no longer matches the value Chroma wrote.")
+                if ([string]$result.Detail -eq 'settings.json could not be parsed') {
+                    $parseFailed = $true
+                    if (-not $unparsedPath) { $unparsedPath = $path }
+                    if (-not $parseWarned) {
+                        $parseWarned = $true
+                        $warnings.Add('Left settings.json could not be parsed unchanged')
+                    }
+                }
+                else {
+                    $conflicts.Add([string]$result.Detail)
+                    $warnings.Add("Left '$($result.Detail)' unchanged because it no longer matches the value Chroma wrote.")
+                }
             }
             elseif ($result.Status -eq 'reverted') {
                 $text = $result.Text
@@ -730,6 +771,12 @@ function Restore-ChromaTheme {
             $null = Backup-ChromaFile $path
             Write-ChromaUtf8File -Path $path -Text $text -Bom $current.Bom
         }
+    }
+    if ($parseFailed) {
+        foreach ($warning in @($warnings)) { Write-Warning $warning }
+        if (-not $unparsedPath) { $unparsedPath = 'settings.json' }
+        Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $unparsedPath + "' because it could not be parsed. The installed module was left in place.") -Json:$Json
+        return
     }
     $newState = New-Object System.Collections.Specialized.OrderedDictionary
     $newState.Add('version', 1)
@@ -872,7 +919,8 @@ function chroma {
         [switch]$Force,
         [switch]$CurrentOnly,
         [switch]$NoWindowTheme,
-        [switch]$Uninstall
+        [switch]$Uninstall,
+        [switch]$RemoveThemes
     )
     $name = ''
     if ($Command) { $name = $Command.ToLowerInvariant() }
@@ -884,7 +932,7 @@ function chroma {
             '  apply <slug>             Apply a theme (-CurrentOnly for this edition, -NoWindowTheme to skip the tab row)',
             '  import <file>            Validate and install a theme (-Force to replace)',
             '  install                  Copy Chroma into the user module folders',
-            '  uninstall                Undo the theme and remove the installed module',
+            '  uninstall                Undo the theme and remove the installed module (-RemoveThemes also deletes imported themes)',
             '  undo                     Revert keys Chroma wrote. Chroma stays installed',
             '  validate <file>          Check a theme file',
             'Exit codes: 0 success, 1 bad arguments or unknown slug, 2 invalid theme, 3 file could not be read or written.'
@@ -935,14 +983,14 @@ function chroma {
                 if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
                 if ($Uninstall) {
                     Write-Warning 'chroma install -Uninstall is deprecated. Use chroma uninstall.'
-                    Uninstall-ChromaModule -Json:$Json
+                    Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes
                     break
                 }
                 Install-ChromaModule -Json:$Json
             }
             'uninstall' {
                 if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
-                Uninstall-ChromaModule -Json:$Json
+                Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes
             }
             'undo' {
                 if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }

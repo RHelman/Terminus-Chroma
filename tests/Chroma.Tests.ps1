@@ -2781,18 +2781,32 @@ exit 0
             $failed.code | Should -Be 3
             $failed.error | Should -Match ([regex]::Escape($locked))
             $env:CHROMA_DOCUMENTS = $script:InstallDocs
-            # GitHub Actions sets ErrorActionPreference to Stop. On Windows PowerShell,
-            # stderr from powershell.exe still throws through 2>&1 in that mode.
-            $preference = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            try {
-                $io = @(& $script:InstallShell -NoProfile -File $script:InstallScript 2>&1 | ForEach-Object { "$_" }) -join "`n"
-            }
-            finally {
-                $ErrorActionPreference = $preference
-            }
+            # Windows PowerShell turns `powershell.exe ... 2>&1` stderr into a terminating
+            # RemoteException when ErrorActionPreference is Stop. Capture the streams
+            # outside that redirection.
+            $stdoutFile = Join-Path $script:Lab ('install-out-' + [guid]::NewGuid().ToString('n') + '.txt')
+            $stderrFile = Join-Path $script:Lab ('install-err-' + [guid]::NewGuid().ToString('n') + '.txt')
+            $start = New-Object System.Diagnostics.ProcessStartInfo
+            $start.FileName = $script:InstallShell
+            $start.Arguments = '-NoProfile -File "' + $script:InstallScript + '"'
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $start.CreateNoWindow = $true
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $start
+            [void]$proc.Start()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $proc.WaitForExit()
+            [void]$outTask.Wait()
+            [void]$errTask.Wait()
+            $global:LASTEXITCODE = $proc.ExitCode
+            [System.IO.File]::WriteAllText($stderrFile, [string]$errTask.Result)
             $LASTEXITCODE | Should -Be 3
-            $io | Should -Match ([regex]::Escape($locked))
+            $errText = [string]$errTask.Result
+            $errText | Should -Match ([regex]::Escape($locked))
+            ([regex]::Matches($errText, [regex]::Escape($locked))).Count | Should -Be 1
         }
         finally {
             if ($env:OS -eq 'Windows_NT') {
@@ -2817,8 +2831,10 @@ exit 0
         chroma apply ember -Json | Out-Null
         $profileBeforeUndo = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
         $profileBeforeUndo | Should -Match 'Import-Module Chroma '
-        $removed = chroma uninstall -Json | ConvertFrom-Json
+        $uninstallWarnings = @()
+        $removed = chroma uninstall -Json -WarningVariable uninstallWarnings | ConvertFrom-Json
         $removed.ok | Should -BeTrue
+        (@($uninstallWarnings) -join "`n") | Should -Not -Match 'Run chroma install first'
         $removed.whatIf | Should -BeFalse
         $removed.undone | Should -BeTrue
         @($removed.uninstalled).Count | Should -Be 2
@@ -2950,5 +2966,165 @@ exit 0
         foreach ($emberPath in @($hashes.Keys)) {
             (Get-FileHash -LiteralPath $emberPath -Algorithm SHA256).Hash | Should -Be $hashes[$emberPath]
         }
+    }
+
+    It 'names both editions when the Modules folder is a symlink' {
+        $root = Join-Path $script:Lab 'edition-link'
+        $docs = Join-Path $root 'docs'
+        $linkedModules = Join-Path $root 'linked-modules'
+        $psDir = Join-Path $docs 'PowerShell'
+        New-Item -ItemType Directory -Path (Join-Path $docs 'WindowsPowerShell') -Force | Out-Null
+        New-Item -ItemType Directory -Path $psDir -Force | Out-Null
+        New-Item -ItemType Directory -Path $linkedModules -Force | Out-Null
+        $modulesLink = Join-Path $psDir 'Modules'
+        $linked = $false
+        try {
+            New-Item -ItemType SymbolicLink -Path $modulesLink -Target $linkedModules -ErrorAction Stop | Out-Null
+            $probe = Get-Item -LiteralPath $modulesLink -Force
+            $linked = [bool]($probe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not [string]::IsNullOrWhiteSpace([string]$probe.LinkType)
+        }
+        catch { $linked = $false }
+        if (-not $linked) { return }
+        $through = Join-Path $modulesLink (Join-Path 'Chroma' '1.0.0')
+        $edition = InModuleScope Chroma -Parameters @{ Target = $through } { Get-ChromaInstallEditionName $Target }
+        $edition | Should -Be 'PowerShell 7'
+        $env:CHROMA_DOCUMENTS = $docs
+        $result = chroma install -Json | ConvertFrom-Json
+        $result.ok | Should -BeTrue
+        @($result.installed).Count | Should -Be 2
+        $blob = @($result.messages) -join "`n"
+        $blob | Should -Match 'Installed for Windows PowerShell 5\.1 and PowerShell 7\.'
+        Test-Path -LiteralPath (Join-Path $linkedModules (Join-Path 'Chroma' (Join-Path '1.0.0' 'Chroma.psd1'))) | Should -BeTrue
+    }
+
+    It 'stops uninstall when settings.json cannot be parsed and deletes nothing' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        $bad = "{ not json`n"
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $bad)
+        $stateBefore = [System.IO.File]::ReadAllText($env:CHROMA_STATE_PATH)
+        $profileBefore = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $profileBefore | Should -Match '# chroma:active'
+        $undoWarnings = @()
+        $undo = chroma undo -Json -WarningVariable undoWarnings | ConvertFrom-Json
+        $undo.ok | Should -BeFalse
+        $undo.code | Should -Be 3
+        $undo.error | Should -Match 'could not be parsed'
+        $undo.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
+        @($undoWarnings | Where-Object { "$_" -eq 'Left settings.json could not be parsed unchanged' }).Count | Should -Be 1
+        $mixed = @(chroma uninstall -Json 3>&1)
+        $uninstallWarnings = @($mixed | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $failed = (@($mixed | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] }) -join "`n") | ConvertFrom-Json
+        $failed.ok | Should -BeFalse
+        $failed.code | Should -Be 3
+        $LASTEXITCODE | Should -Be 3
+        $failed.error | Should -Match 'could not be parsed'
+        $failed.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
+        $failed.error | Should -Match 'left in place'
+        @($uninstallWarnings | Where-Object { "$_" -eq 'Left settings.json could not be parsed unchanged' }).Count | Should -Be 1
+        (@($uninstallWarnings) -join "`n") | Should -Not -Match 'Run chroma install first'
+        [System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH) | Should -Be $bad
+        [System.IO.File]::ReadAllText($env:CHROMA_STATE_PATH) | Should -Be $stateBefore
+        Read-ChromaLabText $env:CHROMA_PROFILE_CORE | Should -Be $profileBefore
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+    }
+
+    It 'stops uninstall when settings.json cannot be read and deletes nothing' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        $settings = $env:CHROMA_SETTINGS_PATH
+        $before = [System.IO.File]::ReadAllBytes($settings)
+        $stateBefore = [System.IO.File]::ReadAllText($env:CHROMA_STATE_PATH)
+        $locked = $false
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $settings /deny "${account}:R" | Out-Null
+            $locked = ($LASTEXITCODE -eq 0)
+        }
+        else {
+            & chmod a-r $settings
+            $locked = ($LASTEXITCODE -eq 0)
+        }
+        try {
+            $blocked = $false
+            try { [void][System.IO.File]::ReadAllBytes($settings) }
+            catch { $blocked = $true }
+            $blocked | Should -BeTrue
+            $undo = chroma undo -Json | ConvertFrom-Json
+            $undo.ok | Should -BeFalse
+            $undo.code | Should -Be 3
+            $undo.error | Should -Match 'Could not restore'
+            $undo.error | Should -Match ([regex]::Escape($settings))
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            $failed.error | Should -Match 'left in place'
+            $failed.error | Should -Match ([regex]::Escape($settings))
+            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+            (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                & icacls.exe $settings /remove:d $account | Out-Null
+                & icacls.exe $settings /grant "${account}:R" | Out-Null
+            }
+            else {
+                & chmod u+r $settings
+            }
+        }
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($settings)) | Should -Be ([Convert]::ToBase64String($before))
+        [System.IO.File]::ReadAllText($env:CHROMA_STATE_PATH) | Should -Be $stateBefore
+        $locked | Should -BeTrue
+    }
+
+    It 'keeps imported themes by default and a reinstall lists them' {
+        $source = Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json'
+        chroma import $source -Json | Out-Null
+        $secondText = [System.IO.File]::ReadAllText($source).Replace('"colors-only"', '"kept-two"').Replace('"Colors Only"', '"Kept Two"')
+        $second = Join-Path $script:Lab 'kept-two.tctheme.json'
+        [System.IO.File]::WriteAllText($second, $secondText)
+        chroma import $second -Json | Out-Null
+        chroma install -Json | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $kept = chroma uninstall -Json | ConvertFrom-Json
+        $kept.ok | Should -BeTrue
+        $kept.keptThemes | Should -Be 2
+        $kept.removedThemes | Should -BeFalse
+        $kept.themesPath | Should -Be $library
+        $lines = @($kept.messages)
+        $lines[$lines.Count - 2] | Should -Be 'Chroma and its theme are gone. Your terminal is back to how it was.'
+        $lines[$lines.Count - 1] | Should -Be ('Your 2 imported themes are still in ' + $library + '. Reinstall anytime to use them, or run chroma uninstall -RemoveThemes to delete them too.')
+        Test-Path -LiteralPath (Join-Path $library (Join-Path 'colors-only' 'colors-only.tctheme.json')) | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $library (Join-Path 'kept-two' 'kept-two.tctheme.json')) | Should -BeTrue
+        $again = chroma install -Json | ConvertFrom-Json
+        $again.ok | Should -BeTrue
+        $listed = chroma list -Json | ConvertFrom-Json
+        @($listed.themes | Where-Object { $_.source -eq 'installed' -and $_.slug -eq 'colors-only' }).Count | Should -Be 1
+        @($listed.themes | Where-Object { $_.source -eq 'installed' -and $_.slug -eq 'kept-two' }).Count | Should -Be 1
+    }
+
+    It 'uses the singular line when one imported theme is kept' {
+        chroma import (Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json') -Json | Out-Null
+        chroma install -Json | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $kept = chroma uninstall -Json | ConvertFrom-Json
+        $kept.keptThemes | Should -Be 1
+        @($kept.messages)[-1] | Should -Be ('Your 1 imported theme is still in ' + $library + '. Reinstall anytime to use it, or run chroma uninstall -RemoveThemes to delete it too.')
+        Test-Path -LiteralPath (Join-Path $library (Join-Path 'colors-only' 'colors-only.tctheme.json')) | Should -BeTrue
+    }
+
+    It 'deletes imported themes when uninstall is passed -RemoveThemes' {
+        chroma import (Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json') -Json | Out-Null
+        chroma install -Json | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $removed = chroma uninstall -RemoveThemes -Json | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        $removed.keptThemes | Should -Be 0
+        $removed.removedThemes | Should -BeTrue
+        (@($removed.messages) -join "`n") | Should -Be 'Chroma and its theme are gone. Your terminal is back to how it was.'
+        Test-Path -LiteralPath $library | Should -BeFalse
+        Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
     }
 }

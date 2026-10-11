@@ -6,7 +6,8 @@
 #Requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
 param(
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$RemoveThemes
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,7 +21,7 @@ Import-Module -Name $manifest -Force
 $moduleRoot = Join-Path $PSScriptRoot 'Chroma'
 try {
     if ($Uninstall) {
-        Uninstall-ChromaModule
+        Uninstall-ChromaModule -RemoveThemes:$RemoveThemes
     }
     else {
         Install-ChromaModule -SourceRoot $moduleRoot -ContentRoot $PSScriptRoot
