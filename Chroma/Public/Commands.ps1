@@ -857,7 +857,7 @@ function Import-ChromaSession {
 function chroma {
     <#
     .SYNOPSIS
-        Dispatches Chroma commands: list, preview, apply, import, install, undo, validate.
+        Dispatches Chroma commands: list, preview, apply, import, install, uninstall, undo, validate.
     .DESCRIPTION
         chroma sets $LASTEXITCODE and returns. It does not call exit.
         From pwsh -Command, finish with exit $LASTEXITCODE when the process exit code matters.
@@ -878,24 +878,25 @@ function chroma {
     if ($Command) { $name = $Command.ToLowerInvariant() }
     if (-not $name -or $name -eq 'help') {
         $help = @(
-            'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-Uninstall] [-WhatIf]',
+            'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-WhatIf]',
             '  list                     List themes, dark then light, with a 16-color swatch',
             '  preview <slug>           Render a sample session and a 16-color swatch',
             '  apply <slug>             Apply a theme (-CurrentOnly for this edition, -NoWindowTheme to skip the tab row)',
             '  import <file>            Validate and install a theme (-Force to replace)',
-            '  install                  Copy Chroma into the user module folders (-Uninstall to remove it)',
-            '  undo                     Revert keys Chroma wrote',
+            '  install                  Copy Chroma into the user module folders',
+            '  uninstall                Undo the theme and remove the installed module',
+            '  undo                     Revert keys Chroma wrote. Chroma stays installed',
             '  validate <file>          Check a theme file',
             'Exit codes: 0 success, 1 bad arguments or unknown slug, 2 invalid theme, 3 file could not be read or written.'
         )
         if (-not $name) {
             $global:LASTEXITCODE = 1
             if ($Json) {
-                Write-ChromaFailure -Code 1 -Message 'Missing command. Use list, preview, apply, import, install, undo, or validate.' -Json
+                Write-ChromaFailure -Code 1 -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Json
                 return
             }
             $help | ForEach-Object { Write-Output $_ }
-            Write-Error -Message 'Missing command. Use list, preview, apply, import, install, undo, or validate.' -ErrorAction Continue
+            Write-Error -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -ErrorAction Continue
             return
         }
         $global:LASTEXITCODE = 0
@@ -932,7 +933,16 @@ function chroma {
             }
             'install' {
                 if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
-                Install-ChromaModule -Uninstall:$Uninstall -Json:$Json
+                if ($Uninstall) {
+                    Write-Warning 'chroma install -Uninstall is deprecated. Use chroma uninstall.'
+                    Uninstall-ChromaModule -Json:$Json
+                    break
+                }
+                Install-ChromaModule -Json:$Json
+            }
+            'uninstall' {
+                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                Uninstall-ChromaModule -Json:$Json
             }
             'undo' {
                 if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
@@ -942,7 +952,7 @@ function chroma {
                 if (-not $Target) { Stop-Chroma 1 'validate requires a theme file.' }
                 Test-ChromaTheme -Path $Target -Json:$Json
             }
-            default { Stop-Chroma 1 "Unknown command '$Command'. Use list, preview, apply, import, install, undo, or validate." }
+            default { Stop-Chroma 1 "Unknown command '$Command'. Use list, preview, apply, import, install, uninstall, undo, or validate." }
         }
     }
     catch {

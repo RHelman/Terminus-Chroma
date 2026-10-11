@@ -18,9 +18,23 @@ Import-Module -Name $manifest -Force
 # This script is the repo checkout. Always copy from these files, even if a
 # session had previously loaded the copy under Documents.
 $moduleRoot = Join-Path $PSScriptRoot 'Chroma'
-if ($Uninstall) {
-    Install-ChromaModule -Uninstall
+try {
+    if ($Uninstall) {
+        Uninstall-ChromaModule
+    }
+    else {
+        Install-ChromaModule -SourceRoot $moduleRoot -ContentRoot $PSScriptRoot
+    }
 }
-else {
-    Install-ChromaModule -SourceRoot $moduleRoot -ContentRoot $PSScriptRoot
+catch {
+    $code = 1
+    $loaded = Get-Module Chroma
+    if ($loaded) {
+        $code = & $loaded { param($Record) Get-ChromaErrorCode $Record } $_
+    }
+    if ($code -le 0) { $code = 3 }
+    $message = $_.Exception.Message
+    if (-not $message) { $message = [string]$_ }
+    Write-Error -Message $message -ErrorAction Continue
+    exit $code
 }

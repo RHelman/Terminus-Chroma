@@ -39,7 +39,9 @@ git pull
 .\install.ps1
 ```
 
-`install.ps1` always copies from this repository. `chroma install` from a session that loaded the installed module does not delete that copy. It tells you to update from the repository instead. `.\install.ps1 -Uninstall` removes the installed folders. `.\install.ps1 -WhatIf` prints the copy and writes nothing.
+`install.ps1` always copies from this repository. `chroma install` from a session that loaded the installed module does not delete that copy. It tells you to update from the repository instead. `.\install.ps1 -WhatIf` prints the copy and writes nothing. A failed copy exits 3 and leaves the previous install in place.
+
+`chroma uninstall`, or `.\install.ps1 -Uninstall`, undoes the theme and then removes the installed module. The profile line goes with the theme, so a new tab does not look for Chroma. It finishes with `Chroma and its theme are gone. Your terminal is back to how it was.` `chroma undo` only removes the theme. Chroma stays installed. `chroma install -Uninstall` is deprecated. Use `chroma uninstall`.
 
 The manifest is ready for the PowerShell Gallery (`PowerShellVersion` 5.1, editions Desktop and Core). This repository does not publish the package. To load the theme in every new session, `chroma apply` writes one marked line into the PowerShell profile. That line imports the module and calls `Import-ChromaSession`. When Chroma is on `PSModulePath`, the line is `Import-Module Chroma`. When this checkout is not on `PSModulePath`, apply keeps a path import and suggests `.\install.ps1` or `chroma install`.
 
@@ -53,6 +55,7 @@ chroma preview ember
 chroma apply ember
 chroma import .\my-theme.tctheme.json
 chroma undo
+chroma uninstall
 chroma validate .\my-theme.tctheme.json
 ```
 
@@ -95,11 +98,12 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 | `chroma preview <slug>` | `Show-ChromaTheme` | Renders a tokenized sample session on the theme background, then a 16-color swatch. Does not apply |
 | `chroma apply <slug>` | `Set-ChromaTheme` | Writes the scheme, a global window theme on Windows Terminal 1.16 or newer, and every PowerShell profile. `-CurrentOnly` writes only the current edition's profile and does not limit the window theme. `-NoWindowTheme` skips the tab row. Updates PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt in this session |
 | `chroma import <file>` | `Import-ChromaTheme` | Validates a `.tctheme.json` and copies it, plus any `assets/` directory, into the theme library. `-Force` replaces an existing slug |
-| `chroma install` | `Install-ChromaModule` | Copies Chroma into the user module folders for Windows PowerShell 5.1 and PowerShell 7. `-Uninstall` removes that copy |
-| `chroma undo` | `Restore-ChromaTheme` | Reverts only the keys Chroma wrote. A hash mismatch warns and keeps later user edits. If Chroma is not on `PSModulePath`, undo warns before removing the profile line |
+| `chroma install` | `Install-ChromaModule` | Copies Chroma into the user module folders for Windows PowerShell 5.1 and PowerShell 7. Names only the editions it wrote |
+| `chroma uninstall` | `Uninstall-ChromaModule` | Undoes the theme, then removes both installed copies and the state folder. `install.ps1 -Uninstall` does the same. Does not delete the repository |
+| `chroma undo` | `Restore-ChromaTheme` | Reverts only the keys Chroma wrote. Chroma stays installed. A hash mismatch warns and keeps later user edits. If Chroma is not on `PSModulePath`, undo warns before removing the profile line |
 | `Test-ChromaTheme -Path <file>` | `Test-ChromaTheme` | Schema check used by import and apply. Authors can run it on a file before import |
 
-`Set-ChromaTheme`, `Import-ChromaTheme`, `Install-ChromaModule`, and `Restore-ChromaTheme` support `-WhatIf`. A dry run writes nothing and returns exit code 0.
+`Set-ChromaTheme`, `Import-ChromaTheme`, `Install-ChromaModule`, `Uninstall-ChromaModule`, and `Restore-ChromaTheme` support `-WhatIf`. A dry run writes nothing and returns exit code 0.
 
 `-Json` prints one JSON document and no ANSI color. Errors are short and go to the error stream. With `-Json`, stdout is a single object such as `{ "ok": false, "code": 2, "error": "..." }`. Exit codes and the success documents are listed in [docs/cli.md](docs/cli.md).
 

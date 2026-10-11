@@ -91,6 +91,8 @@ Describe 'module surface' {
         $names | Should -Contain 'Import-ChromaTheme'
         $names | Should -Contain 'Restore-ChromaTheme'
         $names | Should -Contain 'Test-ChromaTheme'
+        $names | Should -Contain 'Install-ChromaModule'
+        $names | Should -Contain 'Uninstall-ChromaModule'
         $names | Should -Contain 'chroma'
     }
 
@@ -2396,6 +2398,8 @@ Describe 'user module install' {
         $root = Join-Path $ModulesRoot 'Chroma'
         if (-not (Test-Path -LiteralPath $root)) { return $null }
         foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            $parsed = [version]'0.0'
+            if (-not [version]::TryParse($dir.Name, [ref]$parsed)) { continue }
             $manifest = Join-Path $dir.FullName 'Chroma.psd1'
             if (Test-Path -LiteralPath $manifest) { return $manifest }
         }
@@ -2422,6 +2426,10 @@ Describe 'user module install' {
         $installed.whatIf | Should -BeFalse
         $installed.next | Should -Be 'Open a new tab, then run chroma list to pick a theme.'
         $installed.version | Should -Be '1.0.0'
+        (@($installed.messages) -join "`n") | Should -Match 'Installed for Windows PowerShell 5\.1 and PowerShell 7\.'
+        @($installed.installed).Count | Should -Be 2
+        @($installed.skipped).Count | Should -Be 0
+        ([regex]::Matches((@($installed.messages) -join "`n"), 'already has version')).Count | Should -Be 0
         $desktop = Get-ChromaInstalledManifest $script:DesktopModules
         $core = Get-ChromaInstalledManifest $script:CoreModules
         $desktop | Should -Not -BeNullOrEmpty
@@ -2565,7 +2573,15 @@ if (-not (Test-Path -LiteralPath $theme)) { throw "Get-ChromaRepoRoot '$root' ha
 $result = @(chroma install -Json) -join "`n" | ConvertFrom-Json
 if (-not $result.ok) { throw $result.error }
 $blob = @($result.messages) -join "`n"
-if ($blob -notmatch 'already installed \(version 1\.0\.0\)') { throw "missing already-installed line: $blob" }
+$runningEdition = 'PowerShell 7'
+$writtenEdition = 'Windows PowerShell 5.1'
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    $runningEdition = 'Windows PowerShell 5.1'
+    $writtenEdition = 'PowerShell 7'
+}
+$expectedSummary = 'Installed for ' + $writtenEdition + '. ' + $runningEdition + ' already has version 1.0.0 (running copy).'
+if ($blob.IndexOf($expectedSummary) -lt 0) { throw "missing install summary: $blob" }
+if ($blob -match 'Windows PowerShell 5.1 and PowerShell 7') { throw "summary named an edition that was not written: $blob" }
 if ($blob -notmatch 'git pull in your Terminus-Chroma folder') { throw "missing update line: $blob" }
 if (-not (Test-Path -LiteralPath $theme)) { throw 'themes were removed from the running install' }
 exit 0
@@ -2587,6 +2603,304 @@ exit 0
         foreach ($slug in @('ember', 'moss', 'linen', 'glacier', 'cyberpunk', 'tidepool', 'neon-arcade')) {
             $listing | Should -Match $slug
         }
+    }
+
+    It 'does not treat a leftover backup, temp, or old folder as an installed module' {
+        $saved = $env:PSModulePath
+        $repoManifest = (Resolve-Path (Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1'))).Path
+        $manifestText = "@{ ModuleVersion = '1.0.0' }`n"
+        try {
+            foreach ($folderName in @('.1.0.0.bak-x', '.1.0.0.tmp-x', 'old')) {
+                Reset-ChromaLab
+                $root = Join-Path $script:Lab ('not-installed-' + ($folderName.TrimStart('.')))
+                $folder = Join-Path (Join-Path $root 'Chroma') $folderName
+                New-Item -ItemType Directory -Path $folder -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $folder 'Chroma.psd1'), $manifestText)
+                $env:PSModulePath = $root
+                InModuleScope Chroma {
+                    Test-ChromaModuleOnPath | Should -BeFalse
+                }
+                $applied = chroma apply ember -Json | ConvertFrom-Json
+                $applied.ok | Should -BeTrue
+                $profile = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+                $profile | Should -Match 'Import-Module -Name'
+                $profile | Should -Not -Match 'Import-Module Chroma '
+                $profile | Should -Match ([regex]::Escape($repoManifest))
+                $undo = chroma undo -Json | ConvertFrom-Json
+                $undo.ok | Should -BeTrue
+                $undoText = @($undo.warnings) -join "`n"
+                $undoText | Should -Match 'new tabs'
+                $undoText | Should -Match ([regex]::Escape($repoManifest))
+            }
+            $root = Join-Path $script:Lab 'version-modules'
+            $moduleRoot = Join-Path $root 'Chroma'
+            $bare = Join-Path $moduleRoot '1.0.0'
+            New-Item -ItemType Directory -Path $bare -Force | Out-Null
+            $env:PSModulePath = $root
+            InModuleScope Chroma { Test-ChromaModuleOnPath | Should -BeFalse }
+            [System.IO.File]::WriteAllText((Join-Path $bare 'Chroma.psd1'), $manifestText)
+            InModuleScope Chroma { Test-ChromaModuleOnPath | Should -BeTrue }
+            Remove-Item -LiteralPath $bare -Recurse -Force
+            [System.IO.File]::WriteAllText((Join-Path $moduleRoot 'Chroma.psd1'), $manifestText)
+            InModuleScope Chroma { Test-ChromaModuleOnPath | Should -BeTrue }
+        }
+        finally {
+            $env:PSModulePath = $saved
+        }
+    }
+
+    It 'names only the edition that was written when the other is the running copy' {
+        chroma install -Json | Out-Null
+        $editionFolder = 'PowerShell'
+        $runningName = 'PowerShell 7'
+        $writtenName = 'Windows PowerShell 5.1'
+        if ($PSVersionTable.PSVersion.Major -lt 6) {
+            $editionFolder = 'WindowsPowerShell'
+            $runningName = 'Windows PowerShell 5.1'
+            $writtenName = 'PowerShell 7'
+        }
+        $modules = Join-Path $script:InstallDocs (Join-Path $editionFolder 'Modules')
+        $manifest = Get-ChromaInstalledManifest $modules
+        $versionDir = Split-Path -Parent $manifest
+        $ember = Join-Path $versionDir (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))
+        $before = (Get-FileHash -LiteralPath $ember -Algorithm SHA256).Hash
+        $result = InModuleScope Chroma -Parameters @{ Root = $versionDir; Docs = $script:InstallDocs } {
+            $savedRoot = $script:ChromaModuleRoot
+            try {
+                $script:ChromaModuleRoot = $Root
+                $json = @(Install-ChromaModule -Json -Documents $Docs) -join "`n"
+                $json | ConvertFrom-Json
+            }
+            finally {
+                $script:ChromaModuleRoot = $savedRoot
+            }
+        }
+        $result.ok | Should -BeTrue
+        $blob = @($result.messages) -join "`n"
+        $expected = 'Installed for ' + $writtenName + '. ' + $runningName + ' already has version 1.0.0 (running copy).'
+        $blob | Should -Match ([regex]::Escape($expected))
+        $blob | Should -Not -Match 'Windows PowerShell 5.1 and PowerShell 7'
+        $blob.StartsWith('Installed for ' + $writtenName + '.') | Should -BeTrue
+        ([regex]::Matches($blob, 'already has version')).Count | Should -Be @($result.skipped).Count
+        $skippedPath = [string]@($result.skipped)[0]
+        $installedPath = [string]@($result.installed)[0]
+        $compared = InModuleScope Chroma -Parameters @{ Skipped = $skippedPath; Running = $versionDir } {
+            [pscustomobject]@{
+                Skipped = ConvertTo-ChromaInstallComparePath $Skipped
+                Running = ConvertTo-ChromaInstallComparePath $Running
+            }
+        }
+        $compared.Skipped | Should -Be $compared.Running
+        $installedPath | Should -Not -Be $skippedPath
+        $result.next | Should -Be 'Open a new tab, then run chroma list to pick a theme.'
+        $result.update | Should -Match 'git pull in your Terminus-Chroma folder'
+        Test-Path -LiteralPath $ember | Should -BeTrue
+        (Get-FileHash -LiteralPath $ember -Algorithm SHA256).Hash | Should -Be $before
+        @($result.installed).Count | Should -Be 1
+        @($result.skipped).Count | Should -Be 1
+    }
+
+    It 'treats a symlinked Modules folder as the real module path' {
+        $root = Join-Path $script:Lab 'link-install'
+        $real = Join-Path $root 'real'
+        $mid = Join-Path $root 'mid'
+        $docs = Join-Path $root 'docs'
+        $version = Join-Path $real (Join-Path 'Chroma' '1.0.0')
+        New-Item -ItemType Directory -Path $version -Force | Out-Null
+        New-Item -ItemType Directory -Path $mid -Force | Out-Null
+        New-Item -ItemType Directory -Path $docs -Force | Out-Null
+        $marker = Join-Path $version 'marker.txt'
+        [System.IO.File]::WriteAllText($marker, 'keep')
+        $modulesLink = Join-Path $mid 'Modules'
+        $editionLink = Join-Path $docs 'PowerShell'
+        $linked = $false
+        try {
+            New-Item -ItemType SymbolicLink -Path $modulesLink -Target $real -ErrorAction Stop | Out-Null
+            New-Item -ItemType SymbolicLink -Path $editionLink -Target $mid -ErrorAction Stop | Out-Null
+            $probe = Get-Item -LiteralPath $editionLink -Force
+            $linked = [bool]($probe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not [string]::IsNullOrWhiteSpace([string]$probe.LinkType)
+        }
+        catch { $linked = $false }
+        if (-not $linked) { return }
+        $through = Join-Path $editionLink (Join-Path 'Modules' (Join-Path 'Chroma' '1.0.0'))
+        InModuleScope Chroma -Parameters @{ Real = $version; Through = $through } {
+            (Test-ChromaPathIsInside -Inner $Real -Outer $Through) | Should -BeTrue
+            (Test-ChromaPathIsInside -Inner $Through -Outer $Real) | Should -BeTrue
+        }
+        $repoSource = Join-Path $script:Repo 'Chroma'
+        $result = InModuleScope Chroma -Parameters @{ Root = $version; Docs = $docs; Source = $repoSource } {
+            $savedRoot = $script:ChromaModuleRoot
+            try {
+                $script:ChromaModuleRoot = $Root
+                $json = @(Install-ChromaModule -Json -Documents $Docs -SourceRoot $Source -ContentRoot (Split-Path -Parent $Source)) -join "`n"
+                $json | ConvertFrom-Json
+            }
+            finally {
+                $script:ChromaModuleRoot = $savedRoot
+            }
+        }
+        $result.ok | Should -BeTrue
+        @($result.skipped).Count | Should -Be 1
+        [System.IO.File]::ReadAllText($marker) | Should -Be 'keep'
+        $skippedSame = InModuleScope Chroma -Parameters @{ Skipped = [string]@($result.skipped)[0]; Real = $version } {
+            (ConvertTo-ChromaInstallComparePath $Skipped) -eq (ConvertTo-ChromaInstallComparePath $Real)
+        }
+        $skippedSame | Should -BeTrue
+    }
+
+    It 'stops at the first read-only install error and leaves the previous copy' {
+        chroma install -Json | Out-Null
+        $locked = Join-Path $script:DesktopModules 'Chroma'
+        $hashes = @{}
+        foreach ($modulesRoot in @($script:DesktopModules, $script:CoreModules)) {
+            $manifest = Get-ChromaInstalledManifest $modulesRoot
+            $ember = Join-Path (Split-Path -Parent $manifest) (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))
+            $hashes[$ember] = (Get-FileHash -LiteralPath $ember -Algorithm SHA256).Hash
+        }
+        $lockedOk = $false
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $locked /deny "${account}:(OI)(CI)W" | Out-Null
+            $lockedOk = ($LASTEXITCODE -eq 0)
+        }
+        else {
+            & chmod a-w $locked
+            $lockedOk = ($LASTEXITCODE -eq 0)
+        }
+        try {
+            $probe = Join-Path $locked ('probe-' + [guid]::NewGuid().ToString('n'))
+            $blocked = $false
+            try {
+                New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null
+                Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+            }
+            catch { $blocked = $true }
+            $blocked | Should -BeTrue
+            $failed = chroma install -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            $failed.error | Should -Match ([regex]::Escape($locked))
+            $env:CHROMA_DOCUMENTS = $script:InstallDocs
+            $io = & $script:InstallShell -NoProfile -File $script:InstallScript 2>&1
+            $LASTEXITCODE | Should -Be 3
+            ($io | Out-String) | Should -Match ([regex]::Escape($locked))
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                & icacls.exe $locked /remove:d $account | Out-Null
+                & icacls.exe $locked /grant "${account}:(OI)(CI)M" | Out-Null
+            }
+            else {
+                & chmod u+w $locked
+            }
+        }
+        foreach ($emberPath in @($hashes.Keys)) {
+            (Get-FileHash -LiteralPath $emberPath -Algorithm SHA256).Hash | Should -Be $hashes[$emberPath]
+        }
+        $lockedOk | Should -BeTrue
+    }
+
+    It 'uninstalls the theme and the module, and a fresh tab does not find chroma' {
+        $before = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)
+        chroma install -Json | Out-Null
+        $env:PSModulePath = $script:DesktopModules + [System.IO.Path]::PathSeparator + $script:CoreModules
+        chroma apply ember -Json | Out-Null
+        $profileBeforeUndo = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $profileBeforeUndo | Should -Match 'Import-Module Chroma '
+        $removed = chroma uninstall -Json | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        $removed.whatIf | Should -BeFalse
+        $removed.undone | Should -BeTrue
+        @($removed.uninstalled).Count | Should -Be 2
+        (@($removed.messages) -join "`n") | Should -Match 'Chroma and its theme are gone\. Your terminal is back to how it was\.'
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+        $profile = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $profile | Should -Not -Match 'chroma'
+        $profile | Should -Not -Match 'Import-ChromaSession'
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)) | Should -Be ([Convert]::ToBase64String($before))
+        Test-Path -LiteralPath (Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1')) | Should -BeTrue
+        $freshHome = Join-Path $script:Lab 'fresh-home-uninstall'
+        $modulePath = $script:DesktopModules + [System.IO.Path]::PathSeparator + $script:CoreModules
+        $profilePath = $env:CHROMA_PROFILE_CORE
+        $command = @"
+`$ErrorActionPreference = 'Stop'
+`$env:PSModulePath = '$($modulePath.Replace("'", "''"))'
+`$env:CHROMA_HOME = '$($freshHome.Replace("'", "''"))'
+Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue
+Remove-Item Env:CHROMA_STATE_PATH -ErrorAction SilentlyContinue
+. '$($profilePath.Replace("'", "''"))'
+`$found = Get-Command chroma -ErrorAction SilentlyContinue
+if (`$found) { throw 'chroma is still installed' }
+exit 0
+"@
+        $opened = & $script:InstallShell -NoProfile -Command $command 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($opened | Out-String) | Should -Not -Match 'chroma is still installed'
+        ($opened | Out-String) | Should -Not -Match 'Exception'
+    }
+
+    It 'uninstalls quietly when nothing was applied' {
+        chroma install -Json | Out-Null
+        $profileBefore = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $removed = chroma uninstall -Json 3>&1 | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        $removed.undone | Should -BeFalse
+        @($removed.uninstalled).Count | Should -Be 2
+        (@($removed.messages) -join "`n") | Should -Be 'Chroma and its theme are gone. Your terminal is back to how it was.'
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+        Read-ChromaLabText $env:CHROMA_PROFILE_CORE | Should -Be $profileBefore
+    }
+
+    It 'does not change an applied theme when uninstall is -WhatIf' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        $settings = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)
+        $profile = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        $planned = chroma uninstall -WhatIf -Json | ConvertFrom-Json
+        $planned.ok | Should -BeTrue
+        $planned.whatIf | Should -BeTrue
+        @($planned.uninstalled).Count | Should -Be 0
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)) | Should -Be ([Convert]::ToBase64String($settings))
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)) | Should -Be ([Convert]::ToBase64String($profile))
+        $warned = chroma install -Uninstall -Json 3>&1
+        $warningText = @($warned | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }) -join "`n"
+        $jsonText = @($warned | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] }) -join "`n"
+        $warningText | Should -Match 'deprecated'
+        $warningText | Should -Match 'chroma uninstall'
+        $done = $jsonText | ConvertFrom-Json
+        $done.ok | Should -BeTrue
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+    }
+
+    It 'says the session still has Chroma when uninstall removes the running copy' {
+        chroma install -Json | Out-Null
+        $editionFolder = 'PowerShell'
+        if ($PSVersionTable.PSVersion.Major -lt 6) { $editionFolder = 'WindowsPowerShell' }
+        $modules = Join-Path $script:InstallDocs (Join-Path $editionFolder 'Modules')
+        $versionDir = Split-Path -Parent (Get-ChromaInstalledManifest $modules)
+        $repoManifest = Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1')
+        $result = InModuleScope Chroma -Parameters @{ Root = $versionDir; Docs = $script:InstallDocs } {
+            $savedRoot = $script:ChromaModuleRoot
+            try {
+                $script:ChromaModuleRoot = $Root
+                $json = @(Uninstall-ChromaModule -Json -Documents $Docs) -join "`n"
+                $json | ConvertFrom-Json
+            }
+            finally {
+                $script:ChromaModuleRoot = $savedRoot
+            }
+        }
+        $result.ok | Should -BeTrue
+        $blob = @($result.messages) -join "`n"
+        $blob | Should -Match 'This session still has Chroma loaded in memory\.'
+        $blob.TrimEnd() | Should -Match 'Chroma and its theme are gone\. Your terminal is back to how it was\.$'
+        Test-Path -LiteralPath $repoManifest | Should -BeTrue
     }
 
     It 'leaves the previous install intact when the copy fails, and clears leftover temp folders' {

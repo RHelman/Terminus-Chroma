@@ -17,5 +17,6 @@ Export-ModuleMember -Function @(
         'Import-ChromaSession',
         'Invoke-ChromaPrompt',
         'Install-ChromaModule',
+        'Uninstall-ChromaModule',
         'chroma'
 )

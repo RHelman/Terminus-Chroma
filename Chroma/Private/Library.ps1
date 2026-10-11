@@ -245,6 +245,14 @@ function Test-ChromaManifestFile {
     catch { return $false }
 }
 
+function Test-ChromaModuleVersionName {
+    param([string]$Name)
+    # PowerShell loads a version subfolder only when the name parses as [version].
+    if (-not $Name) { return $false }
+    $parsed = [version]'0.0'
+    return [version]::TryParse($Name, [ref]$parsed)
+}
+
 function Test-ChromaModuleOnPath {
     if (-not $env:PSModulePath) { return $false }
     $separator = [System.IO.Path]::PathSeparator
@@ -257,6 +265,8 @@ function Test-ChromaModuleOnPath {
         try {
             if (-not [System.IO.Directory]::Exists($versioned)) { continue }
             foreach ($dir in @([System.IO.Directory]::GetDirectories($versioned))) {
+                $name = [System.IO.Path]::GetFileName($dir)
+                if (-not (Test-ChromaModuleVersionName $name)) { continue }
                 if (Test-ChromaManifestFile (Join-Path $dir 'Chroma.psd1')) { return $true }
             }
         }
