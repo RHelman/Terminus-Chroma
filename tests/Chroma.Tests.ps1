@@ -447,6 +447,11 @@ Describe 'apply, undo, and import' {
         $png = Join-Path $script:Repo 'tests/fixtures/valid/assets/bg.PNG'
         Copy-Item -LiteralPath $png -Destination (Join-Path $dir 'assets/bg.PNG')
         Copy-Item -LiteralPath $png -Destination (Join-Path $dir 'assets/bg.png')
+        $assetFiles = @(Get-ChildItem -LiteralPath (Join-Path $dir 'assets') -File)
+        if ($assetFiles.Count -lt 2) {
+            Set-ItResult -Skipped -Because 'This filesystem stores bg.PNG and bg.png as one file, so the name collision cannot occur.'
+            return
+        }
         $text = Get-Content -LiteralPath (Join-Path $script:Repo 'tests/fixtures/valid/uppercase-extension.json') -Raw
         $text = $text.Replace('"bg-png"', '"asset-clash"')
         [System.IO.File]::WriteAllText((Join-Path $dir 'theme.json'), $text, $script:Utf8)
