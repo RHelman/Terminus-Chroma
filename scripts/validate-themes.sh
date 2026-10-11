@@ -3,6 +3,7 @@
 # Bundled themes, examples, and tests/fixtures/valid must pass.
 # tests/fixtures/invalid must fail.
 # Bundled themes and examples must also pass the contrast bars in tools/design/check.py.
+# Bundled themes must keep appearance.opacity at 100 unless useAcrylic is true.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -55,12 +56,27 @@ def check_theme(path: pathlib.Path, *, nested: bool) -> None:
         errors.append(f"{path} filename stem {stem!r} does not match metadata.slug {slug!r}")
     if nested and path.parent.name != slug:
         errors.append(f"{path} directory {path.parent.name!r} does not match metadata.slug {slug!r}")
-    image = (doc.get("appearance") or {}).get("backgroundImage")
+    appearance = doc.get("appearance") or {}
+    image = appearance.get("backgroundImage") if isinstance(appearance, dict) else None
     if image:
         asset = (path.parent / image).resolve()
         root_resolved = path.parent.resolve()
         if not asset.is_file() or root_resolved not in asset.parents:
             errors.append(f"{path} backgroundImage {image!r} is not a file inside the theme directory")
+    # Unblurred opacity below 100 shows the desktop sharply through the text.
+    # Acrylic may stay translucent. Examples are not held to this bar.
+    if nested and isinstance(appearance, dict):
+        opacity = appearance.get("opacity")
+        acrylic = appearance.get("useAcrylic") is True
+        if (
+            isinstance(opacity, (int, float))
+            and not isinstance(opacity, bool)
+            and opacity < 100
+            and not acrylic
+        ):
+            errors.append(
+                f"{path} appearance.opacity {opacity} is below 100 without useAcrylic true"
+            )
 
 for path in examples:
     check_theme(path, nested=False)
