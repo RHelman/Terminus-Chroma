@@ -167,40 +167,13 @@ function Get-ChromaFinalPathName {
     param([string]$Path)
     if (-not (Test-ChromaWindows)) { return '' }
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
-    if (-not ('Chroma.NativePath' -as [type])) {
-        $definition = @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-namespace Chroma {
-    public static class NativePath {
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern uint GetFinalPathNameByHandle(IntPtr hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        public static extern bool CloseHandle(IntPtr hObject);
-    }
-}
-'@
-        try { Add-Type -TypeDefinition $definition -ErrorAction Stop }
-        catch { return '' }
-    }
-    $invalid = New-Object IntPtr -1
-    $handle = [Chroma.NativePath]::CreateFileW($Path, [uint32]0x80000000, [uint32]7, [IntPtr]::Zero, [uint32]3, [uint32]0x02000000, [IntPtr]::Zero)
-    if ($handle -eq [IntPtr]::Zero -or $handle -eq $invalid) { return '' }
-    try {
-        $builder = New-Object System.Text.StringBuilder 4096
-        $count = [Chroma.NativePath]::GetFinalPathNameByHandle($handle, $builder, [uint32]$builder.Capacity, [uint32]0)
-        if ($count -le 0) { return '' }
-        $text = $builder.ToString()
-        if ($text.StartsWith('\\?\UNC\')) { return ('\\' + $text.Substring(8)) }
-        if ($text.StartsWith('\\?\')) { return $text.Substring(4) }
-        return $text
-    }
-    finally {
-        [void][Chroma.NativePath]::CloseHandle($handle)
-    }
+    # Get-ChromaWindowsFinalPath passes GENERIC_READ from C#. Casting 0x80000000
+    # to uint32 in PowerShell throws on 5.1, because that literal is a negative int.
+    $text = $null
+    try { $text = Get-ChromaWindowsFinalPath $Path }
+    catch { return '' }
+    if (-not $text) { return '' }
+    return [string]$text
 }
 
 function Resolve-ChromaInstallPath {
