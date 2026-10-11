@@ -1,0 +1,67 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/main/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Paper Lantern",
+    "slug": "paper-lantern",
+    "author": "Chroma",
+    "version": "1.0.0",
+    "description": "Warm paper colors with ink text and an amber cursor.",
+    "tone": "light",
+    "accentColor": "#C45C26",
+    "tags": ["light", "warm"]
+  },
+  "colors": {
+    "background": "#FBF6EE",
+    "foreground": "#2C2416",
+    "cursorColor": "#C45C26",
+    "selectionBackground": "#E8D3B0",
+    "black": "#2C2416",
+    "red": "#B42318",
+    "green": "#1F7A4D",
+    "yellow": "#A15C07",
+    "blue": "#1D4E89",
+    "purple": "#7A3E9D",
+    "cyan": "#0F6E6E",
+    "white": "#F4EDE3",
+    "brightBlack": "#6B5E4E",
+    "brightRed": "#D94A38",
+    "brightGreen": "#2E9A62",
+    "brightYellow": "#C4841D",
+    "brightBlue": "#2F6FBF",
+    "brightPurple": "#9A5BB8",
+    "brightCyan": "#1A8A8A",
+    "brightWhite": "#FFFCF7"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Mono",
+      "size": 12,
+      "weight": 400
+    },
+    "opacity": 100,
+    "useAcrylic": false,
+    "cursorShape": "bar",
+    "padding": 8,
+    "intenseTextStyle": "bold"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "Command": "#1D4E89",
+        "Parameter": "#0F6E6E",
+        "String": "#1F7A4D",
+        "Comment": "#6B5E4E",
+        "Keyword": "#7A3E9D",
+        "Variable": "#B42318",
+        "Number": "#A15C07",
+        "Operator": "#A15C07",
+        "Error": "#B42318",
+        "Default": "#2C2416"
+      }
+    },
+    "layout": {
+      "preset": "twoLine"
+    }
+  }
+}
