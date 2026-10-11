@@ -296,7 +296,7 @@ Describe 'apply, undo, and import' {
             $cmd = [regex]::Match($text, '(?s)"name": "Command Prompt".{0,80}')
             $cmd.Value | Should -Not -Match 'colorScheme'
             if ($slug -eq 'ember') {
-                $text | Should -Match '"opacity": 96'
+                $text | Should -Match '"opacity": 100'
                 $text | Should -Match '"cursorShape": "filledBox"'
                 $text | Should -Match '"padding": "10, 8"'
                 $text | Should -Match '"red": "#E55B4C"'
@@ -412,7 +412,7 @@ Describe 'apply, undo, and import' {
         $after | Should -Match '"colorScheme": "Campbell"'
         $after | Should -Not -Match '"colorScheme": "Chroma - Ember"'
         $after | Should -Not -Match 'Chroma - Ember'
-        $after | Should -Not -Match '"opacity": 96'
+        $after | Should -Not -Match '"opacity": 100'
         $after | Should -Match '"name": "Chroma - Not Chroma"'
         $after | Should -Match '// user comment'
     }
