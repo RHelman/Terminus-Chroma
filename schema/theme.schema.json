@@ -1,0 +1,459 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "title": "Chroma theme",
+  "description": "One Chroma theme per file. File extension: .tctheme.json. schemaVersion 1.0. A theme is declarative data for Windows Terminal and a fixed PowerShell prompt template. It cannot carry script, URLs to executable config, or unknown keys. schemaVersion selects the rules. $schema is an optional editor hint.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "metadata", "colors"],
+  "properties": {
+    "$schema": {
+      "description": "Optional editor hint. When present, a versioned Chroma theme schema URL whose path contains /schema-vMAJOR.MINOR/schema/theme.schema.json. Any host is accepted so a rename does not invalidate files. Chroma does not fetch this URL. It validates with the bundled schema for schemaVersion. Tag schema-v1.0 freezes this file once the module ships.",
+      "type": "string",
+      "pattern": "^https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~-]+)*/schema-v[0-9]+\\.[0-9]+/schema/theme\\.schema\\.json$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+    },
+    "schemaVersion": {
+      "description": "Exact theme-format version this document uses. Only 1.0 is valid for this schema. Consumers must reject any other value.",
+      "type": "string",
+      "const": "1.0"
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "colors": {
+      "$ref": "#/$defs/colors"
+    },
+    "appearance": {
+      "$ref": "#/$defs/appearance"
+    },
+    "prompt": {
+      "$ref": "#/$defs/prompt"
+    }
+  },
+  "$defs": {
+    "noUnsafeText": {
+      "description": "Rejects ASCII controls U+0000-U+001F (including tab, newline, and ESC U+001B), DEL and C1 U+007F-U+009F (U+009B is a CSI opener in Windows Terminal), bidi overrides and isolates U+202A-U+202E and U+2066-U+2069, and zero-width or directional marks U+200B-U+200F. This is a separate check from ^ and $ because those anchors match before a final newline in ECMAScript, Python, and .NET.",
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069]"
+      }
+    },
+    "notReservedDeviceName": {
+      "description": "Windows reserved device names, case-insensitive: CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9.",
+      "not": {
+        "pattern": "^(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])$"
+      }
+    },
+    "notReservedAssetName": {
+      "description": "Reserved device names are rejected as the file base name, with any image extension and any case. aux.png, AUX.PNG, and NUL.tar are all reserved on Windows; this format only allows one extension, and that base name is still rejected.",
+      "not": {
+        "pattern": "^assets/(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])\\."
+      }
+    },
+    "color": {
+      "description": "Windows Terminal color. #RGB or #RRGGBB, matching profiles.schema.json Color. #RGB doubles each digit (#ABC is #AABBCC). Alpha (#RRGGBBAA), color names, and rgb() functions are rejected.",
+      "type": "string",
+      "pattern": "^#[A-Fa-f0-9]{3}(?:[A-Fa-f0-9]{3})?$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+    },
+    "psColor": {
+      "description": "PSReadLine color. Six-digit #RRGGBB only. Selection and ListPredictionSelected are background colors: the module turns the hex into a background sequence. The theme never contains an escape sequence.",
+      "type": "string",
+      "pattern": "^#[A-Fa-f0-9]{6}$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+    },
+    "displayName": {
+      "description": "Human-readable text, including apostrophes, colons, parentheses, and slashes. Unsafe controls, bidi overrides, and zero-width characters are rejected. The module never interpolates this text into a script.",
+      "type": "string",
+      "minLength": 1,
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+    },
+    "descriptionText": {
+      "description": "Short description. Same character rules as display names.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 280,
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+    },
+    "semver": {
+      "description": "Theme version. MAJOR.MINOR.PATCH with an optional prerelease and build suffix.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})(?:-[0-9A-Za-z.-]{1,20})?(?:\\+[0-9A-Za-z.-]{1,20})?$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+    },
+    "slug": {
+      "description": "Command-line theme name used by chroma apply, chroma preview, and tab completion. Lowercase letters, digits, and single hyphens between segments. Length 2-32. Windows reserved device names are rejected.",
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 32,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "allOf": [
+        { "$ref": "#/$defs/noUnsafeText" },
+        { "$ref": "#/$defs/notReservedDeviceName" }
+      ],
+      "examples": ["harbor-night", "paper-lantern"]
+    },
+    "tag": {
+      "description": "Short lowercase tag for gallery and search. Hyphens may separate words. They cannot lead, trail, or double.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 24,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+    },
+    "fontFace": {
+      "description": "Font family name passed to Windows Terminal font.face. Letters, digits, space, period, underscore, and hyphen.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 ._-]*[A-Za-z0-9])?$",
+      "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+    },
+    "bundledImage": {
+      "description": "Background image shipped beside the theme, relative to the theme file. One path segment under assets/. Extension is png, jpg, jpeg, or gif in any case. The module lowercases the extension on import. Reserved Windows device base names are rejected.",
+      "type": "string",
+      "pattern": "^assets/[A-Za-z0-9][A-Za-z0-9_-]{0,48}\\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee][Gg]|[Jj][Pp][Gg]|[Gg][Ii][Ff])$",
+      "allOf": [
+        { "$ref": "#/$defs/noUnsafeText" },
+        { "$ref": "#/$defs/notReservedAssetName" }
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "slug", "author", "version", "description", "tone"],
+      "properties": {
+        "name": {
+          "description": "Display name shown by chroma list. Apply writes the Windows Terminal scheme as \"Chroma - \" plus this value, and only replaces a scheme Chroma created. This is not the command-line name; use slug for that.",
+          "allOf": [{ "$ref": "#/$defs/displayName" }],
+          "maxLength": 64
+        },
+        "slug": {
+          "$ref": "#/$defs/slug"
+        },
+        "author": {
+          "description": "Person or group who authored the theme.",
+          "allOf": [{ "$ref": "#/$defs/displayName" }],
+          "maxLength": 80
+        },
+        "version": {
+          "description": "Author's version of this theme. Independent of schemaVersion.",
+          "$ref": "#/$defs/semver"
+        },
+        "description": {
+          "description": "One short sentence shown in lists and gallery cards.",
+          "$ref": "#/$defs/descriptionText"
+        },
+        "tone": {
+          "description": "Overall lightness. chroma list and a future gallery use this to group themes. It does not by itself change Windows Terminal.",
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "accentColor": {
+          "description": "Optional color for gallery cards and list markers. Not written to the terminal color scheme.",
+          "$ref": "#/$defs/color"
+        },
+        "tags": {
+          "description": "Optional search tags. Omit the property when there are none.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/tag"
+          }
+        }
+      }
+    },
+    "colors": {
+      "description": "Windows Terminal color scheme keys, 1:1 with profiles.schema.json scheme properties except name (the scheme name is metadata.name). cursorColor and selectionBackground are optional, matching Windows Terminal. Paste the color properties from an existing scheme without renaming keys.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "background",
+        "foreground",
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "purple",
+        "cyan",
+        "white",
+        "brightBlack",
+        "brightRed",
+        "brightGreen",
+        "brightYellow",
+        "brightBlue",
+        "brightPurple",
+        "brightCyan",
+        "brightWhite"
+      ],
+      "properties": {
+        "background": {
+          "description": "Default background. Copied to schemes[].background.",
+          "$ref": "#/$defs/color"
+        },
+        "foreground": {
+          "description": "Default foreground. Copied to schemes[].foreground.",
+          "$ref": "#/$defs/color"
+        },
+        "cursorColor": {
+          "description": "Optional cursor color. Copied to schemes[].cursorColor when present.",
+          "$ref": "#/$defs/color"
+        },
+        "selectionBackground": {
+          "description": "Optional selection highlight. Copied to schemes[].selectionBackground when present.",
+          "$ref": "#/$defs/color"
+        },
+        "black": {
+          "description": "ANSI black (index 0).",
+          "$ref": "#/$defs/color"
+        },
+        "red": {
+          "description": "ANSI red (index 1).",
+          "$ref": "#/$defs/color"
+        },
+        "green": {
+          "description": "ANSI green (index 2).",
+          "$ref": "#/$defs/color"
+        },
+        "yellow": {
+          "description": "ANSI yellow (index 3).",
+          "$ref": "#/$defs/color"
+        },
+        "blue": {
+          "description": "ANSI blue (index 4).",
+          "$ref": "#/$defs/color"
+        },
+        "purple": {
+          "description": "ANSI purple / magenta (index 5). Windows Terminal's key is purple, not magenta.",
+          "$ref": "#/$defs/color"
+        },
+        "cyan": {
+          "description": "ANSI cyan (index 6).",
+          "$ref": "#/$defs/color"
+        },
+        "white": {
+          "description": "ANSI white (index 7).",
+          "$ref": "#/$defs/color"
+        },
+        "brightBlack": {
+          "description": "ANSI bright black (index 8).",
+          "$ref": "#/$defs/color"
+        },
+        "brightRed": {
+          "description": "ANSI bright red (index 9).",
+          "$ref": "#/$defs/color"
+        },
+        "brightGreen": {
+          "description": "ANSI bright green (index 10).",
+          "$ref": "#/$defs/color"
+        },
+        "brightYellow": {
+          "description": "ANSI bright yellow (index 11).",
+          "$ref": "#/$defs/color"
+        },
+        "brightBlue": {
+          "description": "ANSI bright blue (index 12).",
+          "$ref": "#/$defs/color"
+        },
+        "brightPurple": {
+          "description": "ANSI bright purple (index 13).",
+          "$ref": "#/$defs/color"
+        },
+        "brightCyan": {
+          "description": "ANSI bright cyan (index 14).",
+          "$ref": "#/$defs/color"
+        },
+        "brightWhite": {
+          "description": "ANSI bright white (index 15).",
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "appearance": {
+      "description": "Optional Windows Terminal profile appearance. Omitted keys are left unchanged on apply. Keys that are present are copied onto the PowerShell profiles. backgroundImage is rewritten to a local copy; the theme file never stores an absolute path or a URL.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "dependentRequired": {
+        "backgroundImageStretchMode": ["backgroundImage"],
+        "backgroundImageOpacity": ["backgroundImage"],
+        "backgroundImageAlignment": ["backgroundImage"]
+      },
+      "dependentSchemas": {
+        "cursorHeight": {
+          "properties": {
+            "cursorShape": { "const": "vintage" }
+          },
+          "required": ["cursorShape"]
+        }
+      },
+      "properties": {
+        "font": {
+          "description": "Copied to the profile font object (Windows Terminal 1.10+). Only face, size, and weight are accepted.",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "face": {
+              "description": "font.face. Windows Terminal falls back to Consolas when the face is not installed.",
+              "$ref": "#/$defs/fontFace"
+            },
+            "size": {
+              "description": "font.size in points. Windows Terminal's minimum is 1. Chroma caps the value at 128.",
+              "type": "number",
+              "minimum": 1,
+              "maximum": 128
+            },
+            "weight": {
+              "description": "font.weight. Named OpenType weight or an integer from 100 to 990, matching profiles.schema.json.",
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "thin",
+                    "extra-light",
+                    "light",
+                    "semi-light",
+                    "normal",
+                    "medium",
+                    "semi-bold",
+                    "bold",
+                    "extra-bold",
+                    "black",
+                    "extra-black"
+                  ]
+                },
+                {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 990
+                }
+              ]
+            }
+          }
+        },
+        "opacity": {
+          "description": "Profile opacity. Integer 0-100 meaning percent opaque. 100 is fully opaque. The Learn article describes an integer; profiles.schema.json types the same setting as a number. Chroma accepts integers only.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "useAcrylic": {
+          "description": "Profile useAcrylic. True enables the acrylic material. Unblurred opacity (useAcrylic false and opacity below 100) requires Windows 11.",
+          "type": "boolean"
+        },
+        "backgroundImage": {
+          "description": "Bundle-relative image. Apply copies the file into Windows Terminal's local state and writes that location. The theme must not contain a URL or an absolute path.",
+          "$ref": "#/$defs/bundledImage"
+        },
+        "backgroundImageStretchMode": {
+          "description": "Profile backgroundImageStretchMode.",
+          "type": "string",
+          "enum": ["none", "fill", "uniform", "uniformToFill"]
+        },
+        "backgroundImageOpacity": {
+          "description": "Profile backgroundImageOpacity. Float from 0 to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "backgroundImageAlignment": {
+          "description": "Profile backgroundImageAlignment.",
+          "type": "string",
+          "enum": [
+            "center",
+            "left",
+            "top",
+            "right",
+            "bottom",
+            "topLeft",
+            "topRight",
+            "bottomLeft",
+            "bottomRight"
+          ]
+        },
+        "cursorShape": {
+          "description": "Profile cursorShape.",
+          "type": "string",
+          "enum": [
+            "bar",
+            "vintage",
+            "underscore",
+            "filledBox",
+            "emptyBox",
+            "doubleUnderscore"
+          ]
+        },
+        "cursorHeight": {
+          "description": "Profile cursorHeight, percent from 1 to 100. Valid only when cursorShape is vintage. Windows Terminal ignores it for other shapes; Chroma rejects the combination.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "padding": {
+          "description": "Profile padding. Either an integer or a string of 1, 2, or 4 integers (0-200) separated by commas. A single optional space may follow each comma. Forms match Windows Terminal: \"#\", \"#, #\", and \"#, #, #, #\".",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:0|[1-9][0-9]?|1[0-9]{2}|200)(?:(?:, ?(?:0|[1-9][0-9]?|1[0-9]{2}|200)){1}|(?:, ?(?:0|[1-9][0-9]?|1[0-9]{2}|200)){3})?$",
+              "allOf": [{ "$ref": "#/$defs/noUnsafeText" }]
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 200
+            }
+          ]
+        },
+        "intenseTextStyle": {
+          "description": "Profile intenseTextStyle. Controls SGR bold (\\x1b[1m): none, bold, bright, or all. Default in Windows Terminal is bright.",
+          "type": "string",
+          "enum": ["none", "bold", "bright", "all"]
+        }
+      }
+    },
+    "prompt": {
+      "description": "Optional declarative prompt styling. The module renders a fixed template. Theme files cannot contain PowerShell, script blocks, format strings, or remote Oh My Posh configs.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "psReadLine": {
+          "description": "Subset of Set-PSReadLineOption -Colors. Unspecified tokens keep the user's current PSReadLine colors.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["colors"],
+          "properties": {
+            "colors": {
+              "description": "PSReadLine token colors. Keys are the token names accepted by Set-PSReadLineOption -Colors in PSReadLine 2.2. Values are #RRGGBB. Selection and ListPredictionSelected are background colors: the module converts the hex to a background sequence itself.",
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "patternProperties": {
+                "^(ContinuationPrompt|Emphasis|Error|Selection|Default|Comment|Keyword|String|Operator|Variable|Command|Parameter|Type|Number|Member|InlinePrediction|ListPrediction|ListPredictionSelected)$": {
+                  "$ref": "#/$defs/psColor"
+                }
+              }
+            }
+          }
+        },
+        "layout": {
+          "description": "Which compiled-in prompt template to use. The theme selects an id. It does not supply the prompt text.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["preset"],
+          "properties": {
+            "preset": {
+              "description": "classic: location and > on one line. twoLine: location, then > on the next line. pathAndBranch: location, git branch name when inside a work tree, then >.",
+              "type": "string",
+              "enum": ["classic", "twoLine", "pathAndBranch"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

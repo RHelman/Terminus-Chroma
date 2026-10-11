@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Fixture",
+    "slug": "fixture",
+    "author": "Chroma",
+    "version": "1.0.0",
+    "description": "Prompt points at a remote config.",
+    "tone": "dark"
+  },
+  "colors": {
+    "background": "#111111",
+    "foreground": "#EEEEEE",
+    "black": "#111111",
+    "red": "#CC3333",
+    "green": "#33AA55",
+    "yellow": "#CCAA33",
+    "blue": "#3377CC",
+    "purple": "#AA55CC",
+    "cyan": "#33AAAA",
+    "white": "#DDDDDD",
+    "brightBlack": "#555555",
+    "brightRed": "#FF6666",
+    "brightGreen": "#66CC88",
+    "brightYellow": "#EED077",
+    "brightBlue": "#77AAEE",
+    "brightPurple": "#CC88EE",
+    "brightCyan": "#77DDDD",
+    "brightWhite": "#FFFFFF"
+  },
+  "prompt": {
+    "ohMyPosh": {
+      "configUrl": "https://example.com/theme.omp.json"
+    }
+  }
+}

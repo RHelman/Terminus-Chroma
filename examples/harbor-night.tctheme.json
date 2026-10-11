@@ -1,0 +1,80 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Harbor Night",
+    "slug": "harbor-night",
+    "author": "Chroma",
+    "version": "1.0.0",
+    "description": "Deep navy colors with a teal cursor and a soft glow.",
+    "tone": "dark",
+    "accentColor": "#7EE0C6",
+    "tags": ["dark", "nautical"]
+  },
+  "colors": {
+    "background": "#0B1220",
+    "foreground": "#D6E2F0",
+    "cursorColor": "#7EE0C6",
+    "selectionBackground": "#1E2A40",
+    "black": "#0B1220",
+    "red": "#F07178",
+    "green": "#A6E3A1",
+    "yellow": "#F5D08B",
+    "blue": "#82AAFF",
+    "purple": "#C792EA",
+    "cyan": "#7EE0C6",
+    "white": "#D6E2F0",
+    "brightBlack": "#5C6B82",
+    "brightRed": "#FF8B92",
+    "brightGreen": "#C3F0B2",
+    "brightYellow": "#FFE0A3",
+    "brightBlue": "#A9C4FF",
+    "brightPurple": "#DDB6F2",
+    "brightCyan": "#A6F0DE",
+    "brightWhite": "#F4F8FC"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Mono",
+      "size": 13,
+      "weight": "normal"
+    },
+    "opacity": 90,
+    "useAcrylic": true,
+    "backgroundImage": "assets/harbor-glow.png",
+    "backgroundImageStretchMode": "uniformToFill",
+    "backgroundImageOpacity": 0.2,
+    "backgroundImageAlignment": "center",
+    "cursorShape": "vintage",
+    "cursorHeight": 35,
+    "padding": "12, 8, 12, 8",
+    "intenseTextStyle": "bright"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#5C6B82",
+        "Emphasis": "#FFE0A3",
+        "Error": "#F07178",
+        "Selection": "#1E2A40",
+        "Default": "#D6E2F0",
+        "Comment": "#5C6B82",
+        "Keyword": "#C792EA",
+        "String": "#A6E3A1",
+        "Operator": "#F5D08B",
+        "Variable": "#F07178",
+        "Command": "#82AAFF",
+        "Parameter": "#7EE0C6",
+        "Type": "#DDB6F2",
+        "Number": "#F5D08B",
+        "Member": "#A6F0DE",
+        "InlinePrediction": "#5C6B82",
+        "ListPrediction": "#7EE0C6",
+        "ListPredictionSelected": "#82AAFF"
+      }
+    },
+    "layout": {
+      "preset": "pathAndBranch"
+    }
+  }
+}
