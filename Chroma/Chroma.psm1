@@ -14,7 +14,8 @@ Export-ModuleMember -Function @(
     'Import-ChromaTheme',
     'Restore-ChromaTheme',
     'Test-ChromaTheme',
-    'Import-ChromaSession',
-    'Invoke-ChromaPrompt',
-    'chroma'
+        'Import-ChromaSession',
+        'Invoke-ChromaPrompt',
+        'Install-ChromaModule',
+        'chroma'
 )

@@ -2355,3 +2355,158 @@ Describe 'window theme' {
         (Read-ChromaLabText $previewSettings) | Should -Match 'terminalBackground'
     }
 }
+
+Describe 'user module install' {
+    BeforeAll {
+        $script:InstallDocs = Join-Path $script:Lab 'documents'
+        if (Test-Path -LiteralPath $script:InstallDocs) {
+            Remove-Item -LiteralPath $script:InstallDocs -Recurse -Force
+        }
+        New-Item -ItemType Directory -Path $script:InstallDocs | Out-Null
+        $script:SavedModulePath = $env:PSModulePath
+        $script:DesktopModules = Join-Path $script:InstallDocs (Join-Path 'WindowsPowerShell' 'Modules')
+        $script:CoreModules = Join-Path $script:InstallDocs (Join-Path 'PowerShell' 'Modules')
+        $script:InstallShell = (Get-Process -Id $PID).Path
+        $script:InstallScript = Join-Path $script:Repo 'install.ps1'
+    }
+
+    AfterAll {
+        if ($null -ne $script:SavedModulePath) { $env:PSModulePath = $script:SavedModulePath }
+        Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue
+        if ($script:InstallDocs -and (Test-Path -LiteralPath $script:InstallDocs)) {
+            Remove-Item -LiteralPath $script:InstallDocs -Recurse -Force
+        }
+    }
+
+    BeforeEach {
+        Reset-ChromaLab
+        $env:PSModulePath = $script:SavedModulePath
+        $env:CHROMA_DOCUMENTS = $script:InstallDocs
+        foreach ($modules in @($script:DesktopModules, $script:CoreModules)) {
+            $installed = Join-Path $modules 'Chroma'
+            if (Test-Path -LiteralPath $installed) {
+                Remove-Item -LiteralPath $installed -Recurse -Force
+            }
+        }
+    }
+
+    function script:Get-ChromaInstalledManifest {
+        param([string]$ModulesRoot)
+        $root = Join-Path $ModulesRoot 'Chroma'
+        if (-not (Test-Path -LiteralPath $root)) { return $null }
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            $manifest = Join-Path $dir.FullName 'Chroma.psd1'
+            if (Test-Path -LiteralPath $manifest) { return $manifest }
+        }
+        return $null
+    }
+
+    It 'does not change the module folders when install is -WhatIf' {
+        $before = @(Get-ChildItem -LiteralPath $script:InstallDocs -Recurse -Force -ErrorAction SilentlyContinue)
+        $planned = chroma install -WhatIf -Json | ConvertFrom-Json
+        $planned.ok | Should -BeTrue
+        $planned.whatIf | Should -BeTrue
+        @($planned.installed).Count | Should -Be 0
+        $after = @(Get-ChildItem -LiteralPath $script:InstallDocs -Recurse -Force -ErrorAction SilentlyContinue)
+        @($after).Count | Should -Be @($before).Count
+        & $script:InstallShell -NoProfile -File $script:InstallScript -WhatIf
+        $LASTEXITCODE | Should -Be 0
+        $afterScript = @(Get-ChildItem -LiteralPath $script:InstallDocs -Recurse -Force -ErrorAction SilentlyContinue)
+        @($afterScript).Count | Should -Be @($before).Count
+    }
+
+    It 'installs for both editions, survives undo, and lists themes in a fresh session' {
+        $installed = chroma install -Json | ConvertFrom-Json
+        $installed.ok | Should -BeTrue
+        $installed.whatIf | Should -BeFalse
+        $installed.next | Should -Be 'chroma list'
+        $installed.version | Should -Be '1.0.0'
+        $desktop = Get-ChromaInstalledManifest $script:DesktopModules
+        $core = Get-ChromaInstalledManifest $script:CoreModules
+        $desktop | Should -Not -BeNullOrEmpty
+        $core | Should -Not -BeNullOrEmpty
+        (Split-Path -Leaf (Split-Path -Parent $desktop)) | Should -Be '1.0.0'
+        (Split-Path -Leaf (Split-Path -Parent $core)) | Should -Be '1.0.0'
+        Test-Path -LiteralPath (Join-Path (Split-Path -Parent $core) (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))) | Should -BeTrue
+
+        $repoManifest = (Resolve-Path (Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1'))).Path
+        $isolated = Join-Path $script:Lab 'isolated-modules'
+        if (-not (Test-Path -LiteralPath $isolated)) { New-Item -ItemType Directory -Path $isolated | Out-Null }
+        $env:PSModulePath = $isolated
+        $applied = chroma apply ember -Json | ConvertFrom-Json
+        $applied.ok | Should -BeTrue
+        $applied.tip | Should -Match 'install\.ps1'
+        $applied.tip | Should -Match 'chroma install'
+        $profile = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $profile | Should -Match 'Import-Module -Name'
+
+        $undo = chroma undo -Json | ConvertFrom-Json
+        $undo.ok | Should -BeTrue
+        ($undo.warnings -join "`n") | Should -Match 'new tabs'
+        ($undo.warnings -join "`n") | Should -Match 'chroma install'
+        ($undo.warnings -join "`n") | Should -Match ([regex]::Escape($repoManifest))
+        $undo.PSObject.Properties.Name | Should -Not -Contain 'notice'
+
+        $editionFolder = 'PowerShell'
+        if ($PSVersionTable.PSVersion.Major -lt 6) { $editionFolder = 'WindowsPowerShell' }
+        $modules = Join-Path $script:InstallDocs (Join-Path $editionFolder 'Modules')
+        $env:PSModulePath = $modules + [System.IO.Path]::PathSeparator + $script:SavedModulePath
+        $appliedAgain = chroma apply ember -Json | ConvertFrom-Json
+        $appliedAgain.ok | Should -BeTrue
+        $appliedAgain.PSObject.Properties.Name | Should -Not -Contain 'tip'
+        $named = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $named | Should -Match 'Import-Module Chroma '
+        $named | Should -Not -Match 'Chroma\.psd1'
+
+        $undoInstalled = chroma undo -Json | ConvertFrom-Json
+        ($undoInstalled.warnings -join "`n") | Should -Not -Match 'new tabs'
+        $undoInstalled.notice | Should -Match 'still available'
+        chroma apply ember -Json | Out-Null
+        $textUndo = @(chroma undo) -join "`n"
+        $textUndo | Should -Match 'The theme is removed and chroma is still available in new tabs.'
+
+        $freshHome = Join-Path $script:Lab 'fresh-home'
+        $command = "`$env:PSModulePath = '" + $modules.Replace("'", "''") + "'; `$env:CHROMA_HOME = '" + $freshHome.Replace("'", "''") + "'; Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue; Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue; Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue; chroma list; exit `$LASTEXITCODE"
+        $listed = @(& $script:InstallShell -NoProfile -Command $command)
+        $LASTEXITCODE | Should -Be 0
+        ($listed -join "`n") | Should -Match 'ember'
+    }
+
+    It 'updates an existing install in place' {
+        chroma install -Json | Out-Null
+        $manifest = Get-ChromaInstalledManifest $script:CoreModules
+        $before = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+        $removed = Join-Path (Split-Path -Parent $manifest) 'Chroma.psm1'
+        Remove-Item -LiteralPath $removed -Force
+        Test-Path -LiteralPath $removed | Should -BeFalse
+        $again = chroma install -Json | ConvertFrom-Json
+        $again.ok | Should -BeTrue
+        Test-Path -LiteralPath $removed | Should -BeTrue
+        (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash | Should -Be $before
+        $env:CHROMA_DOCUMENTS = $script:InstallDocs
+        & $script:InstallShell -NoProfile -File $script:InstallScript
+        $LASTEXITCODE | Should -Be 0
+        (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash | Should -Be $before
+        $planned = chroma install -Uninstall -WhatIf -Json | ConvertFrom-Json
+        $planned.whatIf | Should -BeTrue
+        Test-Path -LiteralPath $manifest | Should -BeTrue
+    }
+
+    It 'uninstall removes both module copies' {
+        chroma install -Json | Out-Null
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+        $removed = chroma install -Uninstall -Json | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        @($removed.uninstalled).Count | Should -Be 2
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+        & $script:InstallShell -NoProfile -File $script:InstallScript
+        $LASTEXITCODE | Should -Be 0
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+        & $script:InstallShell -NoProfile -File $script:InstallScript -Uninstall
+        $LASTEXITCODE | Should -Be 0
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+    }
+}
