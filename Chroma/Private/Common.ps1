@@ -105,10 +105,11 @@ function Get-ChromaLibraryPath {
 }
 
 function Test-ChromaWindows {
-    if ($null -ne $PSVersionTable.Platform -and $PSVersionTable.Platform) {
-        return $PSVersionTable.Platform -eq 'Win32NT'
-    }
-    return $true
+    # Windows PowerShell 5.1 does not define a Platform entry on PSVersionTable.
+    # Reading that missing entry under Set-StrictMode -Version 2.0 throws
+    # before apply can write. OSVersion.Platform is Win32NT on 5.1 and on
+    # PowerShell 7 for Windows.
+    return ([Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
 }
 
 function Get-ChromaEdition {
