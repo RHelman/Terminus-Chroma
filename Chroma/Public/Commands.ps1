@@ -111,7 +111,7 @@ function Show-ChromaTheme {
         [pscustomobject]@{ Path = 'src/Ready.ps1'; State = 'staged'; Color = $green },
         [pscustomobject]@{ Path = 'src/Theme.ps1'; State = 'unstaged'; Color = $red }
     )
-    $errorText = "The term 'Get-Nope' is not recognized as a name of a cmdlet, function, script file, or executable program."
+    $errorText = Get-ChromaSampleErrorText
     if ($Json) {
         $git = New-Object System.Collections.Generic.List[psobject]
         foreach ($row in $gitRows) {
@@ -146,18 +146,9 @@ function Show-ChromaTheme {
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
-    $reset = [string][char]27 + '[0m'
-    $fg = Format-ChromaForeground $foreground
-    $bg = Format-ChromaBackground $background
-    Write-Output ($record.Slug + '  ' + $record.Name + '  ' + $preset)
-    foreach ($line in $promptLines) {
-        Write-Output ($bg + $fg + $line + $reset)
-    }
-    Write-Output 'Changes to be committed:'
-    Write-Output ('  new file:   ' + (Format-ChromaForeground $green) + 'src/Ready.ps1' + $reset)
-    Write-Output 'Changes not staged for commit:'
-    Write-Output ('  modified:   ' + (Format-ChromaForeground $red) + 'src/Theme.ps1' + $reset)
-    Write-Output ((Format-ChromaForeground $errorHex) + $errorText + $reset)
+    $plain = Test-ChromaPlainOutput -Cmdlet $PSCmdlet
+    $previewLines = Get-ChromaPreviewLines -Record $record -Plain:$plain
+    foreach ($previewLine in $previewLines) { Write-Output $previewLine }
     $global:LASTEXITCODE = 0
 }
 
@@ -266,6 +257,7 @@ function Set-ChromaTheme {
         [Parameter(Mandatory = $true, Position = 0)]
         [string]$Slug,
         [switch]$CurrentOnly,
+        [switch]$Force,
         [switch]$Json
     )
     $record = Resolve-ChromaThemeRecord -Slug $Slug
@@ -294,25 +286,68 @@ function Set-ChromaTheme {
     }
     $previousSlug = $null
     if ($state) { $previousSlug = Get-ChromaDictValue $state 'activeSlug' }
+    $owned = @()
+    if ($state) {
+        $rawOwned = Get-ChromaDictValue $state 'ownedSchemes'
+        if ($rawOwned) { $owned = @($rawOwned) }
+    }
     $plans = @()
     foreach ($settingsPath in $settingsPaths) {
         try {
             $file = Read-ChromaUtf8File $settingsPath
-            $plans += New-ChromaSettingsPlan -Record $record -SettingsPath $settingsPath -Text $file.Text -Bom $file.Bom -CurrentOnly ([bool]$CurrentOnly) -State $state
+            $baseline = $file.Text
+            # Revert the previous theme first so keys it set, and this theme does not, return to the pre-Chroma values.
+            $previousFile = Find-ChromaStateFile -State $state -Path $settingsPath -Kind 'settings'
+            if ($previousFile) {
+                $reverted = Undo-ChromaRecordedSettings -Text $baseline -FileRecord $previousFile
+                $baseline = $reverted.Text
+                foreach ($name in @($reverted.RemovedSchemes)) {
+                    $owned = @(Remove-ChromaOwnedScheme -OwnedList $owned -SettingsPath $settingsPath -SchemeName $name)
+                }
+            }
+            $plan = New-ChromaSettingsPlan -Record $record -SettingsPath $settingsPath -Text $baseline -Bom $file.Bom -CurrentOnly ([bool]$CurrentOnly) -State $state
+            # Rollback must restore the bytes that were on disk, not the in-memory baseline.
+            $plan.OriginalText = $file.Text
+            $owned = @(Add-ChromaOwnedScheme -OwnedList $owned -SettingsPath $settingsPath -SchemeName $plan.SchemeName)
+            $plans += $plan
         }
         catch {
             $code = Get-ChromaErrorCode $_
-            Write-ChromaFailure -Code $code -Message $_.Exception.Message -Json:$Json
+            $message = $_.Exception.Message
+            $isChroma = $false
+            if ($_.Exception -and $_.Exception.Data -and $_.Exception.Data.Contains('ChromaExitCode')) { $isChroma = $true }
+            if (-not $isChroma) {
+                $code = 3
+                $message = Get-ChromaFileAccessMessage -Action 'read' -Path $settingsPath -Exception $_.Exception
+            }
+            Write-ChromaFailure -Code $code -Message $message -Json:$Json
             return
         }
+    }
+    $matchedProfiles = 0
+    foreach ($plan in $plans) { $matchedProfiles += [int]$plan.MatchedProfiles }
+    if ($matchedProfiles -eq 0 -and -not $Force) {
+        Write-ChromaFailure -Code 1 -Message 'No Windows PowerShell or PowerShell profile was found in settings.json. No changes were written. Pass -Force to write the color scheme anyway.' -Json:$Json
+        return
+    }
+    $warnings = New-Object System.Collections.Generic.List[string]
+    if ($matchedProfiles -eq 0) {
+        $warnings.Add('No Windows PowerShell or PowerShell profile was found in settings.json. The color scheme was written because -Force was specified.')
     }
     $profilePlans = @()
     $line = Get-ChromaProfileLine
     foreach ($target in @(Get-ChromaProfileTargets -CurrentOnly:$CurrentOnly)) {
         $existed = Test-Path -LiteralPath $target.Path
         $original = ''
+        $bom = $false
         if ($existed) {
-            $original = (Read-ChromaUtf8File $target.Path).Text
+            $profileFile = Read-ChromaUtf8File $target.Path
+            $original = $profileFile.Text
+            $bom = [bool]$profileFile.Bom
+        }
+        elseif ($target.Edition -eq 'Desktop') {
+            # New Windows PowerShell 5.1 profiles are UTF-8 with a BOM so non-ASCII text is not misread.
+            $bom = $true
         }
         $updated = Set-ChromaProfileContent -Text $original -Line $line
         $profilePlans += [pscustomobject]@{
@@ -322,6 +357,7 @@ function Set-ChromaTheme {
             OriginalText = $original
             NewText      = $updated
             Line         = $line
+            Bom          = $bom
         }
     }
     $planLines = @()
@@ -348,51 +384,6 @@ function Set-ChromaTheme {
         return
     }
     $backups = New-Object System.Collections.Generic.List[string]
-    $written = @()
-    try {
-        foreach ($plan in $plans) {
-            foreach ($image in @($plan.Images)) {
-                if (-not (Test-Path -LiteralPath $image.Directory)) {
-                    New-Item -ItemType Directory -Path $image.Directory -Force | Out-Null
-                }
-                Copy-Item -LiteralPath $image.Source -Destination $image.Destination -Force
-            }
-            $backup = Backup-ChromaFile $plan.Path
-            if ($backup) { $backups.Add($backup) }
-            Write-ChromaUtf8File -Path $plan.Path -Text $plan.NewText -Bom $plan.Bom
-            $written += $plan.Path
-        }
-        foreach ($profilePlan in $profilePlans) {
-            if ($profilePlan.Existed) {
-                $backup = Backup-ChromaFile $profilePlan.Path
-                if ($backup) { $backups.Add($backup) }
-            }
-            Write-ChromaUtf8File -Path $profilePlan.Path -Text $profilePlan.NewText -Bom $false
-            $written += $profilePlan.Path
-        }
-    }
-    catch {
-        foreach ($plan in $plans) {
-            if ($plan.OriginalText -ne $null -and (Test-Path -LiteralPath $plan.Path)) {
-                Write-ChromaUtf8File -Path $plan.Path -Text $plan.OriginalText -Bom $plan.Bom
-            }
-        }
-        foreach ($profilePlan in $profilePlans) {
-            if ($profilePlan.Existed) {
-                Write-ChromaUtf8File -Path $profilePlan.Path -Text $profilePlan.OriginalText -Bom $false
-            }
-            elseif (Test-Path -LiteralPath $profilePlan.Path) {
-                Remove-Item -LiteralPath $profilePlan.Path -Force
-            }
-        }
-        Write-ChromaFailure -Code 3 -Message ("Could not write Chroma changes: " + $_.Exception.Message) -Json:$Json
-        return
-    }
-    $owned = @()
-    if ($state) { $owned = @(Get-ChromaDictValue $state 'ownedSchemes') }
-    foreach ($plan in $plans) {
-        $owned = @(Add-ChromaOwnedScheme -OwnedList $owned -SettingsPath $plan.Path -SchemeName $plan.SchemeName)
-    }
     $files = New-Object System.Collections.Generic.List[psobject]
     foreach ($plan in $plans) {
         $file = New-Object System.Collections.Specialized.OrderedDictionary
@@ -408,12 +399,16 @@ function Set-ChromaTheme {
         $file = New-Object System.Collections.Specialized.OrderedDictionary
         $file.Add('path', $profilePlan.Path)
         $file.Add('kind', 'profile')
-        $file.Add('hash', (Get-ChromaSha256Text -Text $profilePlan.NewText -Bom $false))
+        $file.Add('hash', (Get-ChromaSha256Text -Text $profilePlan.NewText -Bom ([bool]$profilePlan.Bom)))
+        $file.Add('bom', [bool]$profilePlan.Bom)
         $file.Add('line', $profilePlan.Line)
         $file.Add('existed', [bool]$profilePlan.Existed)
         $files.Add($file)
     }
-    $snapshot = Get-ChromaPsReadLineSnapshot
+    # Keep the first pre-Chroma PSReadLine snapshot across later applies.
+    $snapshot = $null
+    if ($state) { $snapshot = Get-ChromaDictValue $state 'psReadLinePrevious' }
+    if (-not $snapshot) { $snapshot = Get-ChromaPsReadLineSnapshot }
     $newState = New-Object System.Collections.Specialized.OrderedDictionary
     $newState.Add('version', 1)
     $newState.Add('activeSlug', $record.Slug)
@@ -421,8 +416,112 @@ function Set-ChromaTheme {
     $newState.Add('ownedSchemes', @($owned))
     $newState.Add('files', $files.ToArray())
     if ($snapshot) { $newState.Add('psReadLinePrevious', $snapshot) } else { $newState.Add('psReadLinePrevious', $null) }
-    Write-ChromaState $newState
-    Set-ChromaSessionFromDocument $record.Document
+    $previousState = $null
+    if (Test-Path -LiteralPath $statePath) {
+        $previousState = Read-ChromaUtf8File $statePath
+    }
+    try {
+        Write-ChromaState $newState
+    }
+    catch {
+        $message = $_.Exception.Message
+        if ($message -notmatch 'No changes were written') {
+            $message = Get-ChromaFileAccessMessage -Action 'write' -Path $statePath -Exception $_.Exception
+        }
+        Write-ChromaFailure -Code 3 -Message $message -Json:$Json
+        return
+    }
+    $imageCopies = New-Object System.Collections.Generic.List[psobject]
+    try {
+        foreach ($plan in $plans) {
+            foreach ($image in @($plan.Images)) {
+                if (-not (Test-Path -LiteralPath $image.Directory)) {
+                    New-Item -ItemType Directory -Path $image.Directory -Force | Out-Null
+                }
+                $imageExisted = Test-Path -LiteralPath $image.Destination
+                $imageBackup = $null
+                if ($imageExisted) {
+                    $imageBackup = Join-Path ([System.IO.Path]::GetTempPath()) ('chroma-img-' + [guid]::NewGuid().ToString('n'))
+                    Copy-Item -LiteralPath $image.Destination -Destination $imageBackup -Force
+                }
+                Copy-Item -LiteralPath $image.Source -Destination $image.Destination -Force
+                $imageCopies.Add([pscustomobject]@{
+                        Destination = $image.Destination
+                        Existed     = $imageExisted
+                        Backup      = $imageBackup
+                    })
+            }
+            $backup = Backup-ChromaFile $plan.Path
+            if ($backup) { $backups.Add($backup) }
+            Write-ChromaUtf8File -Path $plan.Path -Text $plan.NewText -Bom $plan.Bom
+        }
+        foreach ($profilePlan in $profilePlans) {
+            if ($profilePlan.Existed) {
+                $backup = Backup-ChromaFile $profilePlan.Path
+                if ($backup) { $backups.Add($backup) }
+            }
+            Write-ChromaUtf8File -Path $profilePlan.Path -Text $profilePlan.NewText -Bom ([bool]$profilePlan.Bom)
+        }
+    }
+    catch {
+        foreach ($plan in $plans) {
+            try {
+                if ($null -ne $plan.OriginalText -and (Test-Path -LiteralPath $plan.Path)) {
+                    Write-ChromaUtf8File -Path $plan.Path -Text $plan.OriginalText -Bom $plan.Bom
+                }
+            }
+            catch { }
+        }
+        foreach ($profilePlan in $profilePlans) {
+            try {
+                if ($profilePlan.Existed) {
+                    $profileBom = $false
+                    if ($profilePlan.PSObject.Properties['Bom']) { $profileBom = [bool]$profilePlan.Bom }
+                    Write-ChromaUtf8File -Path $profilePlan.Path -Text $profilePlan.OriginalText -Bom $profileBom
+                }
+                elseif (Test-Path -LiteralPath $profilePlan.Path) {
+                    Remove-Item -LiteralPath $profilePlan.Path -Force
+                }
+            }
+            catch { }
+        }
+        foreach ($imageCopy in @($imageCopies)) {
+            try {
+                if ($imageCopy.Existed -and $imageCopy.Backup -and (Test-Path -LiteralPath $imageCopy.Backup)) {
+                    Copy-Item -LiteralPath $imageCopy.Backup -Destination $imageCopy.Destination -Force
+                }
+                elseif (-not $imageCopy.Existed -and (Test-Path -LiteralPath $imageCopy.Destination)) {
+                    Remove-Item -LiteralPath $imageCopy.Destination -Force
+                }
+                if ($imageCopy.Backup -and (Test-Path -LiteralPath $imageCopy.Backup)) {
+                    Remove-Item -LiteralPath $imageCopy.Backup -Force
+                }
+            }
+            catch { }
+        }
+        try {
+            if ($previousState) {
+                Write-ChromaUtf8File -Path $statePath -Text $previousState.Text -Bom $previousState.Bom
+            }
+            elseif (Test-Path -LiteralPath $statePath) {
+                Remove-Item -LiteralPath $statePath -Force
+            }
+        }
+        catch { }
+        $message = $_.Exception.Message
+        if ($message -notmatch 'No changes were written') {
+            $message = 'Could not write the theme because a file could not be updated. No changes were written.'
+        }
+        Write-ChromaFailure -Code 3 -Message $message -Json:$Json
+        return
+    }
+    try {
+        Set-ChromaSessionFromDocument $record.Document
+    }
+    catch {
+        Write-Warning ("The theme was written, but the current session could not be updated: " + $_.Exception.Message)
+    }
+    foreach ($warning in @($warnings)) { Write-Warning $warning }
     $global:LASTEXITCODE = 0
     if ($Json) {
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
@@ -435,7 +534,7 @@ function Set-ChromaTheme {
         $payload.Add('settings', @($plans | ForEach-Object { $_.Path }))
         $payload.Add('profiles', @($profilePlans | ForEach-Object { $_.Path }))
         $payload.Add('backups', @($backups.ToArray()))
-        $payload.Add('warnings', @())
+        $payload.Add('warnings', @($warnings.ToArray()))
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
@@ -516,7 +615,13 @@ function Restore-ChromaTheme {
             }
             if ($removed.Removed -and ($removed.Text -cne $current.Text)) {
                 $null = Backup-ChromaFile $path
-                Write-ChromaUtf8File -Path $path -Text $removed.Text -Bom $current.Bom
+                $existedBefore = Get-ChromaDictValue $file 'existed'
+                if ($null -ne $existedBefore -and -not [bool]$existedBefore -and [string]::IsNullOrWhiteSpace($removed.Text)) {
+                    Remove-Item -LiteralPath $path -Force
+                }
+                else {
+                    Write-ChromaUtf8File -Path $path -Text $removed.Text -Bom $current.Bom
+                }
                 $reverted.Add($path)
             }
             continue
@@ -668,8 +773,8 @@ function chroma {
     if (-not $name -or $name -eq 'help') {
         $help = @(
             'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-WhatIf]',
-            '  list                     List themes and a 16-color swatch',
-            '  preview <slug>           Render a sample prompt, git status, and error line',
+            '  list                     List themes, dark then light, with a 16-color swatch',
+            '  preview <slug>           Render a sample session and a 16-color swatch',
             '  apply <slug>             Apply a theme (-CurrentOnly for this edition)',
             '  import <file>            Validate and install a theme (-Force to replace)',
             '  undo                     Revert keys Chroma wrote',
@@ -694,15 +799,25 @@ function chroma {
         switch ($name) {
             'list' {
                 if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
-                Get-ChromaTheme -Json:$Json
+                if ($Json) {
+                    Get-ChromaTheme -Json
+                    break
+                }
+                $savedPlain = $script:ChromaForcePlain
+                if (Test-ChromaHostPlain -Cmdlet $PSCmdlet) { $script:ChromaForcePlain = $true }
+                try { Write-ChromaThemeListing }
+                finally { $script:ChromaForcePlain = $savedPlain }
             }
             'preview' {
                 if (-not $Target) { Stop-Chroma 1 'preview requires a theme slug.' }
-                Show-ChromaTheme -Slug $Target -Json:$Json
+                $savedPlain = $script:ChromaForcePlain
+                if (Test-ChromaHostPlain -Cmdlet $PSCmdlet) { $script:ChromaForcePlain = $true }
+                try { Show-ChromaTheme -Slug $Target -Json:$Json }
+                finally { $script:ChromaForcePlain = $savedPlain }
             }
             'apply' {
                 if (-not $Target) { Stop-Chroma 1 'apply requires a theme slug.' }
-                Set-ChromaTheme -Slug $Target -CurrentOnly:$CurrentOnly -Json:$Json
+                Set-ChromaTheme -Slug $Target -CurrentOnly:$CurrentOnly -Force:$Force -Json:$Json
             }
             'import' {
                 if (-not $Target) { Stop-Chroma 1 'import requires a theme file.' }

@@ -8,6 +8,7 @@
     Description       = 'Style PowerShell inside Windows Terminal. Create, import, preview, and apply Chroma themes.'
     PowerShellVersion = '5.1'
     CompatiblePSEditions = @('Desktop', 'Core')
+    FormatsToProcess  = @('Chroma.Format.ps1xml')
     FunctionsToExport = @(
         'Get-ChromaTheme',
         'Set-ChromaTheme',

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Configuration>
+  <ViewDefinitions>
+    <View>
+      <Name>Chroma.Theme</Name>
+      <ViewSelectedBy>
+        <TypeName>Chroma.Theme</TypeName>
+      </ViewSelectedBy>
+      <CustomControl>
+        <CustomEntries>
+          <CustomEntry>
+            <CustomItem>
+              <ExpressionBinding>
+                <ScriptBlock>
+                  $module = Get-Module -Name Chroma -ErrorAction SilentlyContinue
+                  if ($module) {
+                    &amp; $module { param($Record) Format-ChromaThemeLine -Record $Record } $_
+                  }
+                  else {
+                    $_.Slug
+                  }
+                </ScriptBlock>
+              </ExpressionBinding>
+              <NewLine />
+              <ExpressionBinding>
+                <ScriptBlock>
+                  $module = Get-Module -Name Chroma -ErrorAction SilentlyContinue
+                  if ($module) {
+                    &amp; $module { param($Record) Format-ChromaThemeDescription -Record $Record } $_
+                  }
+                </ScriptBlock>
+              </ExpressionBinding>
+            </CustomItem>
+          </CustomEntry>
+        </CustomEntries>
+      </CustomControl>
+    </View>
+  </ViewDefinitions>
+</Configuration>

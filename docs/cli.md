@@ -30,7 +30,7 @@ Approved cmdlets do the same work. `chroma` is the short form.
 | `-Json` | all | One JSON document on the success stream. No ANSI color sequences. |
 | `-WhatIf` | apply, import, undo | Plan the change, write nothing, exit 0 when the plan is valid. |
 | `-Confirm` | apply, import, undo | Prompt before writing. |
-| `-Force` | import | Replace an installed slug. Without it, a collision exits 1. |
+| `-Force` | import, apply | Import: replace an installed slug. Without it, a collision exits 1. Apply: write the scheme even when `settings.json` has no PowerShell profile. |
 | `-CurrentOnly` | apply | Update only the Windows Terminal profile and `$PROFILE` for the edition that is running. |
 
 `-WhatIf` on an unknown slug, a schema failure, or a scheme name Chroma does not own still returns that error code. It does not turn a bad request into success.
@@ -42,7 +42,7 @@ Direct cmdlets (`Set-ChromaTheme`, `Import-ChromaTheme`, `Restore-ChromaTheme`, 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success, including a valid `-WhatIf` |
-| 1 | Unknown command, unknown slug, extra argument, slug already installed, or the generated scheme name belongs to someone else |
+| 1 | Unknown command, unknown slug, extra argument, slug already installed, the generated scheme name belongs to someone else, or `settings.json` has no PowerShell profile (unless `-Force`) |
 | 2 | The theme file failed validation, including duplicate keys, a BOM, or an asset that will not stay inside `assets/` |
 | 3 | `settings.json`, the profile, or the theme library could not be read or written. UTF-16 `settings.json` is refused. |
 
@@ -60,7 +60,21 @@ An installed theme wins over a bundled theme with the same slug. Apply does not 
 
 ## chroma list
 
-Prints each theme. The human listing is a record per theme. `Get-ChromaTheme` returns those records, including a 16-color truecolor swatch in the order black, red, green, yellow, blue, purple, cyan, white, then the bright variants in that hue order. `#RGB` is expanded by doubling digits.
+`chroma list` prints one line per theme, dark themes first and then light themes, sorted by slug inside each group. The line is a marker, the slug, the name, the tone, and the 16-color swatch. The description is indented under that line. `*` marks the active theme. Property names are not colored.
+
+```text
+  ember           Ember           dark  [16 chips]
+  Warm charcoal with amber and coral accents, like a fire burning low.
+
+  glacier         Glacier         light [16 chips]
+  Crisp cool white with slate ink and clear ice-blue accents.
+```
+
+Each chip is 3 cells wide with a 1-cell gap. The gap before `brightBlack` is two cells. One cell of each chip is a tick: near-black on a light chip and near-white on a dark chip, so a black chip and a white chip both stay visible. The order is black, red, green, yellow, blue, purple, cyan, white, then the bright variants in that hue order. `#RGB` is expanded by doubling digits.
+
+`Get-ChromaTheme` returns the same records as objects. Those objects, and `chroma list -Json`, contain hex colors and no escape sequences. The default format view prints the same slug, name, tone, and description layout and hides `Document`, `Path`, and the color dictionary.
+
+When `[Console]::IsOutputRedirected` is true, the command is piped (`chroma list | Select-String ember`, or `chroma list > themes.txt`), or `$env:NO_COLOR` is set, the listing is plain text. Plain chips are hex codes. Escape sequences are built with `[char]27`. On a window narrower than 80 columns, list lines are not padded to the end of the line.
 
 `chroma list` takes no extra argument.
 
@@ -90,11 +104,19 @@ Prints each theme. The human listing is a record per theme. `Get-ChromaTheme` re
 
 ## chroma preview
 
-`chroma preview <slug>` paints three canned samples. It does not apply the theme, run `git`, or run a failing command. The sample location is `C:\src\chroma`. `pathAndBranch` uses the canned branch `main`.
+`chroma preview <slug>` paints a canned session in the theme's colors. It does not apply the theme, run `git`, or run a failing command. The painted location is `C:\dev\terminus-chroma`. `pathAndBranch` uses the canned branch `main`.
 
-1. A prompt in the theme preset, or `classic` when the theme has no preset. Foreground on background.
-2. A git status sample. Staged paths use `green`. Modified, unstaged paths use `red`.
-3. An error line. The color is `prompt.psReadLine.colors.Error` when that key is set, otherwise `red`.
+Every sample line is painted with the theme background, then reset, so the next prompt does not keep that background. On a window at least 80 columns wide, a line shorter than the window is filled with erase-in-line. Narrower windows are not filled, so the fill cannot wrap into an extra colored row.
+
+The prompt uses the theme foreground for the path, cyan for the branch, and the terminal's default foreground for `>`. A command line is tokenized with `prompt.psReadLine.colors`. A token the theme omits (Paper Lantern has no `InlinePrediction`) falls back to a palette slot: command to blue, parameter to cyan, string to green, variable to purple, operator to foreground, number to yellow, comment and inline prediction to brightBlack, and error to red. The sample also includes a comment, a git status (staged in green, modified in red), a short directory listing, a selection background, a list-prediction row, a success line, and this error line, which fits in 80 columns:
+
+```text
+Get-Nope : The term 'Get-Nope' is not recognized.
+```
+
+The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. Under that are labeled chips (slot name and hex), and the preview ends with the 16-color swatch strip.
+
+Plain output follows the same rules as `chroma list`: a redirected stream, a pipeline, or `NO_COLOR` prints the text with no escape sequences.
 
 ```json
 {
@@ -117,7 +139,7 @@ Prints each theme. The human listing is a record per theme. `Get-ChromaTheme` re
       { "path": "src/Theme.ps1", "state": "unstaged", "color": "#E55B4C" }
     ],
     "error": {
-      "text": "The term 'Get-Nope' is not recognized as a name of a cmdlet, function, script file, or executable program.",
+      "text": "Get-Nope : The term 'Get-Nope' is not recognized.",
       "color": "#FF8A78"
     }
   }
@@ -144,15 +166,19 @@ Settings files, when they exist:
 
 Chroma creates or replaces only schemes it owns. Built-in schemes stay untouched. A user scheme whose name is exactly `Chroma - <metadata.name>` stops the apply. `settings.json` and the profile are left as they were, and no backup is written.
 
-PowerShell profiles are the inbox profile named `Windows PowerShell` (or its well-known guid) and the profile whose source is `Windows.Terminal.PowershellCore`, when those entries already exist. Apply does not create a profile entry and does not change Command Prompt or WSL. If neither PowerShell profile is present, the scheme is still written and apply warns.
+PowerShell profiles are the inbox profile named `Windows PowerShell` (or its well-known guid) and the profile whose source is `Windows.Terminal.PowershellCore`, when those entries already exist. Apply does not create a profile entry and does not change Command Prompt or WSL. If neither PowerShell profile is present, apply writes nothing and exits 1. `-Force` still writes the color scheme and adds a warning.
 
 `-CurrentOnly` uses Windows PowerShell when the session is desktop (`PSEdition Desktop`, Windows PowerShell 5.1, or `CHROMA_EDITION=Desktop`). Otherwise it uses PowerShell 7.
 
-The profile file gets one line:
+The profile file gets one line. When `Chroma` is already on `PSModulePath` the line uses the module name, so moving the install does not break the next session. Otherwise it uses the absolute path of `Chroma.psd1`. `-ErrorAction SilentlyContinue` keeps a missing module from failing every prompt.
 
 ```powershell
-Import-Module -Name '<Chroma.psd1>'; Import-ChromaSession # chroma:active
+Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession # chroma:active
 ```
+
+A new Windows PowerShell profile is created as UTF-8 with a BOM. An existing profile keeps the BOM it already had. Writes go to a temporary file in the same directory and then replace the target. If a write fails, Chroma restores the files it already changed, deletes images copied for that apply, removes a new state file, and exits 3. The message says that no changes were written.
+
+Switching themes does not forget the original terminal. Apply restores the previous theme's keys in memory first, then writes the new theme on top of that original baseline. `chroma undo` after `ember` then `cyberpunk` puts back the settings, profile, and PSReadLine colors from before the first apply.
 
 `CHROMA_PROFILE_DESKTOP` and `CHROMA_PROFILE_CORE` override the two profile paths.
 
@@ -201,7 +227,7 @@ A slug that is already installed fails with code 1 unless `-Force`. `-Force` bac
 
 ## chroma undo
 
-`chroma undo` reverts only the keys Chroma wrote on the last apply, then clears that record. A second undo is code 1, `Nothing to undo`.
+`chroma undo` reverts the keys Chroma wrote, back to the setup from before the first apply in this undo record, then clears that record. A second undo is code 1, `Nothing to undo`. Applying theme A and then theme B does not make B's undo stop on A. Keys only A set, such as a background image or acrylic, are removed too.
 
 Apply stores a hash of each file it wrote. When the current hash differs, undo warns and still reverts a key whose raw JSON text is exactly what Chroma wrote. A key the user changed is left in place and listed under `conflicts`. Unrelated edits, including edits inside other schemes, stay. The profile line is removed only when it still equals the recorded line.
 

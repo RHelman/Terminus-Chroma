@@ -48,7 +48,7 @@ function ConvertTo-ChromaThemeRecord {
     foreach ($key in $script:ChromaSchemeColorKeys) {
         if ($colors -and $colors.Contains($key)) { $colorMap.Add($key, [string]$colors[$key]) }
     }
-    return [pscustomobject]@{
+    $record = [pscustomobject]@{
         Slug        = $slug
         Name        = $name
         Author      = [string](Get-ChromaDictValue $meta 'author')
@@ -62,8 +62,9 @@ function ConvertTo-ChromaThemeRecord {
         Scheme      = (Get-ChromaSchemeName $name)
         Colors      = $colorMap
         Document    = $Document
-        Swatch      = (Format-ChromaSwatch $colors)
     }
+    $record.PSObject.TypeNames.Insert(0, 'Chroma.Theme')
+    return $record
 }
 
 function Get-ChromaThemeRecords {
@@ -88,7 +89,14 @@ function Get-ChromaThemeRecords {
         }
     }
     $records = @($map.Values)
-    return @($records | Sort-Object Slug)
+    return @(
+        $records | Sort-Object @{ Expression = {
+                if ($_.Tone -ceq 'dark') { 0 }
+                elseif ($_.Tone -ceq 'light') { 1 }
+                else { 2 }
+            }
+        }, @{ Expression = { $_.Slug } }
+    )
 }
 
 function Resolve-ChromaThemeRecord {
@@ -99,12 +107,16 @@ function Resolve-ChromaThemeRecord {
     return $null
 }
 
-function Format-ChromaThemeLine {
-    param($Record)
-    $slug = $Record.Slug.PadRight(16)
-    $name = $Record.Name.PadRight(20)
-    $tone = $Record.Tone.PadRight(6)
-    return ($slug + $name + $tone + $Record.Swatch)
+function Find-ChromaStateFile {
+    param($State, [string]$Path, [string]$Kind)
+    if (-not $State) { return $null }
+    foreach ($file in @(Get-ChromaDictValue $State 'files')) {
+        if ($null -eq $file) { continue }
+        if ([string](Get-ChromaDictValue $file 'path') -cne $Path) { continue }
+        if ($Kind -and [string](Get-ChromaDictValue $file 'kind') -cne $Kind) { continue }
+        return $file
+    }
+    return $null
 }
 
 function Read-ChromaState {
@@ -196,10 +208,26 @@ function Remove-ChromaOwnedScheme {
     return $list
 }
 
+function Test-ChromaModuleOnPath {
+    if (-not $env:PSModulePath) { return $false }
+    $separator = [System.IO.Path]::PathSeparator
+    foreach ($root in $env:PSModulePath.Split($separator)) {
+        if (-not $root) { continue }
+        $candidate = Join-Path $root (Join-Path 'Chroma' 'Chroma.psd1')
+        if (Test-Path -LiteralPath $candidate) { return $true }
+    }
+    return $false
+}
+
 function Get-ChromaProfileLine {
+    # SilentlyContinue: a missing module must not error on every prompt startup.
+    # When Chroma is on PSModulePath, use the module name so moving the install does not break the profile.
+    if (Test-ChromaModuleOnPath) {
+        return ('Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession ' + $script:ChromaProfileMarker)
+    }
     $manifest = Get-ChromaModuleManifestPath
     $escaped = $manifest.Replace("'", "''")
-    return ("Import-Module -Name '" + $escaped + "'; Import-ChromaSession " + $script:ChromaProfileMarker)
+    return ("Import-Module -Name '" + $escaped + "' -ErrorAction SilentlyContinue; Import-ChromaSession " + $script:ChromaProfileMarker)
 }
 
 function Split-ChromaLines {
@@ -221,8 +249,8 @@ function Join-ChromaLines {
     param([string[]]$Lines, [string]$Newline, [bool]$EndsWithNewline)
     if ($Lines.Count -eq 0) { return '' }
     $text = [string]::Join($Newline, $Lines)
-    if ($EndsWithNewline -or $true) {
-        if (-not $text.EndsWith($Newline)) { $text += $Newline }
+    if ($EndsWithNewline -and -not $text.EndsWith($Newline)) {
+        $text += $Newline
     }
     return $text
 }

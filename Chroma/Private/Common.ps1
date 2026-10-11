@@ -32,6 +32,7 @@ $script:ChromaBuiltInSchemes = @(
 $script:ChromaProfileMarker = '# chroma:active'
 $script:ChromaPsReadLineMinimum = [version]'2.0.0'
 $script:ChromaPsReadLinePrediction = [version]'2.2.0'
+$script:ChromaForcePlain = $false
 
 function Stop-Chroma {
     param(
@@ -209,14 +210,80 @@ function Format-ChromaBackground {
     return ([string][char]27) + '[48;2;' + $c.R + ';' + $c.G + ';' + $c.B + 'm'
 }
 
+function Get-ChromaRelativeLuminance {
+    param($Rgb)
+    $weights = @(0.2126, 0.7152, 0.0722)
+    $channels = @([int]$Rgb.R, [int]$Rgb.G, [int]$Rgb.B)
+    $sum = 0.0
+    for ($i = 0; $i -lt 3; $i++) {
+        $s = [double]$channels[$i] / 255.0
+        $linear = 0.0
+        if ($s -le 0.03928) {
+            $linear = $s / 12.92
+        }
+        else {
+            $linear = [Math]::Pow((($s + 0.055) / 1.055), 2.4)
+        }
+        $sum += $weights[$i] * $linear
+    }
+    return $sum
+}
+
+function Get-ChromaTickHex {
+    param([string]$Hex)
+    $lum = Get-ChromaRelativeLuminance (ConvertTo-ChromaRgb $Hex)
+    if ($lum -gt 0.5) { return '#141414' }
+    return '#F5F5F5'
+}
+
 function Format-ChromaSwatch {
-    param($Colors)
+    param(
+        $Colors,
+        [switch]$Plain,
+        [string]$RestoreBackground
+    )
     $esc = [string][char]27
+    $tickChar = [string][char]0x258C
     $sb = New-Object System.Text.StringBuilder
+    $index = 0
     foreach ($key in $script:ChromaAnsiKeys) {
         $hex = [string](Get-ChromaDictValue $Colors $key)
-        $rgb = ConvertTo-ChromaRgb $hex
-        $null = $sb.Append($esc + '[48;2;' + $rgb.R + ';' + $rgb.G + ';' + $rgb.B + 'm  ' + $esc + '[0m')
+        if (-not $hex) { $hex = '#000000' }
+        if ($Plain) {
+            if ($index -gt 0) {
+                $null = $sb.Append(' ')
+                if ($key -ceq 'brightBlack') { $null = $sb.Append(' ') }
+            }
+            $null = $sb.Append($hex)
+        }
+        else {
+            if ($index -gt 0) {
+                if ($RestoreBackground) {
+                    $null = $sb.Append((Format-ChromaBackground $RestoreBackground))
+                }
+                else {
+                    $null = $sb.Append($esc + '[0m')
+                }
+                $gap = 1
+                if ($key -ceq 'brightBlack') { $gap = 2 }
+                $null = $sb.Append((' ' * $gap))
+            }
+            $rgb = ConvertTo-ChromaRgb $hex
+            $tickRgb = ConvertTo-ChromaRgb (Get-ChromaTickHex $hex)
+            $null = $sb.Append($esc + '[48;2;' + $rgb.R + ';' + $rgb.G + ';' + $rgb.B + 'm')
+            $null = $sb.Append($esc + '[38;2;' + $tickRgb.R + ';' + $tickRgb.G + ';' + $tickRgb.B + 'm')
+            $null = $sb.Append($tickChar + '  ')
+        }
+        $index++
+    }
+    if (-not $Plain) {
+        if ($RestoreBackground) {
+            $null = $sb.Append((Format-ChromaBackground $RestoreBackground))
+            $null = $sb.Append($esc + '[39m')
+        }
+        else {
+            $null = $sb.Append($esc + '[0m')
+        }
     }
     return $sb.ToString()
 }
@@ -282,12 +349,32 @@ function Get-ChromaSha256Text {
     }
 }
 
+function Get-ChromaFileAccessMessage {
+    param(
+        [Parameter(Mandatory = $true)][string]$Action,
+        [Parameter(Mandatory = $true)][string]$Path,
+        $Exception
+    )
+    $raw = ''
+    if ($Exception) { $raw = [string]$Exception.Message }
+    $because = 'the file could not be accessed'
+    if ($raw -match 'denied|read-only|readonly|unauthorized|Access to the path') {
+        $because = 'access was denied'
+    }
+    return ("Could not " + $Action + " '" + $Path + "' because " + $because + ". No changes were written.")
+}
+
 function Read-ChromaUtf8File {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) {
         Stop-Chroma 3 "File not found: $Path"
     }
-    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+    }
+    catch {
+        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'read' -Path $Path -Exception $_.Exception)
+    }
     if ($bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))) {
         Stop-Chroma 3 "File is UTF-16 and cannot be edited safely: $Path"
     }
@@ -314,11 +401,43 @@ function Write-ChromaUtf8File {
         [bool]$Bom = $false
     )
     $dir = Split-Path -Parent $Path
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+    if (-not $dir) { $dir = (Get-Location).Path }
+    if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
+    if (Test-Path -LiteralPath $Path) {
+        $existing = Get-Item -LiteralPath $Path -Force
+        if ($existing.IsReadOnly) {
+            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception ([System.UnauthorizedAccessException]::new('Access to the path is denied.')))
+        }
+        try {
+            $probe = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            $probe.Dispose()
+        }
+        catch {
+            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $_.Exception)
+        }
+    }
+    $temp = Join-Path $dir ('.chroma-' + [guid]::NewGuid().ToString('n') + '.tmp')
     $enc = New-Object System.Text.UTF8Encoding $Bom
-    [System.IO.File]::WriteAllText($Path, $Text, $enc)
+    try {
+        [System.IO.File]::WriteAllText($temp, $Text, $enc)
+        if (Test-Path -LiteralPath $Path) {
+            # NullString passes a real null. An empty backup path makes Replace throw.
+            [System.IO.File]::Replace($temp, $Path, [NullString]::Value)
+        }
+        else {
+            [System.IO.File]::Move($temp, $Path)
+        }
+    }
+    catch {
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+        }
+        $already = $_.Exception
+        if ($already -and $already.Data -and $already.Data.Contains('ChromaExitCode')) { throw }
+        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $already)
+    }
 }
 
 function Backup-ChromaFile {

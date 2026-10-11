@@ -80,8 +80,8 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 
 | Command | Cmdlet | What it does |
 | --- | --- | --- |
-| `chroma list` | `Get-ChromaTheme` | Prints each installed theme with a 16-color swatch strip |
-| `chroma preview <slug>` | `Show-ChromaTheme` | Renders a sample prompt, a sample `git status` (staged paths green, modified unstaged paths red), and a sample error line in the theme's colors. Does not apply |
+| `chroma list` | `Get-ChromaTheme` | Prints each theme on one line (slug, name, tone, 16-color swatch) with the description underneath. Dark themes come first |
+| `chroma preview <slug>` | `Show-ChromaTheme` | Renders a tokenized sample session on the theme background, then a 16-color swatch. Does not apply |
 | `chroma apply <slug>` | `Set-ChromaTheme` | Writes the scheme and every PowerShell profile. `-CurrentOnly` writes only the current edition. Updates PSReadLine and the prompt in this session |
 | `chroma import <file>` | `Import-ChromaTheme` | Validates a `.tctheme.json` and copies it, plus any `assets/` directory, into the theme library. `-Force` replaces an existing slug |
 | `chroma undo` | `Restore-ChromaTheme` | Reverts only the keys Chroma wrote. A hash mismatch warns and keeps later user edits |
@@ -94,7 +94,7 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success, including `-WhatIf` |
-| 1 | Unknown command, unknown slug, or bad arguments |
+| 1 | Unknown command, unknown slug, bad arguments, or no PowerShell profile in Windows Terminal |
 | 2 | The theme failed schema validation |
 | 3 | Could not read or write `settings.json`, the PowerShell profile, or the theme library |
 

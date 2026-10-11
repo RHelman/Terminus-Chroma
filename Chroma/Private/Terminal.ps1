@@ -358,6 +358,33 @@ function Undo-ChromaSettingsEntry {
     return [pscustomobject]@{ Text = $updated; Status = 'reverted'; Detail = $property; RemovedScheme = $false }
 }
 
+function Undo-ChromaRecordedSettings {
+    param([string]$Text, $FileRecord)
+    $removedSchemes = New-Object System.Collections.Generic.List[string]
+    $conflicts = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in @(Get-ChromaDictValue $FileRecord 'entries')) {
+        if ($null -eq $entry) { continue }
+        $result = Undo-ChromaSettingsEntry -Text $Text -Entry $entry
+        if ($result.Status -eq 'reverted') {
+            $Text = $result.Text
+            if ($result.RemovedScheme) { $removedSchemes.Add([string]$result.Detail) }
+        }
+        elseif ($result.Status -eq 'conflict') {
+            $conflicts.Add([string]$result.Detail)
+        }
+    }
+    $created = Get-ChromaDictValue $FileRecord 'createdSchemesProperty'
+    if ($created -and $removedSchemes.Count -gt 0) {
+        $stripped = Remove-ChromaEmptySchemesProperty $Text
+        if ($null -ne $stripped) { $Text = $stripped }
+    }
+    return [pscustomobject]@{
+        Text            = $Text
+        RemovedSchemes  = @($removedSchemes.ToArray())
+        Conflicts       = @($conflicts.ToArray())
+    }
+}
+
 function Remove-ChromaEmptySchemesProperty {
     param([string]$Text)
     try {
