@@ -494,16 +494,11 @@ Write-Output 'ok'
     It 'does not warn that settings were edited after Chroma restores them' {
         chroma apply ember -Json | Out-Null
         $profile = $env:CHROMA_PROFILE_DESKTOP
-        $locked = $false
-        if ($env:OS -eq 'Windows_NT') {
-            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-            & icacls.exe $profile /deny "${account}:W" | Out-Null
-            $locked = ($LASTEXITCODE -eq 0)
-        }
-        else {
-            & chmod a-w $profile
-            $locked = ($LASTEXITCODE -eq 0)
-        }
+        # Read-only still allows the undo probe to read the file. icacls deny W
+        # also denies SYNCHRONIZE, so Windows PowerShell cannot read it either.
+        $item = Get-Item -LiteralPath $profile -Force
+        $item.IsReadOnly = $true
+        $locked = $true
         try {
             $blocked = $false
             try {
@@ -533,14 +528,9 @@ Write-Output 'ok'
             $recorded | Should -BeTrue
         }
         finally {
-            if ($env:OS -eq 'Windows_NT') {
-                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                & icacls.exe $profile /remove:d $account | Out-Null
-                & icacls.exe $profile /grant "${account}:F" | Out-Null
-            }
-            else {
-                & chmod u+w $profile
-            }
+            $item = Get-Item -LiteralPath $profile -Force
+            $item.IsReadOnly = $false
+            if ($env:OS -ne 'Windows_NT') { & chmod u+w $profile }
         }
         $locked | Should -BeTrue
         $warnings = @()
@@ -3219,11 +3209,12 @@ exit 0
         [System.IO.File]::WriteAllText($stateFile, '{"version":1,"files":[]}' + "`n")
         $env:CHROMA_STATE_PATH = $stateFile
         $env:CHROMA_HOME = $chromaHome
+        $stateLock = $null
         try {
             if ($env:OS -eq 'Windows_NT') {
-                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                & icacls.exe $stateDir /deny "${account}:(DC)" | Out-Null
-                & icacls.exe $stateFile /deny "${account}:D" | Out-Null
+                # Hold the file open so delete fails and read still works. A generic
+                # icacls deny also blocks the read uninstall needs.
+                $stateLock = [System.IO.File]::Open($stateFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
             }
             else {
                 & chmod a-w $stateDir
@@ -3255,18 +3246,8 @@ exit 0
             (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
         }
         finally {
-            if ($env:OS -eq 'Windows_NT') {
-                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                if ($stateFile -and (Test-Path -LiteralPath $stateFile)) {
-                    & icacls.exe $stateFile /remove:d $account | Out-Null
-                    & icacls.exe $stateFile /grant "${account}:F" | Out-Null
-                }
-                if ($stateDir -and (Test-Path -LiteralPath $stateDir)) {
-                    & icacls.exe $stateDir /remove:d $account | Out-Null
-                    & icacls.exe $stateDir /grant "${account}:(OI)(CI)F" | Out-Null
-                }
-            }
-            elseif ($stateDir -and (Test-Path -LiteralPath $stateDir)) {
+            if ($stateLock) { $stateLock.Dispose() }
+            if ($env:OS -ne 'Windows_NT' -and $stateDir -and (Test-Path -LiteralPath $stateDir)) {
                 & chmod u+w $stateDir
             }
             if ($null -ne $savedState) { $env:CHROMA_STATE_PATH = $savedState }
@@ -3280,13 +3261,8 @@ exit 0
         $settingsBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)
         $profileBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_DESKTOP)
         $profile = $env:CHROMA_PROFILE_DESKTOP
-        if ($env:OS -eq 'Windows_NT') {
-            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-            & icacls.exe $profile /deny "${account}:W" | Out-Null
-        }
-        else {
-            & chmod a-w $profile
-        }
+        $profileItem = Get-Item -LiteralPath $profile -Force
+        $profileItem.IsReadOnly = $true
         try {
             $failed = chroma uninstall -Json | ConvertFrom-Json
             $failed.ok | Should -BeFalse
@@ -3303,14 +3279,9 @@ exit 0
             Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeTrue
         }
         finally {
-            if ($env:OS -eq 'Windows_NT') {
-                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-                & icacls.exe $profile /remove:d $account | Out-Null
-                & icacls.exe $profile /grant "${account}:F" | Out-Null
-            }
-            else {
-                & chmod u+w $profile
-            }
+            $profileItem = Get-Item -LiteralPath $profile -Force
+            $profileItem.IsReadOnly = $false
+            if ($env:OS -ne 'Windows_NT') { & chmod u+w $profile }
         }
     }
 
@@ -3348,7 +3319,8 @@ exit 0
         $locked = Join-Path $script:DesktopModules 'Chroma'
         if ($env:OS -eq 'Windows_NT') {
             $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-            & icacls.exe $locked /deny "${account}:(OI)(CI)W" | Out-Null
+            # WD/AD/DC block create and delete without denying the read used to list the folder.
+            & icacls.exe $locked /deny "${account}:(WD,AD,DC)" | Out-Null
         }
         else {
             & chmod a-w $locked
@@ -3385,8 +3357,6 @@ exit 0
                 $errText | Should -Not -Match 'FullyQualifiedErrorId'
                 $errText | Should -Not -Match 'No changes were written'
             }
-            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
-            (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
         }
         finally {
             if ($env:OS -eq 'Windows_NT') {
@@ -3398,6 +3368,8 @@ exit 0
                 & chmod u+w $locked
             }
         }
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
     }
 }
 
