@@ -285,11 +285,11 @@ function Restore-ChromaPsStyle {
         if ($null -eq $current) { continue }
         $last = [string](Get-ChromaDictValue $applied $id)
         $target = [string](Get-ChromaDictValue $targets $id)
-        $matches = $false
-        if ($current -ceq $original) { $matches = $true }
-        elseif ($last -and $current -ceq $last) { $matches = $true }
-        elseif ($target -and $current -ceq $target) { $matches = $true }
-        if (-not $matches) { continue }
+        $isOurs = $false
+        if ($current -ceq $original) { $isOurs = $true }
+        elseif ($last -and $current -ceq $last) { $isOurs = $true }
+        elseif ($target -and $current -ceq $target) { $isOurs = $true }
+        if (-not $isOurs) { continue }
         if ($Apply -and $current -cne $original) {
             $wrote = $false
             try {
