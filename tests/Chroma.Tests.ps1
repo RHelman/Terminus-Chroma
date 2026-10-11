@@ -92,6 +92,14 @@ Describe 'module surface' {
     It 'does not warn about unapproved verbs' {
         $script:ImportWarnings | Should -BeNullOrEmpty
     }
+
+    It 'detects Windows without reading the missing 5.1 Platform entry' {
+        $common = Get-Content -LiteralPath (Join-Path $script:Repo 'Chroma/Private/Common.ps1') -Raw
+        $common | Should -Not -Match '\$PSVersionTable\.Platform'
+        $detected = InModuleScope Chroma { Test-ChromaWindows }
+        $windows = [Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+        $detected | Should -Be $windows
+    }
 }
 
 Describe 'theme validation' {
