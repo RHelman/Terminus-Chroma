@@ -40,6 +40,20 @@ jobs:
             sudo ln -sf /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
           fi
 
+      - name: Install Windows Terminal
+        if: runner.os == 'Windows'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\tests\install-windows-terminal.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Detect Windows Terminal from the registry
+        if: runner.os == 'Windows'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\tests\windows-terminal-detect.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Install Pester 5.7.1
         run: |
           if ($PSVersionTable.PSVersion.Major -lt 6) {

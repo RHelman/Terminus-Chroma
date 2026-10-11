@@ -10,7 +10,7 @@ Every theme passes `check-jsonschema` 0.38.2 against [`schema/theme.schema.json`
 - brightBlack >= 4.5:1. Comment, InlinePrediction, and ContinuationPrompt also require 4.5:1 against the terminal background, the same bar as every other PSReadLine text token
 - PSReadLine `Selection` and `ListPredictionSelected` are BACKGROUND colors: >= 1.3:1 from the terminal background, with the foreground and every main token >= 4.5:1 on them. Muted tokens on those backgrounds are advisory at 3:1
 - terminal `selectionBackground` keeps the foreground >= 4.5:1; cursor >= 3:1
-- window tab row: the active tab (terminal background) against the row mixed 8% toward the foreground is >= 1.15:1, and tab text on that row is >= 4.5:1. Tab text is `#000000` when `metadata.tone` is light and `#FFFFFF` when it is dark, matching Windows Terminal `Tab.cpp`
+- window tab row: the active tab (terminal background) against the row mixed 8% toward the foreground is >= 1.15:1, and that same 8% mix is the inactive-tab color, so an active tab against an inactive tab is also >= 1.15:1. Tab text on the row is >= 4.5:1. Tab text is `#000000` when `metadata.tone` is light and `#FFFFFF` when it is dark, matching Windows Terminal `Tab.cpp`
 - red vs green: dE >= 40 normal, >= 20 deuteranopia, >= 15 protanopia (Machado 2009); bright vs normal dE >= 12; hue slots dE >= 20 apart
 
 | Theme | Slug | Tone | Background | Foreground | fg | Min ANSI | brightBlack | Selection bg (vs bg / fg on it / min token) | ListPredictionSelected bg (vs bg / fg / min token) |

@@ -209,19 +209,19 @@ The theme file has no window-theme field. On apply, when Windows Terminal is 1.1
 | Windows Terminal key | Value |
 | --- | --- |
 | `tab.background` | `"terminalBackground"` |
-| `tab.unfocusedBackground` | background mixed 3% toward foreground, as `#RRGGBB` |
+| `tab.unfocusedBackground` | the same 8% mix as `tabRow.background`. This is the color of the other, inactive tabs |
 | `tabRow.background` | background mixed 8% toward foreground, as `#RRGGBB` |
-| `tabRow.unfocusedBackground` | the same 3% mix |
+| `tabRow.unfocusedBackground` | background mixed 3% toward foreground, as `#RRGGBB`. This is the tab row while the window is unfocused |
 | `window.applicationTheme` | `metadata.tone` (`light` or `dark`) |
 | `window.useMica` | `false` |
 
-Each channel is `(from * (100 - percent) + toward * percent + 50) / 100`, using integer division. Ember background `#1A1311` and foreground `#F1E3D3` mix to tab-row `#2B2421` at 8% and unfocused `#201917` at 3%.
+Each channel is `(from * (100 - percent) + toward * percent + 50) / 100`, using integer division. Ember background `#1A1311` and foreground `#F1E3D3` mix to `#2B2421` at 8% (tab row and inactive tabs) and `#201917` at 3% (tab row of an unfocused window).
 
 The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. `-CurrentOnly` does not limit it. `-NoWindowTheme` skips it.
 
 Chroma may set `theme` when the key is missing or names a built-in theme: `system`, `light`, `dark`, `legacySystem`, `legacyLight`, or `legacyDark`. A theme the user defined, including a light/dark pair instead of a name, is left unchanged and apply warns. The color scheme is still written. If `themes` already has `Chroma - <metadata.name>` and Chroma did not create that entry, the window theme is skipped with a warning. That does not fail the apply the way a scheme-name collision does. Chroma never replaces a `themes` entry it does not own.
 
-`settings.json` does not record the Windows Terminal version. Chroma reads the install that owns that file. Packaged installs use the version in the folder name under `%ProgramFiles%\WindowsApps`, and `AppxManifest.xml` Identity Version when that file can be read. Unpackaged installs use the file version of `WindowsTerminal.exe` or `wt.exe`, ignoring the Store alias under `WindowsApps`. Otherwise Chroma calls `Get-AppxPackage` with a three-second timeout. If the version cannot be confirmed, or it is older than 1.16, the window theme is skipped. Chroma does not guess. `CHROMA_WT_VERSION` is an explicit `Major.Minor.Build` or `Major.Minor.Build.Revision` override. An unparseable value does not fall through to detection.
+`settings.json` does not record the Windows Terminal version. Chroma reads the install that owns that file, and Stable and Preview are never mixed. A packaged install is checked in this order: the current user's package registrations under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (the subkey is the package full name, `Microsoft.WindowsTerminal_<version>_<arch>__8wekyb3d8bbwe` or the Preview package), then the running `WindowsTerminal` process when its executable path belongs to that same package, then the package folder under `%ProgramFiles%\WindowsApps` when that directory can be listed, then `Get-AppxPackage`. On PowerShell 7 the `Get-AppxPackage` call is a `powershell.exe -NoProfile` child process, because the compatibility layer can stall. Windows PowerShell 5.1 calls `Get-AppxPackage` directly. The wait is eight seconds. An unpackaged install uses the file version of `WindowsTerminal.exe` or `wt.exe`, and ignores the Store alias under `WindowsApps`. A confirmed version of 1.16 or newer is cached in Chroma's state for that settings file and install kind, and reused for seven days. An unknown or older result is not cached. A later detection that succeeds with a different version replaces the cache entry. If the version cannot be confirmed, or it is older than 1.16, the window theme is skipped. Chroma does not guess. The skip says why, and says to pass `-NoWindowTheme` to silence it. `CHROMA_WT_VERSION` is an explicit `Major.Minor.Build` or `Major.Minor.Build.Revision` override. An unparseable value does not fall through to detection, and the override is not cached.
 
 Undo uses the same per-key record as the color scheme. The value from before the first apply survives a later theme switch. If `theme` was missing, undo removes the key. It does not write `"dark"`. A Chroma-owned `themes` entry that the new theme does not use is removed. When Chroma created the `themes` property and it is empty afterward, the property is removed. User-defined theme entries stay.
 

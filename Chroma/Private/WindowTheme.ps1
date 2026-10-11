@@ -3,8 +3,14 @@
 # A version that cannot be confirmed is not guessed: the window theme is skipped.
 
 $script:ChromaWindowThemeMinimum = [version]'1.16.0.0'
-$script:ChromaAppxTimeoutMs = 3000
+$script:ChromaAppxTimeoutMs = 8000
+$script:ChromaTerminalVersionCacheDays = 7
 $script:ChromaWindowThemeScope = 'The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. -CurrentOnly does not limit it.'
+$script:ChromaWindowThemeUnknown = 'Skipped the window theme because the Windows Terminal version could not be confirmed. Themes were not written. Windows Terminal 1.16 or newer is required. Pass -NoWindowTheme to skip this check without a warning.'
+# Per-user package registrations. Subkey names are package full names
+# (Name_Version_Architecture_ResourceId_PublisherId). Get-AppxPackage reads this key.
+# https://learn.microsoft.com/windows/apps/desktop/modernize/package-identity-overview
+$script:ChromaAppxRepositoryKey = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages'
 
 # CascadiaSettingsSerialization.cpp builtinThemes (microsoft/terminal main, 2026-10-11).
 $script:ChromaBuiltInWindowThemes = @(
@@ -54,7 +60,7 @@ function ConvertTo-ChromaTerminalVersion {
     $revision = '0'
     if ($match.Groups[4].Success) { $revision = $match.Groups[4].Value }
     $literal = $match.Groups[1].Value + '.' + $match.Groups[2].Value + '.' + $match.Groups[3].Value + '.' + $revision
-    return [version]$literal
+    try { return [version]$literal } catch { return $null }
 }
 
 function Test-ChromaWindowThemeSupported {
@@ -74,15 +80,21 @@ function Test-ChromaBuiltInWindowTheme {
     return $false
 }
 
-function ConvertTo-ChromaPackageFolderVersion {
-    param([AllowNull()][string]$FolderName, [string]$Kind)
-    if (-not $FolderName) { return $null }
+function ConvertTo-ChromaPackageIdentityVersion {
+    param([AllowNull()][string]$Name, [string]$Kind)
+    if (-not $Name) { return $null }
+    # Stable must not match Preview: the stable prefix is followed by a version, not "Preview_".
     $prefix = 'Microsoft\.WindowsTerminal_'
     if ($Kind -eq 'preview') { $prefix = 'Microsoft\.WindowsTerminalPreview_' }
     $pattern = '^' + $prefix + '(\d+\.\d+\.\d+\.\d+)_[A-Za-z0-9]+__8wekyb3d8bbwe$'
-    $match = [regex]::Match($FolderName, $pattern)
+    $match = [regex]::Match($Name, $pattern)
     if (-not $match.Success) { return $null }
     return (ConvertTo-ChromaTerminalVersion $match.Groups[1].Value)
+}
+
+function ConvertTo-ChromaPackageFolderVersion {
+    param([AllowNull()][string]$FolderName, [string]$Kind)
+    return (ConvertTo-ChromaPackageIdentityVersion -Name $FolderName -Kind $Kind)
 }
 
 function ConvertTo-ChromaAppxIdentityVersion {
@@ -155,13 +167,29 @@ function Get-ChromaPackagedVersionFromRoot {
     return (Select-ChromaSingleVersion $parsed)
 }
 
+function Get-ChromaAppxProbeMode {
+    param([string]$Edition, $Version)
+    if (-not $Edition) {
+        $Edition = ''
+        if ($PSVersionTable -and $PSVersionTable.PSEdition) { $Edition = [string]$PSVersionTable.PSEdition }
+    }
+    if (-not $Version -and $PSVersionTable) { $Version = $PSVersionTable.PSVersion }
+    $major = 0
+    if ($Version) { $major = [int]$Version.Major }
+    # pwsh loads Get-AppxPackage through the Windows PowerShell compatibility layer, which can
+    # run past a short timeout. Core goes straight to powershell.exe. 5.1 calls the cmdlet.
+    if ($Edition -eq 'Core' -or $major -ge 6) { return 'process' }
+    return 'inproc'
+}
+
 function Get-ChromaAppxPackageVersion {
     param([Parameter(Mandatory = $true)][string]$PackageName)
     if (-not (Test-ChromaWindows)) { return $null }
     if ($PackageName -notmatch '^[A-Za-z0-9.]+$') { return $null }
-    $cmd = Get-Command -Name Get-AppxPackage -ErrorAction SilentlyContinue
-    if ($cmd) {
-        return (Invoke-ChromaTimedAppxVersion -PackageName $PackageName)
+    if ((Get-ChromaAppxProbeMode) -eq 'inproc') {
+        $cmd = Get-Command -Name Get-AppxPackage -ErrorAction SilentlyContinue
+        if ($cmd) { return (Invoke-ChromaTimedAppxVersion -PackageName $PackageName) }
+        return $null
     }
     $powershell = $null
     if ($env:SystemRoot) {
@@ -232,15 +260,33 @@ function Invoke-ChromaTimedAppxProcess {
     }
 }
 
-function Get-ChromaPackagedTerminalVersion {
-    param([string]$Kind)
-    $root = $null
-    if ($env:ProgramFiles) { $root = Join-Path $env:ProgramFiles 'WindowsApps' }
-    $fromFolder = Get-ChromaPackagedVersionFromRoot -Root $root -Kind $Kind
-    if ($fromFolder) { return $fromFolder }
-    $packageName = 'Microsoft.WindowsTerminal'
-    if ($Kind -eq 'preview') { $packageName = 'Microsoft.WindowsTerminalPreview' }
-    return (Get-ChromaAppxPackageVersion -PackageName $packageName)
+function Get-ChromaAppxRepositoryPackageNames {
+    if (-not (Test-ChromaWindows)) { return @() }
+    $key = $script:ChromaAppxRepositoryKey
+    $exists = $false
+    try { $exists = Test-Path -LiteralPath $key } catch { return @() }
+    if (-not $exists) { return @() }
+    $names = @()
+    try {
+        foreach ($item in @(Get-ChildItem -LiteralPath $key -ErrorAction Stop)) {
+            if ($item -and $item.PSChildName) { $names += [string]$item.PSChildName }
+        }
+    }
+    catch {
+        return @()
+    }
+    return $names
+}
+
+function Get-ChromaRegistryTerminalVersion {
+    param([string]$Kind, [string[]]$PackageNames)
+    if ($null -eq $PackageNames) { $PackageNames = @(Get-ChromaAppxRepositoryPackageNames) }
+    $parsed = @()
+    foreach ($name in @($PackageNames)) {
+        $version = ConvertTo-ChromaPackageIdentityVersion -Name $name -Kind $Kind
+        if ($version) { $parsed += $version }
+    }
+    return (Select-ChromaSingleVersion $parsed)
 }
 
 function Test-ChromaStoreAliasPath {
@@ -250,10 +296,9 @@ function Test-ChromaStoreAliasPath {
     return $normalized -match '(^|/)WindowsApps/'
 }
 
-function Get-ChromaExecutableVersion {
+function Get-ChromaFileVersion {
     param([AllowNull()][string]$Path)
     if (-not $Path) { return $null }
-    if (Test-ChromaStoreAliasPath $Path) { return $null }
     $exists = $false
     try { $exists = [System.IO.File]::Exists($Path) } catch { return $null }
     if (-not $exists) { return $null }
@@ -268,6 +313,61 @@ function Get-ChromaExecutableVersion {
     $parsed = ConvertTo-ChromaTerminalVersion ([string]$info.FileVersion)
     if (-not $parsed) { $parsed = ConvertTo-ChromaTerminalVersion ([string]$info.ProductVersion) }
     return $parsed
+}
+
+function Get-ChromaExecutableVersion {
+    param([AllowNull()][string]$Path)
+    if (-not $Path) { return $null }
+    if (Test-ChromaStoreAliasPath $Path) { return $null }
+    return (Get-ChromaFileVersion $Path)
+}
+
+function Get-ChromaProcessExecutablePath {
+    param($Process)
+    if ($null -eq $Process) { return $null }
+    try { return [string]$Process.Path } catch { return $null }
+}
+
+function Test-ChromaPackageExecutablePath {
+    param([AllowNull()][string]$Path, [string]$Kind)
+    if (-not $Path) { return $false }
+    $normalized = $Path.Replace('\', '/')
+    if ($Kind -eq 'preview') {
+        return $normalized -match '/Microsoft\.WindowsTerminalPreview_[^/]+/'
+    }
+    if ($normalized -match '/Microsoft\.WindowsTerminalPreview_') { return $false }
+    return $normalized -match '/Microsoft\.WindowsTerminal_[^/]+/'
+}
+
+function Get-ChromaWindowsTerminalProcesses {
+    if (-not (Test-ChromaWindows)) { return @() }
+    $procs = @()
+    try {
+        $procs = @(Get-Process -Name 'WindowsTerminal' -ErrorAction SilentlyContinue)
+    }
+    catch {
+        return @()
+    }
+    $rows = @()
+    foreach ($proc in @($procs)) {
+        if ($null -eq $proc) { continue }
+        $path = Get-ChromaProcessExecutablePath $proc
+        if ($path) { $rows += [pscustomobject]@{ Path = $path } }
+    }
+    return $rows
+}
+
+function Get-ChromaRunningTerminalVersion {
+    param([string]$Kind, [object[]]$Processes)
+    if ($null -eq $Processes) { $Processes = @(Get-ChromaWindowsTerminalProcesses) }
+    $found = @()
+    foreach ($proc in @($Processes)) {
+        if ($null -eq $proc) { continue }
+        $path = Get-ChromaProcessExecutablePath $proc
+        if (-not (Test-ChromaPackageExecutablePath -Path $path -Kind $Kind)) { continue }
+        $found += (Get-ChromaFileVersion $path)
+    }
+    return (Select-ChromaSingleVersion $found)
 }
 
 function Get-ChromaUnpackagedTerminalCandidates {
@@ -300,57 +400,198 @@ function Get-ChromaUnpackagedTerminalVersion {
 }
 
 function New-ChromaTerminalVersionResult {
-    param([string]$Status, $Version, [string]$Detail)
+    param([string]$Status, $Version, [string]$Detail, [string]$Source)
     return [pscustomobject]@{
         Status  = $Status
         Version = $Version
         Detail  = $Detail
+        Source  = $Source
     }
+}
+
+function Get-ChromaPackagedVersionSource {
+    param([string]$Kind)
+    $registry = $null
+    try { $registry = Get-ChromaRegistryTerminalVersion -Kind $Kind } catch { $registry = $null }
+    if ($registry) { return [pscustomobject]@{ Version = $registry; Source = 'registry' } }
+    $running = $null
+    try { $running = Get-ChromaRunningTerminalVersion -Kind $Kind } catch { $running = $null }
+    if ($running) { return [pscustomobject]@{ Version = $running; Source = 'process' } }
+    $root = $null
+    if ($env:ProgramFiles) { $root = Join-Path $env:ProgramFiles 'WindowsApps' }
+    $fromFolder = $null
+    try { $fromFolder = Get-ChromaPackagedVersionFromRoot -Root $root -Kind $Kind } catch { $fromFolder = $null }
+    if ($fromFolder) { return [pscustomobject]@{ Version = $fromFolder; Source = 'packageFolder' } }
+    $packageName = 'Microsoft.WindowsTerminal'
+    if ($Kind -eq 'preview') { $packageName = 'Microsoft.WindowsTerminalPreview' }
+    $appx = $null
+    try { $appx = Get-ChromaAppxPackageVersion -PackageName $packageName } catch { $appx = $null }
+    if ($appx) { return [pscustomobject]@{ Version = $appx; Source = 'appx' } }
+    return $null
 }
 
 function Get-ChromaWindowsTerminalVersion {
     param([AllowNull()][string]$SettingsPath)
-    $unknown = 'Skipped the window theme because the Windows Terminal version could not be confirmed. Themes were not written. Windows Terminal 1.16 or newer is required.'
+    $unknown = $script:ChromaWindowThemeUnknown
     if ($env:CHROMA_WT_VERSION) {
         $parsed = ConvertTo-ChromaTerminalVersion $env:CHROMA_WT_VERSION
         if (-not $parsed) {
-            return (New-ChromaTerminalVersionResult -Status 'unknown' -Version $null -Detail ("Skipped the window theme because CHROMA_WT_VERSION '" + $env:CHROMA_WT_VERSION + "' is not a Major.Minor.Build[.Revision] version. The version was not guessed, and themes were not written."))
+            return (New-ChromaTerminalVersionResult -Status 'unknown' -Version $null -Source '' -Detail ("Skipped the window theme because CHROMA_WT_VERSION '" + $env:CHROMA_WT_VERSION + "' is not a Major.Minor.Build[.Revision] version. The version was not guessed, and themes were not written."))
         }
         if (Test-ChromaWindowThemeSupported $parsed) {
-            return (New-ChromaTerminalVersionResult -Status 'supported' -Version $parsed -Detail '')
+            return (New-ChromaTerminalVersionResult -Status 'supported' -Version $parsed -Source 'environment' -Detail '')
         }
-        return (New-ChromaTerminalVersionResult -Status 'too-old' -Version $parsed -Detail ("Skipped the window theme because Windows Terminal " + $parsed.ToString() + " is older than 1.16. Themes were not written."))
+        return (New-ChromaTerminalVersionResult -Status 'too-old' -Version $parsed -Source 'environment' -Detail ("Skipped the window theme because Windows Terminal " + $parsed.ToString() + " is older than 1.16. Themes were not written."))
     }
     $kind = Get-ChromaTerminalInstallKind $SettingsPath
     if (-not $kind -or -not (Test-ChromaWindows)) {
-        return (New-ChromaTerminalVersionResult -Status 'unknown' -Version $null -Detail $unknown)
+        return (New-ChromaTerminalVersionResult -Status 'unknown' -Version $null -Source '' -Detail $unknown)
     }
-    $version = $null
+    $found = $null
     try {
         if ($kind -eq 'unpackaged') {
             $version = Get-ChromaUnpackagedTerminalVersion
+            if ($version) { $found = [pscustomobject]@{ Version = $version; Source = 'unpackaged' } }
         }
         else {
-            $version = Get-ChromaPackagedTerminalVersion -Kind $kind
+            $found = Get-ChromaPackagedVersionSource -Kind $kind
         }
     }
     catch {
-        $version = $null
+        $found = $null
     }
-    if (-not $version) {
-        return (New-ChromaTerminalVersionResult -Status 'unknown' -Version $null -Detail $unknown)
+    if (-not $found -or -not $found.Version) {
+        return (New-ChromaTerminalVersionResult -Status 'unknown' -Version $null -Source '' -Detail $unknown)
     }
-    if (-not (Test-ChromaWindowThemeSupported $version)) {
-        return (New-ChromaTerminalVersionResult -Status 'too-old' -Version $version -Detail ("Skipped the window theme because Windows Terminal " + $version.ToString() + " is older than 1.16. Themes were not written."))
+    if (-not (Test-ChromaWindowThemeSupported $found.Version)) {
+        return (New-ChromaTerminalVersionResult -Status 'too-old' -Version $found.Version -Source ([string]$found.Source) -Detail ("Skipped the window theme because Windows Terminal " + $found.Version.ToString() + " is older than 1.16. Themes were not written."))
     }
-    return (New-ChromaTerminalVersionResult -Status 'supported' -Version $version -Detail '')
+    return (New-ChromaTerminalVersionResult -Status 'supported' -Version $found.Version -Source ([string]$found.Source) -Detail '')
+}
+
+function Get-ChromaUtcNow {
+    return [datetime]::UtcNow
+}
+
+function Get-ChromaCacheEntries {
+    param($Cache)
+    $list = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Cache) { return ,$list.ToArray() }
+    # A dictionary is one entry. @() would enumerate its keys, so handle it before arrays.
+    if ($Cache -is [System.Collections.IDictionary]) {
+        $list.Add($Cache)
+        return ,$list.ToArray()
+    }
+    $items = $Cache
+    if ($Cache -isnot [System.Array] -and -not ($Cache -is [System.Collections.IList])) {
+        $items = ,$Cache
+    }
+    foreach ($entry in $items) {
+        if ($null -eq $entry) { continue }
+        if ($entry -is [System.Array]) {
+            foreach ($inner in $entry) {
+                if ($null -ne $inner) { $list.Add($inner) }
+            }
+            continue
+        }
+        $list.Add($entry)
+    }
+    return ,$list.ToArray()
+}
+
+function New-ChromaTerminalVersionCacheEntry {
+    param([string]$SettingsPath, [string]$Kind, [version]$Version, [string]$Source, [datetime]$DetectedAt)
+    $entry = New-Object System.Collections.Specialized.OrderedDictionary
+    $entry.Add('settingsPath', $SettingsPath)
+    $entry.Add('kind', $Kind)
+    $entry.Add('version', $Version.ToString())
+    $entry.Add('source', $Source)
+    $entry.Add('detectedAt', $DetectedAt.ToUniversalTime().ToString('o'))
+    return $entry
+}
+
+function Get-ChromaTerminalVersionCacheEntry {
+    param($Cache, [string]$SettingsPath, [string]$Kind, [datetime]$Now)
+    if (-not $SettingsPath -or -not $Kind) { return $null }
+    if (-not $Now) { $Now = Get-ChromaUtcNow }
+    foreach ($entry in (Get-ChromaCacheEntries $Cache)) {
+        if ($null -eq $entry) { continue }
+        $path = [string](Get-ChromaDictValue $entry 'settingsPath')
+        $entryKind = [string](Get-ChromaDictValue $entry 'kind')
+        if ($path -cne $SettingsPath -or $entryKind -cne $Kind) { continue }
+        $version = ConvertTo-ChromaTerminalVersion ([string](Get-ChromaDictValue $entry 'version'))
+        if (-not (Test-ChromaWindowThemeSupported $version)) { continue }
+        $stampText = [string](Get-ChromaDictValue $entry 'detectedAt')
+        $stamp = $null
+        try {
+            $stamp = [datetime]::Parse($stampText, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
+        }
+        catch {
+            continue
+        }
+        $age = $Now.ToUniversalTime() - $stamp.ToUniversalTime()
+        if ($age.TotalDays -ge $script:ChromaTerminalVersionCacheDays) { return $null }
+        return $entry
+    }
+    return $null
+}
+
+function Set-ChromaTerminalVersionCacheEntry {
+    param($Cache, [string]$SettingsPath, [string]$Kind, [version]$Version, [string]$Source, [datetime]$Now)
+    $entries = Get-ChromaCacheEntries $Cache
+    if (-not (Test-ChromaWindowThemeSupported $Version) -or -not $SettingsPath -or -not $Kind -or -not $Source) {
+        return ,$entries
+    }
+    if (-not $Now) { $Now = Get-ChromaUtcNow }
+    $list = New-Object System.Collections.Generic.List[object]
+    $replaced = $false
+    foreach ($entry in $entries) {
+        if ($null -eq $entry) { continue }
+        $path = [string](Get-ChromaDictValue $entry 'settingsPath')
+        $entryKind = [string](Get-ChromaDictValue $entry 'kind')
+        if ($path -ceq $SettingsPath -and $entryKind -ceq $Kind) {
+            $list.Add((New-ChromaTerminalVersionCacheEntry -SettingsPath $SettingsPath -Kind $Kind -Version $Version -Source $Source -DetectedAt $Now))
+            $replaced = $true
+            continue
+        }
+        $existing = ConvertTo-ChromaTerminalVersion ([string](Get-ChromaDictValue $entry 'version'))
+        if (-not (Test-ChromaWindowThemeSupported $existing)) { continue }
+        $list.Add($entry)
+    }
+    if (-not $replaced) {
+        $list.Add((New-ChromaTerminalVersionCacheEntry -SettingsPath $SettingsPath -Kind $Kind -Version $Version -Source $Source -DetectedAt $Now))
+    }
+    return ,$list.ToArray()
+}
+
+function Resolve-ChromaWindowsTerminalVersion {
+    param($Cache, [AllowNull()][string]$SettingsPath)
+    $entries = Get-ChromaCacheEntries $Cache
+    if ($env:CHROMA_WT_VERSION) {
+        $result = Get-ChromaWindowsTerminalVersion -SettingsPath $SettingsPath
+        return [pscustomobject]@{ Result = $result; Cache = $entries }
+    }
+    $kind = Get-ChromaTerminalInstallKind $SettingsPath
+    $cached = Get-ChromaTerminalVersionCacheEntry -Cache $entries -SettingsPath $SettingsPath -Kind $kind
+    if ($cached) {
+        $version = ConvertTo-ChromaTerminalVersion ([string](Get-ChromaDictValue $cached 'version'))
+        $source = [string](Get-ChromaDictValue $cached 'source')
+        $result = New-ChromaTerminalVersionResult -Status 'supported' -Version $version -Source $source -Detail ''
+        return [pscustomobject]@{ Result = $result; Cache = $entries }
+    }
+    $result = Get-ChromaWindowsTerminalVersion -SettingsPath $SettingsPath
+    if ($result.Status -eq 'supported' -and $kind -and $result.Source -and $result.Source -ne 'environment') {
+        $entries = Set-ChromaTerminalVersionCacheEntry -Cache $entries -SettingsPath $SettingsPath -Kind $kind -Version $result.Version -Source ([string]$result.Source)
+    }
+    return [pscustomobject]@{ Result = $result; Cache = $entries }
 }
 
 function Format-ChromaWindowThemeText {
     param(
         [string]$ThemeName,
         [string]$TabRowBackground,
-        [string]$UnfocusedBackground,
+        [string]$TabUnfocusedBackground,
+        [string]$TabRowUnfocusedBackground,
         [string]$ApplicationTheme,
         [string]$Indent,
         [string]$Unit,
@@ -363,11 +604,11 @@ function Format-ChromaWindowThemeText {
     $null = $sb.Append($Newline + $child + (ConvertTo-ChromaJsonString 'name') + ': ' + (ConvertTo-ChromaJsonString $ThemeName) + ',')
     $null = $sb.Append($Newline + $child + (ConvertTo-ChromaJsonString 'tab') + ': {')
     $null = $sb.Append($Newline + $grand + (ConvertTo-ChromaJsonString 'background') + ': ' + (ConvertTo-ChromaJsonString 'terminalBackground') + ',')
-    $null = $sb.Append($Newline + $grand + (ConvertTo-ChromaJsonString 'unfocusedBackground') + ': ' + (ConvertTo-ChromaJsonString $UnfocusedBackground))
+    $null = $sb.Append($Newline + $grand + (ConvertTo-ChromaJsonString 'unfocusedBackground') + ': ' + (ConvertTo-ChromaJsonString $TabUnfocusedBackground))
     $null = $sb.Append($Newline + $child + '},')
     $null = $sb.Append($Newline + $child + (ConvertTo-ChromaJsonString 'tabRow') + ': {')
     $null = $sb.Append($Newline + $grand + (ConvertTo-ChromaJsonString 'background') + ': ' + (ConvertTo-ChromaJsonString $TabRowBackground) + ',')
-    $null = $sb.Append($Newline + $grand + (ConvertTo-ChromaJsonString 'unfocusedBackground') + ': ' + (ConvertTo-ChromaJsonString $UnfocusedBackground))
+    $null = $sb.Append($Newline + $grand + (ConvertTo-ChromaJsonString 'unfocusedBackground') + ': ' + (ConvertTo-ChromaJsonString $TabRowUnfocusedBackground))
     $null = $sb.Append($Newline + $child + '},')
     $null = $sb.Append($Newline + $child + (ConvertTo-ChromaJsonString 'window') + ': {')
     $null = $sb.Append($Newline + $grand + (ConvertTo-ChromaJsonString 'applicationTheme') + ': ' + (ConvertTo-ChromaJsonString $ApplicationTheme) + ',')
@@ -423,6 +664,8 @@ function New-ChromaWindowThemeJson {
         $row.Add('settings', [string]$plan.Path)
         $row.Add('written', [bool]$plan.WindowThemeWritten)
         $row.Add('name', [string]$plan.SchemeName)
+        if ($plan.WindowThemeVersion) { $row.Add('version', [string]$plan.WindowThemeVersion) }
+        if ($plan.WindowThemeSource) { $row.Add('source', [string]$plan.WindowThemeSource) }
         if ($plan.WindowThemeReason) { $row.Add('reason', [string]$plan.WindowThemeReason) }
         $results.Add($row)
     }

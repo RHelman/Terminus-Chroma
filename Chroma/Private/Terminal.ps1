@@ -121,7 +121,8 @@ function New-ChromaSettingsPlan {
         [bool]$CurrentOnly,
         $State,
         [bool]$NoWindowTheme,
-        [string[]]$OwnedWindowThemes
+        [string[]]$OwnedWindowThemes,
+        $VersionCache
     )
     $newline = Get-ChromaNewline $Text
     $unit = Get-ChromaIndentUnit $Text
@@ -210,22 +211,29 @@ function New-ChromaSettingsPlan {
     $windowThemeWritten = $false
     $windowThemeReason = $null
     $windowThemeWarn = $false
+    $windowThemeVersion = $null
+    $windowThemeSource = $null
     $createdThemesProperty = $false
+    $versionCache = Get-ChromaCacheEntries $VersionCache
     if ($NoWindowTheme) {
         $windowThemeReason = 'Skipped the window theme because -NoWindowTheme was specified.'
     }
     else {
         $detected = $null
         try {
-            $detected = Get-ChromaWindowsTerminalVersion -SettingsPath $SettingsPath
+            $resolved = Resolve-ChromaWindowsTerminalVersion -Cache $versionCache -SettingsPath $SettingsPath
+            $detected = $resolved.Result
+            $versionCache = Get-ChromaCacheEntries $resolved.Cache
         }
         catch {
             $detected = $null
         }
+        if ($detected -and $detected.Version) { $windowThemeVersion = $detected.Version.ToString() }
+        if ($detected -and $detected.Source) { $windowThemeSource = [string]$detected.Source }
         if ($null -eq $detected -or $detected.Status -ne 'supported') {
             $windowThemeWarn = $true
             if ($detected -and $detected.Detail) { $windowThemeReason = [string]$detected.Detail }
-            else { $windowThemeReason = 'Skipped the window theme because the Windows Terminal version could not be confirmed. Themes were not written. Windows Terminal 1.16 or newer is required.' }
+            else { $windowThemeReason = $script:ChromaWindowThemeUnknown }
         }
         else {
             $metadata = Get-ChromaDictValue $Record.Document 'metadata'
@@ -244,7 +252,10 @@ function New-ChromaSettingsPlan {
                     $background = [string](Get-ChromaDictValue $colors 'background')
                     $foreground = [string](Get-ChromaDictValue $colors 'foreground')
                     $tabRowBackground = Get-ChromaMixedHex -Background $background -Foreground $foreground -Percent 8
-                    $unfocusedBackground = Get-ChromaMixedHex -Background $background -Foreground $foreground -Percent 3
+                    # Inactive tabs use the same 8% mix as the tab row. The dimmer 3% mix is only
+                    # the tab row while the window itself is unfocused.
+                    $tabUnfocusedBackground = $tabRowBackground
+                    $tabRowUnfocusedBackground = Get-ChromaMixedHex -Background $background -Foreground $foreground -Percent 3
                     $themesProp = Find-ChromaJsonProperty $doc.Root 'themes'
                     $existingTheme = $null
                     if ($themesProp) {
@@ -277,21 +288,21 @@ function New-ChromaSettingsPlan {
                             if (-not $propIndent) { $propIndent = $unit }
                         }
                         $themeIndent = $propIndent + $unit
-                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -UnfocusedBackground $unfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
+                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
                         $arrayJson = '[' + $newline + $themeIndent + $themeText + $newline + $propIndent + ']'
                         $rootPairs += [pscustomobject]@{ Name = 'themes'; Json = $arrayJson }
                         $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $null -WrittenText $themeText))
                     }
                     elseif (-not $existingTheme) {
                         $themeIndent = Get-ChromaArrayElementIndent -Text $Text -ArrayNode $themesProp.Value -IndentUnit $unit
-                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -UnfocusedBackground $unfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
+                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
                         $edits += @(Get-ChromaArrayInsertEdits -Text $Text -ArrayNode $themesProp.Value -ElementJson $themeText -IndentUnit $unit -Newline $newline)
                         $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $null -WrittenText $themeText))
                     }
                     else {
                         $themeIndent = Get-ChromaLineIndent $Text ([int]$existingTheme.Start)
                         if (-not $themeIndent) { $themeIndent = $unit }
-                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -UnfocusedBackground $unfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
+                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
                         $priorTheme = Get-ChromaJsonSlice $Text ([int]$existingTheme.Start) ([int]$existingTheme.End)
                         $edits += [pscustomobject]@{ Start = [int]$existingTheme.Start; End = [int]$existingTheme.End; Text = $themeText }
                         $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $priorTheme -WrittenText $themeText))
@@ -383,6 +394,9 @@ function New-ChromaSettingsPlan {
         WindowThemeWritten     = $windowThemeWritten
         WindowThemeReason      = $windowThemeReason
         WindowThemeWarn        = $windowThemeWarn
+        WindowThemeVersion     = $windowThemeVersion
+        WindowThemeSource      = $windowThemeSource
+        VersionCache           = $versionCache
         Images                 = @($images)
         Lines                  = $lines
         SchemeName             = $schemeName

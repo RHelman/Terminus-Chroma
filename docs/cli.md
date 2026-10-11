@@ -173,7 +173,20 @@ PowerShell profiles are the inbox profile named `Windows PowerShell` (or its wel
 
 On Windows Terminal 1.16 or newer, apply also writes a window theme named `Chroma - <metadata.name>` and sets the global `theme` key to it. The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. `-CurrentOnly` does not limit it. `-NoWindowTheme` skips that write and is not a warning.
 
-`settings.json` does not record the Windows Terminal version. Chroma reads the install that owns the settings file. A packaged stable or Preview install uses the version in the package folder name under `%ProgramFiles%\WindowsApps` (`Microsoft.WindowsTerminal_<version>_<arch>__8wekyb3d8bbwe`, or the Preview package). When `AppxManifest.xml` can be read, its Identity Version must agree. An unpackaged install uses the file version of `WindowsTerminal.exe` or `wt.exe`, and ignores the Store alias under `WindowsApps`. If those sources do not yield one version, Chroma calls `Get-AppxPackage` with a three-second timeout. When the version cannot be confirmed, or it is older than 1.16, apply skips the window theme, warns, and does not guess. The color scheme is still written. `CHROMA_WT_VERSION` overrides detection. It must be `Major.Minor.Build` or `Major.Minor.Build.Revision`. An unparseable value does not fall through to detection.
+`settings.json` does not record the Windows Terminal version. Chroma reads the install that owns the settings file. Stable (`Microsoft.WindowsTerminal`) and Preview (`Microsoft.WindowsTerminalPreview`) are detected separately, so one install's version is never used for the other.
+
+A packaged install is checked in this order:
+
+1. The current user's package registrations at `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`. Each subkey is a package full name, `Name_Version_Architecture_ResourceId_PublisherId`. This key does not require an administrator. Listing `%ProgramFiles%\WindowsApps` does, and a normal install cannot read it.
+2. A running `WindowsTerminal` process, using `FileVersionInfo` of its executable path, when that path belongs to the same package as the settings file. Access errors are ignored.
+3. The package folder name under `%ProgramFiles%\WindowsApps`, when that directory can be listed. `AppxManifest.xml` Identity Version must agree when the manifest can be read.
+4. `Get-AppxPackage`, with an eight-second timeout. PowerShell 7 starts `powershell.exe -NoProfile` for this call. The compatibility layer can run longer than the timeout, so PowerShell 7 does not call `Get-AppxPackage` in-process. Windows PowerShell 5.1 calls it directly.
+
+An unpackaged install uses the file version of `WindowsTerminal.exe` or `wt.exe`, and ignores the Store alias under `WindowsApps`.
+
+A confirmed version of 1.16 or newer is stored in Chroma's state as `terminalVersions`, keyed by the settings path and the install kind (`stable`, `preview`, or `unpackaged`), with the source that produced it. Later applies reuse that entry for seven days. An unknown result is not stored, and neither is a version older than 1.16, so installing or upgrading Windows Terminal is picked up on the next apply. When a fresh detection succeeds with a different version, the cache entry is replaced. `chroma undo` keeps the cache.
+
+When the version cannot be confirmed, apply skips the window theme, warns, and does not guess. The warning tells you to pass `-NoWindowTheme` to silence it. The color scheme is still written. `-Json` includes `version` and `source` on each `windowTheme.results` entry when detection succeeded. `CHROMA_WT_VERSION` overrides detection. It must be `Major.Minor.Build` or `Major.Minor.Build.Revision`. An unparseable value does not fall through to detection, and that override is not cached.
 
 The global `theme` key is replaced when it is missing, a built-in (`system`, `light`, `dark`, `legacySystem`, `legacyLight`, `legacyDark`), or a Chroma theme this install owns. A theme name the user defined, or a value that is not a theme name, is left unchanged and apply warns. If `themes` already contains `Chroma - <metadata.name>` and Chroma did not create that entry, the window theme is skipped with a warning. That skip does not fail the apply the way a scheme-name collision does. Chroma never overwrites a theme entry it does not own.
 
@@ -233,7 +246,7 @@ A timestamped backup is written under the Chroma home `backups` directory before
   "windowTheme": {
     "scope": "The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. -CurrentOnly does not limit it.",
     "results": [
-      { "settings": "C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows Terminal\\settings.json", "written": true, "name": "Chroma - Ember" }
+      { "settings": "C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows Terminal\\settings.json", "written": true, "name": "Chroma - Ember", "version": "1.21.3231.0", "source": "registry" }
     ]
   },
   "psStyle": {
@@ -334,7 +347,7 @@ Display names are trimmed before the empty check. A name that is only whitespace
 
 ## State and environment
 
-State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records the active slug, owned scheme names, owned window-theme names, the files Chroma wrote, the hash and raw text of each value, the previous PSReadLine colors, and the previous PSStyle sequences (`psStylePrevious`) plus the sequences Chroma last wrote (`psStyleApplied`). The first PSStyle snapshot is kept when a later apply switches themes. The profile line does not contain the slug or any PSStyle assignment. New sessions pick up formatting colors when `Import-ChromaSession` reads that state.
+State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records the active slug, owned scheme names, owned window-theme names, the files Chroma wrote, the hash and raw text of each value, the previous PSReadLine colors, the previous PSStyle sequences (`psStylePrevious`) plus the sequences Chroma last wrote (`psStyleApplied`), and `terminalVersions`. That list caches a confirmed Windows Terminal version of 1.16 or newer for each settings file and install kind. The first PSStyle snapshot is kept when a later apply switches themes. The profile line does not contain the slug or any PSStyle assignment. New sessions pick up formatting colors when `Import-ChromaSession` reads that state. `chroma undo` clears the apply record and keeps `terminalVersions`.
 
 | Variable | Use |
 | --- | --- |

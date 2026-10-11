@@ -296,6 +296,11 @@ function Set-ChromaTheme {
         if ($rawWindow) { $ownedWindow = @($rawWindow) }
     }
     $plans = @()
+    $versionCache = @()
+    if ($state) {
+        $rawCache = Get-ChromaDictValue $state 'terminalVersions'
+        if ($rawCache) { $versionCache = Get-ChromaCacheEntries $rawCache }
+    }
     foreach ($settingsPath in $settingsPaths) {
         try {
             $file = Read-ChromaUtf8File $settingsPath
@@ -313,7 +318,8 @@ function Set-ChromaTheme {
                 }
             }
             $ownedWindowNames = @(Get-ChromaOwnedNamesFromList -OwnedList $ownedWindow -SettingsPath $settingsPath)
-            $plan = New-ChromaSettingsPlan -Record $record -SettingsPath $settingsPath -Text $baseline -Bom $file.Bom -CurrentOnly ([bool]$CurrentOnly) -State $state -NoWindowTheme:([bool]$NoWindowTheme) -OwnedWindowThemes $ownedWindowNames
+            $plan = New-ChromaSettingsPlan -Record $record -SettingsPath $settingsPath -Text $baseline -Bom $file.Bom -CurrentOnly ([bool]$CurrentOnly) -State $state -NoWindowTheme:([bool]$NoWindowTheme) -OwnedWindowThemes $ownedWindowNames -VersionCache $versionCache
+            $versionCache = Get-ChromaCacheEntries $plan.VersionCache
             # Rollback must restore the bytes that were on disk, not the in-memory baseline.
             $plan.OriginalText = $file.Text
             $owned = @(Add-ChromaOwnedScheme -OwnedList $owned -SettingsPath $settingsPath -SchemeName $plan.SchemeName)
@@ -440,6 +446,7 @@ function Set-ChromaTheme {
     if ($previousSlug) { $newState.Add('previousSlug', [string]$previousSlug) } else { $newState.Add('previousSlug', $null) }
     $newState.Add('ownedSchemes', @($owned))
     $newState.Add('ownedWindowThemes', @($ownedWindow))
+    $newState.Add('terminalVersions', (Get-ChromaCacheEntries $versionCache))
     $newState.Add('files', $files.ToArray())
     if ($snapshot) { $newState.Add('psReadLinePrevious', $snapshot) } else { $newState.Add('psReadLinePrevious', $null) }
     if ($stylePlan.Previous) { $newState.Add('psStylePrevious', $stylePlan.Previous) } else { $newState.Add('psStylePrevious', $null) }
@@ -635,6 +642,9 @@ function Restore-ChromaTheme {
     $ownedWindow = @()
     $rawWindow = Get-ChromaDictValue $state 'ownedWindowThemes'
     if ($rawWindow) { $ownedWindow = @($rawWindow) }
+    $versionCache = @()
+    $rawCache = Get-ChromaDictValue $state 'terminalVersions'
+    if ($rawCache) { $versionCache = Get-ChromaCacheEntries $rawCache }
     foreach ($file in @($files)) {
         if ($null -eq $file) { continue }
         $path = [string](Get-ChromaDictValue $file 'path')
@@ -722,6 +732,7 @@ function Restore-ChromaTheme {
     $newState.Add('previousSlug', $null)
     $newState.Add('ownedSchemes', @($owned))
     $newState.Add('ownedWindowThemes', @($ownedWindow))
+    $newState.Add('terminalVersions', (Get-ChromaCacheEntries $versionCache))
     $newState.Add('files', @())
     $newState.Add('psReadLinePrevious', $null)
     $newState.Add('psStylePrevious', $null)
