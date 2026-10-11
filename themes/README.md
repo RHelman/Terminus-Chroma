@@ -6,20 +6,20 @@ Seven original starter themes in theme format v1.0 (`schemaVersion` `"1.0"`). Ap
 
 Every theme passes `check-jsonschema` 0.38.2 against [`schema/theme.schema.json`](../schema/theme.schema.json) (draft 2020-12) and these bars (WCAG 2.x contrast vs background):
 
-- foreground >= 7:1; red, green, yellow, blue, purple, cyan and bright variants >= 4.5:1 (plus `white` on dark, `black` on light)
-- brightBlack >= 3:1; PSReadLine text tokens >= 4.5:1 (Comment, InlinePrediction, ContinuationPrompt >= 3:1)
-- PSReadLine `Selection` and `ListPredictionSelected` are BACKGROUND colors: >= 1.3:1 from the terminal background, with the foreground and every main token >= 4.5:1 on them
+- foreground >= 7:1; red, green, yellow, blue, purple, cyan and bright variants >= 4.5:1 (plus `white` on dark, `black` on light). `black` on dark themes and `white` on light themes stay exempt; they are background slots
+- brightBlack >= 4.5:1. Comment, InlinePrediction, and ContinuationPrompt also require 4.5:1 against the terminal background, the same bar as every other PSReadLine text token
+- PSReadLine `Selection` and `ListPredictionSelected` are BACKGROUND colors: >= 1.3:1 from the terminal background, with the foreground and every main token >= 4.5:1 on them. Muted tokens on those backgrounds are advisory at 3:1
 - terminal `selectionBackground` keeps the foreground >= 4.5:1; cursor >= 3:1
 - red vs green: dE >= 40 normal, >= 20 deuteranopia, >= 15 protanopia (Machado 2009); bright vs normal dE >= 12; hue slots dE >= 20 apart
 
 | Theme | Slug | Tone | Background | Foreground | fg | Min ANSI | brightBlack | Selection bg (vs bg / fg on it / min token) | ListPredictionSelected bg (vs bg / fg / min token) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Ember | `ember` | dark | `#1A1311` | `#F1E3D3` | 14.56 | 5.18 (red) | 4.33 | `#3F2A1E` 1.36 / 10.68 / 5.44 | `#38302C` 1.42 / 10.24 / 5.22 |
+| Ember | `ember` | dark | `#1A1311` | `#F1E3D3` | 14.56 | 5.18 (red) | 4.51 | `#3F2A1E` 1.36 / 10.68 / 5.44 | `#38302C` 1.42 / 10.24 / 5.22 |
 | Tidepool | `tidepool` | dark | `#0A1E24` | `#D3ECEC` | 13.87 | 5.47 (red) | 4.55 | `#133840` 1.36 / 10.18 / 5.62 | `#1C3949` 1.41 / 9.81 / 5.42 |
-| Moss | `moss` | dark | `#171C17` | `#D8DCCD` | 12.38 | 5.53 (red) | 4.34 | `#2D3528` 1.36 / 9.11 / 4.96 | `#2D373A` 1.42 / 8.75 / 4.76 |
-| Neon Arcade | `neon-arcade` | dark | `#0E0B1A` | `#F0EAFF` | 16.57 | 5.97 (red) | 4.40 | `#431A44` 1.36 / 12.19 / 5.01 | `#1D2D4C` 1.42 / 11.70 / 4.81 |
-| Cyberpunk | `cyberpunk` | dark | `#0A0C13` | `#D9E0EA` | 14.70 | 5.97 (red) | 4.15 | `#421D38` 1.36 / 10.79 / 4.58 | `#102F36` 1.38 / 10.66 / 4.52 |
-| Linen | `linen` | light | `#F6F0E6` | `#2E2620` | 13.10 | 4.71 (brightYellow) | 4.48 | `#E7CBBA` 1.36 / 9.65 / 4.66 | `#DCCCAC` 1.40 / 9.39 / 4.53 |
+| Moss | `moss` | dark | `#171C17` | `#D8DCCD` | 12.38 | 5.53 (red) | 4.51 | `#2D3528` 1.36 / 9.11 / 4.96 | `#2D373A` 1.42 / 8.75 / 4.76 |
+| Neon Arcade | `neon-arcade` | dark | `#0E0B1A` | `#F0EAFF` | 16.57 | 5.97 (red) | 4.53 | `#431A44` 1.36 / 12.19 / 5.01 | `#1D2D4C` 1.42 / 11.70 / 4.81 |
+| Cyberpunk | `cyberpunk` | dark | `#0A0C13` | `#D9E0EA` | 14.70 | 5.97 (red) | 4.52 | `#421D38` 1.36 / 10.79 / 4.58 | `#102F36` 1.38 / 10.66 / 4.52 |
+| Linen | `linen` | light | `#F6F0E6` | `#2E2620` | 13.10 | 4.71 (brightYellow) | 4.50 | `#E7CBBA` 1.36 / 9.65 / 4.66 | `#DCCCAC` 1.40 / 9.39 / 4.53 |
 | Glacier | `glacier` | light | `#F2F7FA` | `#1A2733` | 14.08 | 4.70 (brightCyan) | 4.52 | `#C1D8ED` 1.36 / 10.36 / 4.64 | `#C1D5E6` 1.40 / 10.08 / 4.51 |
 
 ## Ember (`ember`)
@@ -98,8 +98,12 @@ Crisp, cool near-white with slate ink and clear ice-blue accents.
 | colors.yellow | `#F5D08B` | `#F0C67C` |
 | colors.cyan | `#7EE0C6` | `#7CE0C6` |
 | colors.white | `#D6E2F0` | `#CDDCEC` |
+| colors.brightBlack | `#5C6B82` | `#6E7E95` |
 | colors.brightRed | `#FF8B92` | `#EF8692` |
 | colors.brightCyan | `#A6F0DE` | `#AAF1E0` |
+| psReadLine.ContinuationPrompt | `#5C6B82` | `#6E7E95` |
+| psReadLine.Comment | `#5C6B82` | `#6E7E95` |
+| psReadLine.InlinePrediction | `#5C6B82` | `#6E7E95` |
 | psReadLine.String | `#A6E3A1` | `#ADEC9A` |
 | psReadLine.Operator | `#F5D08B` | `#F0C67C` |
 | psReadLine.Parameter | `#7EE0C6` | `#7CE0C6` |
@@ -133,5 +137,5 @@ Crisp, cool near-white with slate ink and clear ice-blue accents.
 ## Notes
 
 - Dark themes use `brightRed` for the PSReadLine `Error` token (plain `red` is too close to 4.5:1 to survive a 1.3:1 selection background). Light themes use darker cuts of the bright hues for Variable, Type, Operator, Member and Emphasis.
-- Harbor Night keeps its original `Selection` background `#1E2A40` (exactly 1.30:1). Its brightBlack comments are 2.66:1 on it (advisory only, not one of the agreed bars).
+- Harbor Night keeps its original `Selection` background `#1E2A40` (exactly 1.30:1). brightBlack comments are 3.48:1 on that selection and 3.37:1 on `ListPredictionSelected`. The 3:1 figure for muted tokens on a selection background is advisory.
 - No background images on the starter themes. Harbor Night still ships `examples/assets/harbor-glow.png`. Contrast checks live in [`tools/design/check.py`](../tools/design/check.py). CI runs that checker on every bundled theme and example. Preview rendering is not part of CI.

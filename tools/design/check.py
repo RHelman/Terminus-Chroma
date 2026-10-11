@@ -1,105 +1,316 @@
-import json, pathlib, re, sys, math
-# Repo root is two levels up from tools/design/check.py.
+"""Contrast and distinctness checks for Chroma theme files.
+
+The bars are WCAG 2.x contrast against the terminal background, plus CIELAB
+distance so neighboring ANSI colors stay separable. Deuteranopia and
+protanopia distances use the Machado 2009 matrices at severity 1.0.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import pathlib
+import sys
+
+# This file lives at tools/design/check.py, so the repository root is parents[2].
 REPO = pathlib.Path(__file__).resolve().parents[2]
-DEFAULT = sorted((REPO / "themes").glob("*/*.tctheme.json")) + sorted((REPO / "examples").glob("*.tctheme.json"))
+DEFAULT = sorted((REPO / "themes").glob("*/*.tctheme.json")) + sorted(
+    (REPO / "examples").glob("*.tctheme.json")
+)
 METRICS = pathlib.Path(__file__).resolve().parent / "metrics.json"
-def rgb(h):
-    h = h.lstrip("#");  h = "".join(ch*2 for ch in h) if len(h)==3 else h
-    return tuple(int(h[i:i+2],16)/255 for i in (0,2,4))
-def lin(v): return v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4
-def unlin(v): v=min(max(v,0),1); return 12.92*v if v<=0.0031308 else 1.055*v**(1/2.4)-0.055
-def lum(h): r,g,b=[lin(x) for x in rgb(h)]; return 0.2126*r+0.7152*g+0.0722*b
-def cr(a,b): la,lb=sorted([lum(a),lum(b)],reverse=True); return (la+0.05)/(lb+0.05)
-def lab_from_lin(r,g,b):
-    X=(0.4124*r+0.3576*g+0.1805*b)/0.95047; Y=0.2126*r+0.7152*g+0.0722*b; Z=(0.0193*r+0.1192*g+0.9505*b)/1.08883
-    f=lambda t: t**(1/3) if t>0.008856 else 7.787*t+16/116
-    return (116*f(Y)-16, 500*(f(X)-f(Y)), 200*(f(Y)-f(Z)))
-def lab(h): return lab_from_lin(*[lin(x) for x in rgb(h)])
-def de(a,b): return math.dist(a,b)
-M_DEU=((0.367322,0.860646,-0.227968),(0.280085,0.672501,0.047413),(-0.011820,0.042940,0.968881))  # Machado 2009, severity 1.0
-M_PRO=((0.152286,1.052583,-0.204868),(0.114503,0.786281,0.099216),(-0.003882,-0.048116,1.051998))
-def sim(h,M):
-    l=[lin(x) for x in rgb(h)]
-    out=[max(0,min(1,sum(M[i][j]*l[j] for j in range(3)))) for i in range(3)]
-    return lab_from_lin(*out)
-HUES=["red","green","yellow","blue","purple","cyan"]
-WARN=[]
-BG_TOKENS=("Selection","ListPredictionSelected")          # module emits these as background escapes
-MUTED_TOKENS=("Comment","InlinePrediction","ContinuationPrompt")
-MAIN_TOKENS=("Emphasis","Error","Default","Keyword","String","Operator","Variable","Command","Parameter","Type","Number","Member","ListPrediction")
-def check(doc):
-    c=doc["colors"]; bg=c["background"]; fg=c["foreground"]; tone=doc["metadata"]["tone"]
-    fails=[]; nums={}
-    nums["fg"]=cr(fg,bg); 
-    if nums["fg"]<7: fails.append(f"fg {nums['fg']:.2f}<7")
-    slots=HUES+["bright"+h[0].upper()+h[1:] for h in HUES]
-    slots+= (["black"] if tone=="light" else ["white"])  # non-exempt neutral
-    ansi={s:cr(c[s],bg) for s in slots}; nums["ansi"]=ansi
-    for s,v in ansi.items():
-        if v<4.5: fails.append(f"{s} {v:.2f}<4.5")
-    nums["brightBlack"]=cr(c["brightBlack"],bg)
-    if nums["brightBlack"]<3: fails.append(f"brightBlack {nums['brightBlack']:.2f}<3")
-    tok=doc.get("prompt",{}).get("psReadLine",{}).get("colors",{}); nums["tok"]={}; nums["bgtok"]={}
-    fgtok={k:v for k,v in tok.items() if k not in BG_TOKENS}
-    for k,v in fgtok.items():
-        need=3 if k in MUTED_TOKENS else 4.5
-        r=cr(v,bg); nums["tok"][k]=r
-        if r<need: fails.append(f"token {k} {r:.2f}<{need}")
-    for k in BG_TOKENS:
-        if k not in tok: fails.append(f"missing background token {k}"); continue
-        sb=tok[k]; rec={"color":sb,"vs_bg":cr(sb,bg),"fg":cr(fg,sb)}
-        if rec["vs_bg"]<1.3: fails.append(f"{k} bg vs terminal bg {rec['vs_bg']:.2f}<1.3")
-        if rec["fg"]<4.5: fails.append(f"fg on {k} {rec['fg']:.2f}<4.5")
-        mains={t:cr(v,sb) for t,v in fgtok.items() if t in MAIN_TOKENS}
-        muted={t:cr(v,sb) for t,v in fgtok.items() if t in MUTED_TOKENS}
-        rec["min_main"]=min(mains.items(),key=lambda kv:kv[1]) if mains else None
-        rec["min_muted"]=min(muted.items(),key=lambda kv:kv[1]) if muted else None
-        for t,r in mains.items():
-            if r<4.5: fails.append(f"token {t} on {k} {r:.2f}<4.5")
-        for t,r in muted.items():   # advisory only: not part of the agreed bars
-            if r<3: WARN.append(f"{doc['metadata']['slug']}: muted {t} on {k} {r:.2f}<3")
-        nums["bgtok"][k]=rec
-    if "selectionBackground" in c:
-        nums["sel"]=cr(fg,c["selectionBackground"])
-        if nums["sel"]<4.5: fails.append(f"selection fg {nums['sel']:.2f}<4.5")
-        nums["selvis"]=de(lab(c["selectionBackground"]),lab(bg))
-        if nums["selvis"]<8: fails.append(f"selection barely visible dE {nums['selvis']:.1f}")
-    nums["cursor"]=cr(c.get("cursorColor",fg),bg)
-    if nums["cursor"]<3: fails.append(f"cursor {nums['cursor']:.2f}<3")
-    # red vs green
-    for pr in (("red","green"),("brightRed","brightGreen")):
-        a,b=c[pr[0]],c[pr[1]]
-        n=de(lab(a),lab(b)); d=de(sim(a,M_DEU),sim(b,M_DEU)); p=de(sim(a,M_PRO),sim(b,M_PRO))
-        dL=abs(sim(a,M_DEU)[0]-sim(b,M_DEU)[0])
-        nums[f"{pr[0]}/{pr[1]}"]=dict(dE=n,deutan_dE=d,protan_dE=p,deutan_dL=dL)
-        if n<40: fails.append(f"{pr} normal dE {n:.1f}<40")
-        if d<20: fails.append(f"{pr} deutan dE {d:.1f}<20")
-        if p<15: fails.append(f"{pr} protan dE {p:.1f}<15")
-    # bright vs normal distinct
-    nums["bright_dE"]={}
-    for h in HUES+["black","white"]:
-        bh="bright"+h[0].upper()+h[1:]
-        v=de(lab(c[h]),lab(c[bh])); nums["bright_dE"][h]=v
-        if v<12: fails.append(f"{h}/{bh} dE {v:.1f}<12")
-    # hue slots mutually distinct
-    for i,a in enumerate(HUES):
-        for b2 in HUES[i+1:]:
-            v=de(lab(c[a]),lab(c[b2]))
-            if v<20: fails.append(f"{a}~{b2} dE {v:.1f}<20")
-    return fails, nums
-if __name__=="__main__":
-    allok=True; out={}
-    paths=[pathlib.Path(a) for a in sys.argv[1:]] or list(DEFAULT)
+
+# Machado 2009, severity 1.0. Rows map simulated long/medium/short cones.
+M_DEU = (
+    (0.367322, 0.860646, -0.227968),
+    (0.280085, 0.672501, 0.047413),
+    (-0.011820, 0.042940, 0.968881),
+)
+M_PRO = (
+    (0.152286, 1.052583, -0.204868),
+    (0.114503, 0.786281, 0.099216),
+    (-0.003882, -0.048116, 1.051998),
+)
+
+HUES = ["red", "green", "yellow", "blue", "purple", "cyan"]
+
+# The module emits these two as background escapes, not as foreground text.
+BG_TOKENS = ("Selection", "ListPredictionSelected")
+
+# Usually painted with brightBlack. They must clear the same 4.5:1 bar as
+# that slot, or a theme could hide a low-contrast comment color in the token.
+MUTED_TOKENS = ("Comment", "InlinePrediction", "ContinuationPrompt")
+
+MAIN_TOKENS = (
+    "Emphasis",
+    "Error",
+    "Default",
+    "Keyword",
+    "String",
+    "Operator",
+    "Variable",
+    "Command",
+    "Parameter",
+    "Type",
+    "Number",
+    "Member",
+    "ListPrediction",
+)
+
+# Advisory notes. They do not fail the run.
+WARN: list[str] = []
+
+
+def rgb(hex_color: str) -> tuple[float, float, float]:
+    """Expand #RGB or #RRGGBB into sRGB channels in 0..1."""
+    text = hex_color.lstrip("#")
+    if len(text) == 3:
+        text = "".join(character * 2 for character in text)
+    return tuple(int(text[index : index + 2], 16) / 255 for index in (0, 2, 4))
+
+
+def linearize(channel: float) -> float:
+    """sRGB channel to linear light, as WCAG defines it."""
+    if channel <= 0.04045:
+        return channel / 12.92
+    return ((channel + 0.055) / 1.055) ** 2.4
+
+
+def luminance(hex_color: str) -> float:
+    """Relative luminance of a hex color."""
+    red, green, blue = (linearize(channel) for channel in rgb(hex_color))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def contrast(first: str, second: str) -> float:
+    """WCAG contrast ratio. Order does not matter."""
+    lighter, darker = sorted((luminance(first), luminance(second)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def lab_from_linear(red: float, green: float, blue: float) -> tuple[float, float, float]:
+    """CIELAB from linear sRGB channels."""
+    x = (0.4124 * red + 0.3576 * green + 0.1805 * blue) / 0.95047
+    y = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    z = (0.0193 * red + 0.1192 * green + 0.9505 * blue) / 1.08883
+
+    def pivot(channel: float) -> float:
+        if channel > 0.008856:
+            return channel ** (1 / 3)
+        return 7.787 * channel + 16 / 116
+
+    return (116 * pivot(y) - 16, 500 * (pivot(x) - pivot(y)), 200 * (pivot(y) - pivot(z)))
+
+
+def lab(hex_color: str) -> tuple[float, float, float]:
+    """CIELAB L*a*b* for a hex color."""
+    return lab_from_linear(*(linearize(channel) for channel in rgb(hex_color)))
+
+
+def delta_e(first: tuple[float, float, float], second: tuple[float, float, float]) -> float:
+    """Euclidean distance in CIELAB."""
+    return math.dist(first, second)
+
+
+def simulate(hex_color: str, matrix: tuple[tuple[float, float, float], ...]) -> tuple[float, float, float]:
+    """CIELAB of a color after a color-vision simulation matrix."""
+    linear = [linearize(channel) for channel in rgb(hex_color)]
+    mixed = []
+    for row in matrix:
+        value = sum(row[index] * linear[index] for index in range(3))
+        mixed.append(max(0.0, min(1.0, value)))
+    return lab_from_linear(*mixed)
+
+
+def bright_name(hue: str) -> str:
+    """ANSI bright key for a hue name, such as red -> brightRed."""
+    return "bright" + hue[0].upper() + hue[1:]
+
+
+def check(doc: dict) -> tuple[list[str], dict]:
+    """Measure one theme. Failures are strings; numbers are for the summary."""
+    colors = doc["colors"]
+    background = colors["background"]
+    foreground = colors["foreground"]
+    tone = doc["metadata"]["tone"]
+    fails: list[str] = []
+    numbers: dict = {}
+
+    numbers["fg"] = contrast(foreground, background)
+    if numbers["fg"] < 7:
+        fails.append(f"fg {numbers['fg']:.2f}<7")
+
+    # black is the dark background slot and white is the light one, so each
+    # is exempt on its own tone. The other neutral still has to read as text.
+    slots = list(HUES) + [bright_name(hue) for hue in HUES]
+    if tone == "light":
+        slots.append("black")
+    else:
+        slots.append("white")
+
+    ansi = {slot: contrast(colors[slot], background) for slot in slots}
+    numbers["ansi"] = ansi
+    for slot, ratio in ansi.items():
+        if ratio < 4.5:
+            fails.append(f"{slot} {ratio:.2f}<4.5")
+
+    # brightBlack also paints Comment, ContinuationPrompt, and InlinePrediction.
+    numbers["brightBlack"] = contrast(colors["brightBlack"], background)
+    if numbers["brightBlack"] < 4.5:
+        fails.append(f"brightBlack {numbers['brightBlack']:.2f}<4.5")
+
+    tokens = doc.get("prompt", {}).get("psReadLine", {}).get("colors", {})
+    numbers["tok"] = {}
+    numbers["bgtok"] = {}
+    foreground_tokens = {name: color for name, color in tokens.items() if name not in BG_TOKENS}
+    for name, color in foreground_tokens.items():
+        ratio = contrast(color, background)
+        numbers["tok"][name] = ratio
+        # Muted tokens use the same 4.5:1 bar as every other text token.
+        if ratio < 4.5:
+            fails.append(f"token {name} {ratio:.2f}<4.5")
+
+    for name in BG_TOKENS:
+        if name not in tokens:
+            fails.append(f"missing background token {name}")
+            continue
+        selection = tokens[name]
+        record = {
+            "color": selection,
+            "vs_bg": contrast(selection, background),
+            "fg": contrast(foreground, selection),
+        }
+        if record["vs_bg"] < 1.3:
+            fails.append(f"{name} bg vs terminal bg {record['vs_bg']:.2f}<1.3")
+        if record["fg"] < 4.5:
+            fails.append(f"fg on {name} {record['fg']:.2f}<4.5")
+
+        mains = {
+            token: contrast(color, selection)
+            for token, color in foreground_tokens.items()
+            if token in MAIN_TOKENS
+        }
+        muted = {
+            token: contrast(color, selection)
+            for token, color in foreground_tokens.items()
+            if token in MUTED_TOKENS
+        }
+        record["min_main"] = min(mains.items(), key=lambda item: item[1]) if mains else None
+        record["min_muted"] = min(muted.items(), key=lambda item: item[1]) if muted else None
+        for token, ratio in mains.items():
+            if ratio < 4.5:
+                fails.append(f"token {token} on {name} {ratio:.2f}<4.5")
+        # Advisory only: a selection fill may soften comments a little.
+        for token, ratio in muted.items():
+            if ratio < 3:
+                WARN.append(f"{doc['metadata']['slug']}: muted {token} on {name} {ratio:.2f}<3")
+        numbers["bgtok"][name] = record
+
+    if "selectionBackground" in colors:
+        numbers["sel"] = contrast(foreground, colors["selectionBackground"])
+        if numbers["sel"] < 4.5:
+            fails.append(f"selection fg {numbers['sel']:.2f}<4.5")
+        numbers["selvis"] = delta_e(lab(colors["selectionBackground"]), lab(background))
+        if numbers["selvis"] < 8:
+            fails.append(f"selection barely visible dE {numbers['selvis']:.1f}")
+
+    numbers["cursor"] = contrast(colors.get("cursorColor", foreground), background)
+    if numbers["cursor"] < 3:
+        fails.append(f"cursor {numbers['cursor']:.2f}<3")
+
+    for pair in (("red", "green"), ("brightRed", "brightGreen")):
+        first, second = colors[pair[0]], colors[pair[1]]
+        normal = delta_e(lab(first), lab(second))
+        deutan = delta_e(simulate(first, M_DEU), simulate(second, M_DEU))
+        protan = delta_e(simulate(first, M_PRO), simulate(second, M_PRO))
+        deutan_lightness = abs(simulate(first, M_DEU)[0] - simulate(second, M_DEU)[0])
+        numbers[f"{pair[0]}/{pair[1]}"] = {
+            "dE": normal,
+            "deutan_dE": deutan,
+            "protan_dE": protan,
+            "deutan_dL": deutan_lightness,
+        }
+        if normal < 40:
+            fails.append(f"{pair} normal dE {normal:.1f}<40")
+        if deutan < 20:
+            fails.append(f"{pair} deutan dE {deutan:.1f}<20")
+        if protan < 15:
+            fails.append(f"{pair} protan dE {protan:.1f}<15")
+
+    numbers["bright_dE"] = {}
+    for hue in HUES + ["black", "white"]:
+        bright = bright_name(hue)
+        distance = delta_e(lab(colors[hue]), lab(colors[bright]))
+        numbers["bright_dE"][hue] = distance
+        if distance < 12:
+            fails.append(f"{hue}/{bright} dE {distance:.1f}<12")
+
+    for index, first in enumerate(HUES):
+        for second in HUES[index + 1 :]:
+            distance = delta_e(lab(colors[first]), lab(colors[second]))
+            if distance < 20:
+                fails.append(f"{first}~{second} dE {distance:.1f}<20")
+
+    return fails, numbers
+
+
+def format_ratio(value: float | None) -> str:
+    """Print a ratio, or n/a when the theme did not define that color."""
+    if value is None:
+        return "n/a"
+    return f"{value:.2f}"
+
+
+def format_summary(slug: str, numbers: dict, fails: list[str]) -> str:
+    """One status line. A missing main-token pair must not skip PASS/FAIL."""
+    worst_name, worst_ratio = min(numbers["ansi"].items(), key=lambda item: item[1])
+    token_ratios = list(numbers["tok"].values())
+    pieces = [
+        f"{slug:12s}",
+        f"fg {numbers['fg']:.2f}",
+        f"minANSI {worst_ratio:.2f}({worst_name})",
+        f"bBlack {numbers['brightBlack']:.2f}",
+        f"sel {format_ratio(numbers.get('sel'))}",
+        f"minTok {format_ratio(min(token_ratios) if token_ratios else None)}",
+        f"RG-deut {numbers['red/green']['deutan_dE']:.1f}",
+        f"bRG-deut {numbers['brightRed/brightGreen']['deutan_dE']:.1f}",
+        f"minBright {min(numbers['bright_dE'].values()):.1f}",
+    ]
+    for name, record in numbers["bgtok"].items():
+        main = record.get("min_main")
+        main_ratio = main[1] if main else None
+        pieces.append(
+            f"{name[:3]} {record['color']} bg{record['vs_bg']:.2f} "
+            f"fg{record['fg']:.2f} main {format_ratio(main_ratio)}"
+        )
+    status = "PASS" if not fails else "FAIL: " + "; ".join(fails)
+    return " ".join(pieces) + "  " + status
+
+
+def main(argv: list[str]) -> int:
+    """Check the paths on the command line, or every bundled theme and example."""
+    WARN.clear()
+    paths = [pathlib.Path(argument) for argument in argv] or list(DEFAULT)
     if not paths:
         print("no theme files to check", file=sys.stderr)
-        sys.exit(1)
-    for p in paths:
-        doc=json.loads(p.read_text()); f,n=check(doc); out[doc["metadata"]["slug"]]=n
-        mn=min(n["ansi"].items(),key=lambda kv:kv[1])
-        sel=n.get("sel"); sel_txt=f"{sel:.2f}" if sel is not None else "n/a"
-        tok_vals=list(n["tok"].values()); tok_txt=f"{min(tok_vals):.2f}" if tok_vals else "n/a"
-        print(f"{doc['metadata']['slug']:12s} fg {n['fg']:.2f} minANSI {mn[1]:.2f}({mn[0]}) bBlack {n['brightBlack']:.2f} sel {sel_txt} minTok {tok_txt} RG-deut {n['red/green']['deutan_dE']:.1f} bRG-deut {n['brightRed/brightGreen']['deutan_dE']:.1f} minBright {min(n['bright_dE'].values()):.1f} "+" ".join(f"{k[:3]} {r['color']} bg{r['vs_bg']:.2f} fg{r['fg']:.2f} main{r['min_main'][1]:.2f}" for k,r in n['bgtok'].items())+f"  {'PASS' if not f else 'FAIL: '+'; '.join(f)}")
-        allok&=not f
-    for w in dict.fromkeys(WARN): print("  warn:",w)
-    json.dump(out,open(METRICS,"w"),indent=1)
-    sys.exit(0 if allok else 1)
+        return 1
+
+    all_ok = True
+    metrics: dict = {}
+    for path in paths:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        fails, numbers = check(document)
+        slug = document["metadata"]["slug"]
+        metrics[slug] = numbers
+        print(format_summary(slug, numbers, fails))
+        all_ok = all_ok and not fails
+
+    for warning in dict.fromkeys(WARN):
+        print("  warn:", warning)
+
+    with open(METRICS, "w", encoding="utf-8") as handle:
+        json.dump(metrics, handle, indent=1)
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

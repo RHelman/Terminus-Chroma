@@ -29,7 +29,7 @@
     "purple": "#B898B4",
     "cyan": "#7DBDC0",
     "white": "#C3C8B6",
-    "brightBlack": "#78836F",
+    "brightBlack": "#7A8671",
     "brightRed": "#E89A88",
     "brightGreen": "#D0FACC",
     "brightYellow": "#EEDCA6",
@@ -53,12 +53,12 @@
   "prompt": {
     "psReadLine": {
       "colors": {
-        "ContinuationPrompt": "#78836F",
+        "ContinuationPrompt": "#7A8671",
         "Emphasis": "#EEDCA6",
         "Error": "#E89A88",
         "Selection": "#2D3528",
         "Default": "#D8DCCD",
-        "Comment": "#78836F",
+        "Comment": "#7A8671",
         "Keyword": "#B898B4",
         "String": "#A6D6AE",
         "Operator": "#B4CEE8",
@@ -68,7 +68,7 @@
         "Type": "#EEDCA6",
         "Number": "#D0B670",
         "Member": "#B0E0E2",
-        "InlinePrediction": "#78836F",
+        "InlinePrediction": "#7A8671",
         "ListPrediction": "#7DBDC0",
         "ListPredictionSelected": "#2D373A"
       }

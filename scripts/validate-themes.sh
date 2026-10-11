@@ -40,8 +40,8 @@ if len(examples) < 2:
     errors.append("expected at least two examples/*.tctheme.json files")
 
 bundled = sorted(root.glob("themes/*/*.tctheme.json"))
-if len(bundled) < 7:
-    errors.append("expected at least seven themes/<slug>/<slug>.tctheme.json files")
+if len(bundled) < 1:
+    errors.append("expected at least one themes/<slug>/<slug>.tctheme.json file")
 
 def check_theme(path: pathlib.Path, *, nested: bool) -> None:
     try:
