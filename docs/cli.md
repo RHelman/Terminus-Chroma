@@ -31,7 +31,7 @@ Approved cmdlets do the same work. `chroma` is the short form.
 | `-Json` | all | One JSON document on the success stream. No ANSI color sequences. |
 | `-WhatIf` | apply, import, install, undo | Plan the change, write nothing, exit 0 when the plan is valid. |
 | `-Uninstall` | install | Remove the user-module copy instead of installing it. |
-| `-Confirm` | apply, import, undo | Prompt before writing. |
+| `-Confirm` | apply, import, install, undo | Prompt before writing. |
 | `-Force` | import, apply | Import: replace an installed slug. Without it, a collision exits 1. Apply: write the scheme even when `settings.json` has no PowerShell profile. |
 | `-CurrentOnly` | apply | Update only the Windows Terminal profile and `$PROFILE` for the edition that is running. It does not limit the window theme. |
 | `-NoWindowTheme` | apply | Skip the Windows Terminal window theme. The color scheme is still written. |
