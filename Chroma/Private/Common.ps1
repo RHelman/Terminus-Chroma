@@ -1,0 +1,617 @@
+Set-StrictMode -Version 2.0
+
+$script:ChromaAnsiKeys = @(
+    'black', 'red', 'green', 'yellow', 'blue', 'purple', 'cyan', 'white',
+    'brightBlack', 'brightRed', 'brightGreen', 'brightYellow',
+    'brightBlue', 'brightPurple', 'brightCyan', 'brightWhite'
+)
+
+$script:ChromaSchemeColorKeys = @(
+    'background', 'foreground', 'cursorColor', 'selectionBackground'
+) + $script:ChromaAnsiKeys
+
+$script:ChromaBuiltInSchemes = @(
+    'Campbell',
+    'Campbell Powershell',
+    'Vintage',
+    'One Half Dark',
+    'One Half Light',
+    'Solarized Dark',
+    'Solarized Light',
+    'Tango Dark',
+    'Tango Light',
+    'Ubuntu',
+    'Ubuntu-22.04-ColorScheme',
+    'Dark+',
+    'Light+',
+    'Abyss',
+    'CGA',
+    'IBM 5153'
+)
+
+$script:ChromaProfileMarker = '# chroma:active'
+$script:ChromaPsReadLineMinimum = [version]'2.0.0'
+$script:ChromaPsReadLinePrediction = [version]'2.2.0'
+$script:ChromaForcePlain = $false
+
+function Stop-Chroma {
+    param(
+        [Parameter(Mandatory = $true)][int]$Code,
+        [Parameter(Mandatory = $true)][string]$Message,
+        [object[]]$Errors
+    )
+    $global:LASTEXITCODE = $Code
+    $ex = New-Object System.Exception $Message
+    $null = $ex.Data.Add('ChromaExitCode', $Code)
+    if ($Errors) {
+        $null = $ex.Data.Add('ChromaErrors', @($Errors))
+    }
+    $record = New-Object System.Management.Automation.ErrorRecord(
+        $ex,
+        ('Chroma' + $Code),
+        ([System.Management.Automation.ErrorCategory]::InvalidData),
+        $null
+    )
+    throw $record
+}
+
+function Get-ChromaErrorCode {
+    param($ErrorRecord)
+    $ex = $ErrorRecord.Exception
+    if ($ex -and $ex.Data -and $ex.Data.Contains('ChromaExitCode')) {
+        return [int]$ex.Data['ChromaExitCode']
+    }
+    $id = [string]$ErrorRecord.FullyQualifiedErrorId
+    if ($id -match 'Chroma(\d+)') {
+        return [int]$Matches[1]
+    }
+    return 1
+}
+
+function Get-ChromaErrorDetails {
+    param($ErrorRecord)
+    $ex = $ErrorRecord.Exception
+    if ($ex -and $ex.Data -and $ex.Data.Contains('ChromaErrors')) {
+        return @($ex.Data['ChromaErrors'])
+    }
+    return @()
+}
+
+function Join-ChromaPath {
+    $path = [string]$args[0]
+    for ($i = 1; $i -lt $args.Count; $i++) {
+        $path = [System.IO.Path]::Combine($path, [string]$args[$i])
+    }
+    return $path
+}
+
+function Get-ChromaRepoRoot {
+    return (Split-Path -Parent $script:ChromaModuleRoot)
+}
+
+function Get-ChromaHome {
+    if ($env:CHROMA_HOME) { return $env:CHROMA_HOME }
+    if ($env:LOCALAPPDATA) { return (Join-Path $env:LOCALAPPDATA 'Chroma') }
+    return (Join-Path (Join-Path $HOME '.local') (Join-Path 'share' 'Chroma'))
+}
+
+function Get-ChromaStatePath {
+    if ($env:CHROMA_STATE_PATH) { return $env:CHROMA_STATE_PATH }
+    return (Join-Path (Get-ChromaHome) 'state.json')
+}
+
+function Get-ChromaLibraryPath {
+    return (Join-Path (Get-ChromaHome) 'themes')
+}
+
+function Test-ChromaWindows {
+    if ($null -ne $PSVersionTable.Platform -and $PSVersionTable.Platform) {
+        return $PSVersionTable.Platform -eq 'Win32NT'
+    }
+    return $true
+}
+
+function Get-ChromaEdition {
+    if ($env:CHROMA_EDITION -eq 'Desktop' -or $env:CHROMA_EDITION -eq 'Core') {
+        return $env:CHROMA_EDITION
+    }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return 'Desktop' }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { return 'Desktop' }
+    return 'Core'
+}
+
+function Get-ChromaModuleManifestPath {
+    return (Join-Path $script:ChromaModuleRoot 'Chroma.psd1')
+}
+
+function ConvertTo-ChromaJsonString {
+    param([AllowNull()][string]$Value)
+    if ($null -eq $Value) { return 'null' }
+    $sb = New-Object System.Text.StringBuilder
+    $null = $sb.Append('"')
+    foreach ($ch in $Value.ToCharArray()) {
+        $code = [int]$ch
+        switch ($code) {
+            34 { $null = $sb.Append('\"'); continue }
+            92 { $null = $sb.Append('\\'); continue }
+            8 { $null = $sb.Append('\b'); continue }
+            12 { $null = $sb.Append('\f'); continue }
+            10 { $null = $sb.Append('\n'); continue }
+            13 { $null = $sb.Append('\r'); continue }
+            9 { $null = $sb.Append('\t'); continue }
+            default {
+                if ($code -lt 32) {
+                    $null = $sb.Append('\u')
+                    $null = $sb.Append($code.ToString('x4'))
+                }
+                else {
+                    $null = $sb.Append($ch)
+                }
+            }
+        }
+    }
+    $null = $sb.Append('"')
+    return $sb.ToString()
+}
+
+function Test-ChromaWholeNumber {
+    param($Value)
+    if ($Value -is [bool]) { return $false }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [int64]) { return $true }
+    if ($Value -is [double] -or $Value -is [float] -or $Value -is [decimal]) {
+        $d = [double]$Value
+        if ([double]::IsNaN($d) -or [double]::IsInfinity($d)) { return $false }
+        return $d -eq [math]::Truncate($d) -and $d -le [int64]::MaxValue -and $d -ge [int64]::MinValue
+    }
+    return $false
+}
+
+function ConvertTo-ChromaJsonNumber {
+    param($Value)
+    if (Test-ChromaWholeNumber $Value) {
+        return ([int64]$Value).ToString([Globalization.CultureInfo]::InvariantCulture)
+    }
+    $d = [double]$Value
+    return $d.ToString('G15', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function ConvertTo-ChromaRgb {
+    param([Parameter(Mandatory = $true)][string]$Hex)
+    $h = $Hex.Trim()
+    if ($h.Length -eq 4) {
+        $r = $h.Substring(1, 1) + $h.Substring(1, 1)
+        $g = $h.Substring(2, 1) + $h.Substring(2, 1)
+        $b = $h.Substring(3, 1) + $h.Substring(3, 1)
+    }
+    elseif ($h.Length -eq 7) {
+        $r = $h.Substring(1, 2)
+        $g = $h.Substring(3, 2)
+        $b = $h.Substring(5, 2)
+    }
+    else {
+        throw "Not a hex color: $Hex"
+    }
+    return @{
+        R = [Convert]::ToInt32($r, 16)
+        G = [Convert]::ToInt32($g, 16)
+        B = [Convert]::ToInt32($b, 16)
+    }
+}
+
+function Format-ChromaForeground {
+    param([string]$Hex)
+    $c = ConvertTo-ChromaRgb $Hex
+    return ([string][char]27) + '[38;2;' + $c.R + ';' + $c.G + ';' + $c.B + 'm'
+}
+
+function Format-ChromaBackground {
+    param([string]$Hex)
+    $c = ConvertTo-ChromaRgb $Hex
+    return ([string][char]27) + '[48;2;' + $c.R + ';' + $c.G + ';' + $c.B + 'm'
+}
+
+function Get-ChromaRelativeLuminance {
+    param($Rgb)
+    $weights = @(0.2126, 0.7152, 0.0722)
+    $channels = @([int]$Rgb.R, [int]$Rgb.G, [int]$Rgb.B)
+    $sum = 0.0
+    for ($i = 0; $i -lt 3; $i++) {
+        $s = [double]$channels[$i] / 255.0
+        $linear = 0.0
+        if ($s -le 0.03928) {
+            $linear = $s / 12.92
+        }
+        else {
+            $linear = [Math]::Pow((($s + 0.055) / 1.055), 2.4)
+        }
+        $sum += $weights[$i] * $linear
+    }
+    return $sum
+}
+
+function Get-ChromaContrastRatio {
+    param([string]$Foreground, [string]$Background)
+    $first = Get-ChromaRelativeLuminance (ConvertTo-ChromaRgb $Foreground)
+    $second = Get-ChromaRelativeLuminance (ConvertTo-ChromaRgb $Background)
+    $lighter = $first
+    $darker = $second
+    if ($second -gt $first) {
+        $lighter = $second
+        $darker = $first
+    }
+    return ($lighter + 0.05) / ($darker + 0.05)
+}
+
+function Get-ChromaTickHex {
+    param([string]$Hex)
+    # Mid chips sit near 2:1 either way. Take the candidate that actually contrasts more.
+    $dark = '#141414'
+    $light = '#F5F5F5'
+    $darkRatio = Get-ChromaContrastRatio -Foreground $dark -Background $Hex
+    $lightRatio = Get-ChromaContrastRatio -Foreground $light -Background $Hex
+    if ($darkRatio -gt $lightRatio) { return $dark }
+    return $light
+}
+
+function Format-ChromaSwatch {
+    param(
+        $Colors,
+        [switch]$Plain,
+        [string]$RestoreBackground
+    )
+    $esc = [string][char]27
+    $tickChar = [string][char]0x258C
+    $sb = New-Object System.Text.StringBuilder
+    $index = 0
+    foreach ($key in $script:ChromaAnsiKeys) {
+        $hex = [string](Get-ChromaDictValue $Colors $key)
+        if (-not $hex) { $hex = '#000000' }
+        if ($Plain) {
+            if ($index -eq 8) {
+                $null = $sb.Append("`n")
+            }
+            elseif ($index -gt 0) {
+                $null = $sb.Append(' ')
+            }
+            $null = $sb.Append($hex)
+        }
+        else {
+            if ($index -gt 0) {
+                if ($RestoreBackground) {
+                    $null = $sb.Append((Format-ChromaBackground $RestoreBackground))
+                }
+                else {
+                    $null = $sb.Append($esc + '[0m')
+                }
+                $gap = 1
+                if ($key -ceq 'brightBlack') { $gap = 2 }
+                $null = $sb.Append((' ' * $gap))
+            }
+            $rgb = ConvertTo-ChromaRgb $hex
+            $tickRgb = ConvertTo-ChromaRgb (Get-ChromaTickHex $hex)
+            $null = $sb.Append($esc + '[48;2;' + $rgb.R + ';' + $rgb.G + ';' + $rgb.B + 'm')
+            $null = $sb.Append($esc + '[38;2;' + $tickRgb.R + ';' + $tickRgb.G + ';' + $tickRgb.B + 'm')
+            $null = $sb.Append($tickChar + '  ')
+        }
+        $index++
+    }
+    if (-not $Plain) {
+        if ($RestoreBackground) {
+            $null = $sb.Append((Format-ChromaBackground $RestoreBackground))
+        }
+        else {
+            $null = $sb.Append($esc + '[0m')
+        }
+    }
+    return $sb.ToString()
+}
+
+function Get-ChromaDictValue {
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [System.Collections.Specialized.OrderedDictionary]) {
+        if ($Object.Contains($Name)) { return $Object[$Name] }
+        return $null
+    }
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return $Object[$Name] }
+        return $null
+    }
+    return $null
+}
+
+function Get-ChromaDictKeys {
+    param($Object)
+    if ($null -eq $Object) { return @() }
+    if ($Object -is [System.Collections.Specialized.OrderedDictionary] -or $Object -is [System.Collections.IDictionary]) {
+        return @($Object.Keys)
+    }
+    return @()
+}
+
+function Get-ChromaSchemeName {
+    param([string]$DisplayName)
+    return 'Chroma - ' + $DisplayName
+}
+
+function Test-ChromaBuiltInScheme {
+    param([string]$Name)
+    foreach ($builtIn in $script:ChromaBuiltInSchemes) {
+        if ($builtIn -ceq $Name) { return $true }
+    }
+    return $false
+}
+
+function Get-ChromaSha256Text {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text,
+        [bool]$Bom = $false
+    )
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $content = $utf8.GetBytes($Text)
+    if ($Bom) {
+        $all = New-Object byte[] (3 + $content.Length)
+        $all[0] = 0xEF
+        $all[1] = 0xBB
+        $all[2] = 0xBF
+        [System.Array]::Copy($content, 0, $all, 3, $content.Length)
+        $content = $all
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($content)
+        return ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
+function Get-ChromaFileAccessMessage {
+    param(
+        [Parameter(Mandatory = $true)][string]$Action,
+        [Parameter(Mandatory = $true)][string]$Path,
+        $Exception
+    )
+    $raw = ''
+    if ($Exception) { $raw = [string]$Exception.Message }
+    $because = 'the file could not be accessed'
+    if ($raw -match 'denied|read-only|readonly|unauthorized|Access to the path') {
+        $because = 'access was denied'
+    }
+    return ("Could not " + $Action + " '" + $Path + "' because " + $because + ". No changes were written.")
+}
+
+function Read-ChromaUtf8File {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Stop-Chroma 3 "File not found: $Path"
+    }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+    }
+    catch {
+        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'read' -Path $Path -Exception $_.Exception)
+    }
+    if ($bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))) {
+        Stop-Chroma 3 "File is UTF-16 and cannot be edited safely: $Path"
+    }
+    $bom = $false
+    $offset = 0
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        $bom = $true
+        $offset = 3
+    }
+    $enc = New-Object System.Text.UTF8Encoding $false, $true
+    try {
+        $text = $enc.GetString($bytes, $offset, $bytes.Length - $offset)
+    }
+    catch {
+        Stop-Chroma 3 "File is not valid UTF-8: $Path"
+    }
+    return [pscustomobject]@{ Text = $text; Bom = $bom }
+}
+
+function Get-ChromaWindowsFinalPath {
+    param([string]$Path)
+    if (-not ('ChromaNativePath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ChromaNativePath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(IntPtr handle, StringBuilder path, uint size, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+    public static string Final(string path) {
+        IntPtr handle = CreateFileW(path, 0x80000000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) return null;
+        try {
+            StringBuilder sb = new StringBuilder(4096);
+            uint n = GetFinalPathNameByHandleW(handle, sb, 4096, 0);
+            if (n == 0 || n >= 4096) return null;
+            string result = sb.ToString();
+            if (result.StartsWith("\\\\?\\")) result = result.Substring(4);
+            return result;
+        }
+        finally {
+            CloseHandle(handle);
+        }
+    }
+}
+'@
+    }
+    try { return [ChromaNativePath]::Final($Path) }
+    catch { return $null }
+}
+
+function Resolve-ChromaFileTarget {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $Path }
+    $seen = @{}
+    $current = $Path
+    for ($hop = 0; $hop -lt 32; $hop++) {
+        if ($seen.ContainsKey($current)) { return $current }
+        $seen[$current] = $true
+        $item = Get-Item -LiteralPath $current -Force
+        $isLink = $false
+        $linkProp = $item.PSObject.Properties['LinkType']
+        if ($linkProp -and $linkProp.Value) { $isLink = $true }
+        if (-not $isLink -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            $isLink = $true
+        }
+        if (-not $isLink) { return $current }
+        $target = $null
+        $targetProp = $item.PSObject.Properties['Target']
+        if ($targetProp -and $targetProp.Value) {
+            $target = [string]@($targetProp.Value)[0]
+        }
+        if (-not $target) {
+            try {
+                $resolved = [System.IO.File]::ResolveLinkTarget($current, $true)
+                if ($resolved) { return $resolved.FullName }
+            }
+            catch { }
+        }
+        if (-not $target -and (Test-ChromaWindows)) {
+            $target = Get-ChromaWindowsFinalPath $current
+            if ($target -and ($target -ceq $item.FullName)) { return $current }
+        }
+        if (-not $target) { return $current }
+        if (-not [System.IO.Path]::IsPathRooted($target)) {
+            $parent = Split-Path -Parent $item.FullName
+            if (-not $parent) { $parent = (Get-Location).Path }
+            $target = [System.IO.Path]::GetFullPath((Join-Path $parent $target))
+        }
+        if ($target -ceq $current) { return $current }
+        $current = $target
+    }
+    return $current
+}
+
+function Write-ChromaUtf8File {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text,
+        [bool]$Bom = $false
+    )
+    # Replace on a symlink swaps the link for a regular file. Write the target instead.
+    $Path = Resolve-ChromaFileTarget $Path
+    $dir = Split-Path -Parent $Path
+    if (-not $dir) { $dir = (Get-Location).Path }
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    if (Test-Path -LiteralPath $Path) {
+        $existing = Get-Item -LiteralPath $Path -Force
+        if ($existing.IsReadOnly) {
+            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception ([System.UnauthorizedAccessException]::new('Access to the path is denied.')))
+        }
+        try {
+            $probe = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            $probe.Dispose()
+        }
+        catch {
+            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $_.Exception)
+        }
+    }
+    $temp = Join-Path $dir ('.chroma-' + [guid]::NewGuid().ToString('n') + '.tmp')
+    $enc = New-Object System.Text.UTF8Encoding $Bom
+    try {
+        [System.IO.File]::WriteAllText($temp, $Text, $enc)
+        if (Test-Path -LiteralPath $Path) {
+            # NullString passes a real null. An empty backup path makes Replace throw.
+            [System.IO.File]::Replace($temp, $Path, [NullString]::Value)
+        }
+        else {
+            [System.IO.File]::Move($temp, $Path)
+        }
+    }
+    catch {
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+        }
+        $already = $_.Exception
+        if ($already -and $already.Data -and $already.Data.Contains('ChromaExitCode')) { throw }
+        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $already)
+    }
+}
+
+function Backup-ChromaFile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $root = Join-Path (Get-ChromaHome) 'backups'
+    if (-not (Test-Path -LiteralPath $root)) {
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+    }
+    $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
+    $name = [System.IO.Path]::GetFileName($Path)
+    $dest = Join-Path $root ($stamp + '-' + $name)
+    $i = 0
+    while (Test-Path -LiteralPath $dest) {
+        $i++
+        $dest = Join-Path $root ($stamp + '-' + $i + '-' + $name)
+    }
+    Copy-Item -LiteralPath $Path -Destination $dest
+    return $dest
+}
+
+function Get-ChromaNewline {
+    param([string]$Text)
+    if ($Text -and $Text.Contains("`r`n")) { return "`r`n" }
+    return "`n"
+}
+
+function Get-ChromaIndentUnit {
+    param([string]$Text)
+    if (-not $Text) { return '    ' }
+    $match = [regex]::Match($Text, "(?:`r`n|`n)([ \t]+)[^ \t`r`n]")
+    if ($match.Success -and $match.Groups[1].Value.Length -gt 0) {
+        return $match.Groups[1].Value
+    }
+    return '    '
+}
+
+function Get-ChromaLineIndent {
+    param([string]$Text, [int]$Index)
+    if ($Index -lt 0) { $Index = 0 }
+    if ($Index -gt $Text.Length) { $Index = $Text.Length }
+    $lineStart = 0
+    if ($Index -gt 0) {
+        $nl = $Text.LastIndexOf("`n", $Index - 1)
+        if ($nl -ge 0) { $lineStart = $nl + 1 }
+    }
+    $i = $lineStart
+    $sb = New-Object System.Text.StringBuilder
+    while ($i -lt $Text.Length) {
+        $c = $Text[$i]
+        if ($c -eq ' ' -or $c -eq "`t") {
+            $null = $sb.Append($c)
+            $i++
+            continue
+        }
+        break
+    }
+    return $sb.ToString()
+}
+
+function Invoke-ChromaTextEdits {
+    param(
+        [AllowEmptyString()][string]$Text,
+        [object[]]$Edits
+    )
+    $list = @($Edits | Where-Object { $null -ne $_ } | Sort-Object @{ Expression = { [int]$_.Start }; Descending = $true }, @{ Expression = { [int]$_.End }; Descending = $true })
+    $result = $Text
+    foreach ($edit in $list) {
+        $start = [int]$edit.Start
+        $end = [int]$edit.End
+        if ($start -lt 0 -or $end -lt $start -or $end -gt $result.Length) {
+            Stop-Chroma 3 "Internal error while editing JSONC (range $start-$end, length $($result.Length))."
+        }
+        $result = $result.Substring(0, $start) + [string]$edit.Text + $result.Substring($end)
+    }
+    return $result
+}

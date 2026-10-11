@@ -1,0 +1,1043 @@
+BeforeAll {
+    $script:Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    $script:Lab = Join-Path ([System.IO.Path]::GetTempPath()) ('chroma-pester-' + [guid]::NewGuid().ToString('n'))
+    New-Item -ItemType Directory -Path $script:Lab | Out-Null
+    $env:CHROMA_HOME = Join-Path $script:Lab 'home'
+    $env:CHROMA_STATE_PATH = Join-Path $script:Lab 'state.json'
+    $env:CHROMA_SETTINGS_PATH = Join-Path $script:Lab 'settings.json'
+    $env:CHROMA_PROFILE_DESKTOP = Join-Path $script:Lab 'desktop.ps1'
+    $env:CHROMA_PROFILE_CORE = Join-Path $script:Lab 'core.ps1'
+    $env:CHROMA_EDITION = 'Core'
+    Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue
+    $script:Utf8 = New-Object System.Text.UTF8Encoding $false
+    $script:SettingsTemplate = @'
+{
+    // user comment
+    "profiles": {
+        "defaults": {},
+        "list": [
+            {
+                "guid": "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}",
+                "name": "Windows PowerShell",
+                "commandline": "powershell.exe",
+                "hidden": false
+            },
+            {
+                "guid": "{574e775e-4f2a-5b96-ac1e-a2962a402336}",
+                "name": "PowerShell",
+                "source": "Windows.Terminal.PowershellCore"
+            },
+            {
+                "guid": "{0caa0dad-35be-5f56-a8ff-afceeeaa6101}",
+                "name": "Command Prompt",
+                "commandline": "cmd.exe"
+            }
+        ]
+    },
+    "schemes": [
+        {
+            "name": "Campbell",
+            "background": "#0C0C0C",
+            "foreground": "#CCCCCC",
+        },
+        {
+            "name": "Chroma - Not Chroma",
+            "background": "#111111",
+            "foreground": "#EEEEEE"
+        }
+    ]
+}
+'@
+    function script:Reset-ChromaLab {
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $script:SettingsTemplate, $script:Utf8)
+        [System.IO.File]::WriteAllText($env:CHROMA_PROFILE_DESKTOP, "# user desktop`n", $script:Utf8)
+        [System.IO.File]::WriteAllText($env:CHROMA_PROFILE_CORE, "# user core`n", $script:Utf8)
+        if (Test-Path -LiteralPath $env:CHROMA_STATE_PATH) {
+            Remove-Item -LiteralPath $env:CHROMA_STATE_PATH -Force
+        }
+        if (Test-Path -LiteralPath $env:CHROMA_HOME) {
+            Remove-Item -LiteralPath $env:CHROMA_HOME -Recurse -Force
+        }
+        $env:CHROMA_EDITION = 'Core'
+    }
+    function script:Read-ChromaLabText {
+        param([string]$Path)
+        return [System.IO.File]::ReadAllText($Path)
+    }
+    $warnings = @()
+    Import-Module (Join-Path $script:Repo 'Chroma/Chroma.psd1') -Force -WarningVariable warnings
+    $script:ImportWarnings = @($warnings)
+}
+
+AfterAll {
+    Remove-Module Chroma -Force -ErrorAction SilentlyContinue
+    if ($script:Lab -and (Test-Path -LiteralPath $script:Lab)) {
+        Remove-Item -LiteralPath $script:Lab -Recurse -Force
+    }
+}
+
+Describe 'module surface' {
+    It 'exports the approved commands and chroma' {
+        $names = @(Get-Command -Module Chroma | ForEach-Object { $_.Name })
+        $names | Should -Contain 'Get-ChromaTheme'
+        $names | Should -Contain 'Set-ChromaTheme'
+        $names | Should -Contain 'Show-ChromaTheme'
+        $names | Should -Contain 'Import-ChromaTheme'
+        $names | Should -Contain 'Restore-ChromaTheme'
+        $names | Should -Contain 'Test-ChromaTheme'
+        $names | Should -Contain 'chroma'
+    }
+
+    It 'does not warn about unapproved verbs' {
+        $script:ImportWarnings | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'theme validation' {
+    It 'accepts bundled themes, examples, and valid fixtures' {
+        $files = @()
+        $files += @(Get-ChildItem -Path (Join-Path $script:Repo 'themes') -Recurse -Filter '*.tctheme.json')
+        $files += @(Get-ChildItem -Path (Join-Path $script:Repo 'examples') -Filter '*.tctheme.json')
+        $files += @(Get-ChildItem -Path (Join-Path $script:Repo 'tests/fixtures/valid') -Filter '*.json')
+        $files.Count | Should -BeGreaterThan 9
+        foreach ($file in $files) {
+            $json = chroma validate $file.FullName -Json
+            $doc = $json | ConvertFrom-Json
+            $doc.ok | Should -BeTrue
+            $doc.valid | Should -BeTrue
+            $LASTEXITCODE | Should -Be 0
+        }
+    }
+
+    It 'rejects every invalid fixture on the expected path and keyword' {
+        $expected = Get-Content -LiteralPath (Join-Path $script:Repo 'tests/fixtures/expected-failures.json') -Raw | ConvertFrom-Json
+        $invalid = @(Get-ChildItem -Path (Join-Path $script:Repo 'tests/fixtures/invalid') -Filter '*.json')
+        $invalid.Count | Should -BeGreaterThan 30
+        foreach ($file in $invalid) {
+            $spec = $expected.($file.Name)
+            $spec | Should -Not -BeNullOrEmpty
+            $json = chroma validate $file.FullName -Json
+            $doc = $json | ConvertFrom-Json
+            $doc.ok | Should -BeFalse
+            $doc.code | Should -Be 2
+            $LASTEXITCODE | Should -Be 2
+            $errors = @($doc.errors)
+            $errors.Count | Should -BeGreaterThan 0
+            $matched = $false
+            foreach ($err in $errors) {
+                if ($err.path -eq $spec.path -and $err.keyword -eq $spec.keyword) { $matched = $true }
+                $err.path | Should -Be $spec.path
+            }
+            $matched | Should -BeTrue
+        }
+    }
+
+    It 'rejects a display name that is empty after trimming' {
+        $path = Join-Path $script:Lab 'blank-name.json'
+        $text = Get-Content -LiteralPath (Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json') -Raw
+        $text = $text.Replace('"Colors Only"', '"   "')
+        [System.IO.File]::WriteAllText($path, $text, $script:Utf8)
+        $json = chroma validate $path -Json
+        $doc = $json | ConvertFrom-Json
+        $doc.code | Should -Be 2
+        $hit = $false
+        foreach ($err in @($doc.errors)) {
+            if ($err.path -eq '$.metadata.name' -and $err.keyword -eq 'minLength') { $hit = $true }
+        }
+        $hit | Should -BeTrue
+    }
+
+    It 'trims padded display names on import' {
+        Reset-ChromaLab
+        $path = Join-Path $script:Lab 'padded-name.json'
+        $text = Get-Content -LiteralPath (Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json') -Raw
+        $text = $text.Replace('"Colors Only"', '"  Colors Only  "')
+        $text = $text.Replace('"colors-only"', '"padded-name"')
+        [System.IO.File]::WriteAllText($path, $text, $script:Utf8)
+        $json = chroma import $path -Json
+        $doc = $json | ConvertFrom-Json
+        $doc.ok | Should -BeTrue
+        $installed = Join-Path $env:CHROMA_HOME 'themes/padded-name/padded-name.tctheme.json'
+        $saved = Get-Content -LiteralPath $installed -Raw | ConvertFrom-Json
+        $saved.metadata.name | Should -Be 'Colors Only'
+    }
+
+    It 'rejects duplicate keys and a leading BOM' {
+        $dup = Join-Path $script:Lab 'duplicate.json'
+        $body = Get-Content -LiteralPath (Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json') -Raw
+        $body = $body.Replace('"tone": "dark"', '"tone": "dark", "tone": "light"')
+        [System.IO.File]::WriteAllText($dup, $body, $script:Utf8)
+        $json = chroma validate $dup -Json
+        ($json | ConvertFrom-Json).code | Should -Be 2
+        $json | Should -Match 'Duplicate key'
+
+        $bomPath = Join-Path $script:Lab 'bom.json'
+        $clean = Get-Content -LiteralPath (Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json') -Raw
+        $bytes = $script:Utf8.GetBytes($clean)
+        $withBom = New-Object byte[] (3 + $bytes.Length)
+        $withBom[0] = 0xEF
+        $withBom[1] = 0xBB
+        $withBom[2] = 0xBF
+        [System.Array]::Copy($bytes, 0, $withBom, 3, $bytes.Length)
+        [System.IO.File]::WriteAllBytes($bomPath, $withBom)
+        $bomJson = chroma validate $bomPath -Json
+        $bomDoc = $bomJson | ConvertFrom-Json
+        $bomDoc.code | Should -Be 2
+        $bomDoc.error | Should -Match 'BOM'
+    }
+}
+
+Describe 'list and preview' {
+    BeforeAll {
+        Reset-ChromaLab
+        $script:BeforeSettings = Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH
+        $script:CommandBefore = (Get-PSReadLineOption).PSObject.Properties['CommandColor'].Value
+    }
+
+    It 'lists the seven bundled themes and both examples' {
+        $records = @(Get-ChromaTheme)
+        $slugs = @($records | ForEach-Object { $_.Slug })
+        foreach ($slug in @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'linen', 'glacier')) {
+            $slugs | Should -Contain $slug
+            $match = $records | Where-Object { $_.Slug -eq $slug }
+            $match.Source | Should -Be 'bundled'
+        }
+        ($records | Where-Object { $_.Slug -eq 'harbor-night' }).Source | Should -Be 'example'
+        ($records | Where-Object { $_.Slug -eq 'paper-lantern' }).Source | Should -Be 'example'
+        ($records | Where-Object { $_.Slug -eq 'ember' }).Scheme | Should -Be 'Chroma - Ember'
+        ($records | Where-Object { $_.Slug -eq 'ember' }).PSObject.Properties.Name | Should -Not -Contain 'Swatch'
+        ($records | Where-Object { $_.Slug -eq 'ember' }).Colors['red'] | Should -Be '#E55B4C'
+        $records[0].Tone | Should -Be 'dark'
+        $records[-1].Tone | Should -Be 'light'
+    }
+
+    It 'prints list and preview JSON with no ANSI' {
+        $list = chroma list -Json
+        $list | Should -Not -Match ([char]27)
+        $listDoc = $list | ConvertFrom-Json
+        $listDoc.ok | Should -BeTrue
+        @($listDoc.themes).Count | Should -Be 9
+
+        foreach ($slug in @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'linen', 'glacier', 'harbor-night', 'paper-lantern')) {
+            $preview = chroma preview $slug -Json
+            $preview | Should -Not -Match ([char]27)
+            $doc = $preview | ConvertFrom-Json
+            $doc.ok | Should -BeTrue
+            $doc.slug | Should -Be $slug
+            $doc.samples.gitStatus[0].state | Should -Be 'staged'
+            $doc.samples.gitStatus[1].state | Should -Be 'unstaged'
+            $doc.samples.prompt.lines[0] | Should -Match 'C:\\src\\chroma'
+        }
+        $ember = chroma preview ember -Json | ConvertFrom-Json
+        $ember.preset | Should -Be 'pathAndBranch'
+        $ember.samples.prompt.lines[0] | Should -Be 'C:\src\chroma main >'
+        $ember.samples.gitStatus[0].color | Should -Be '#A8DC8F'
+        $ember.samples.gitStatus[1].color | Should -Be '#E55B4C'
+        $ember.samples.error.color | Should -Be '#FF8A78'
+        $moss = chroma preview moss -Json | ConvertFrom-Json
+        $moss.preset | Should -Be 'classic'
+        $moss.samples.prompt.lines[0] | Should -Be 'C:\src\chroma >'
+        $linen = chroma preview linen -Json | ConvertFrom-Json
+        $linen.preset | Should -Be 'twoLine'
+        @($linen.samples.prompt.lines).Count | Should -Be 2
+    }
+
+    It 'does not write settings, the profile, or PSReadLine options' {
+        chroma list | Out-Null
+        chroma preview ember | Out-Null
+        (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $script:BeforeSettings.Hash
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be "# user core`n"
+        $after = (Get-PSReadLineOption).PSObject.Properties['CommandColor'].Value
+        "$after" | Should -Be "$($script:CommandBefore)"
+        Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+    }
+}
+
+Describe 'apply, undo, and import' {
+    BeforeEach {
+        Reset-ChromaLab
+    }
+
+    It 'applies each bundled theme and both examples' {
+        $expect = @{
+            ember         = 'Chroma - Ember'
+            tidepool      = 'Chroma - Tidepool'
+            moss          = 'Chroma - Moss'
+            'neon-arcade' = 'Chroma - Neon Arcade'
+            cyberpunk     = 'Chroma - Cyberpunk'
+            linen         = 'Chroma - Linen'
+            glacier       = 'Chroma - Glacier'
+            'harbor-night' = 'Chroma - Harbor Night'
+            'paper-lantern' = 'Chroma - Paper Lantern'
+        }
+        foreach ($slug in @($expect.Keys)) {
+            $json = chroma apply $slug -Json
+            $doc = $json | ConvertFrom-Json
+            $doc.ok | Should -BeTrue
+            $doc.code | Should -Be 0
+            $doc.scheme | Should -Be $expect[$slug]
+            $LASTEXITCODE | Should -Be 0
+            $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+            $text | Should -Match ([regex]::Escape($expect[$slug]))
+            $text | Should -Match '// user comment'
+            $text | Should -Match '"name": "Campbell"'
+            $text | Should -Match '"foreground": "#CCCCCC",'
+            $text | Should -Match '"name": "Chroma - Not Chroma"'
+            $text | Should -Match '"commandline": "cmd.exe"'
+            $cmd = [regex]::Match($text, '(?s)"name": "Command Prompt".{0,80}')
+            $cmd.Value | Should -Not -Match 'colorScheme'
+            if ($slug -eq 'ember') {
+                $text | Should -Match '"opacity": 96'
+                $text | Should -Match '"cursorShape": "filledBox"'
+                $text | Should -Match '"padding": "10, 8"'
+                $text | Should -Match '"red": "#E55B4C"'
+            }
+            if ($slug -eq 'neon-arcade') {
+                $text | Should -Match '"cursorShape": "vintage"'
+                $text | Should -Match '"cursorHeight": 40'
+            }
+            if ($slug -eq 'moss') {
+                $text | Should -Match '"cursorShape": "underscore"'
+            }
+            if ($slug -eq 'harbor-night') {
+                $text | Should -Match 'harbor-glow.png'
+                $text | Should -Not -Match 'https?://'
+            }
+        }
+        $copied = Get-ChildItem -LiteralPath (Join-Path $script:Lab 'chroma') -Recurse -Filter 'harbor-glow.png'
+        @($copied).Count | Should -Be 1
+        $profile = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        @([regex]::Matches($profile, [regex]::Escape('# chroma:active'))).Count | Should -Be 1
+        $profile | Should -Match 'Import-ChromaSession'
+        $profile | Should -Not -Match 'Ember'
+        $profile | Should -Not -Match '#1A1311'
+        $profile | Should -Match '# user core'
+    }
+
+    It 'sets the prompt preset for classic, twoLine, and pathAndBranch' {
+        chroma apply moss | Out-Null
+        $classic = Invoke-ChromaPrompt
+        $classic | Should -Match ' > '
+        $classic | Should -Not -Match "`n"
+        chroma apply linen | Out-Null
+        $two = Invoke-ChromaPrompt
+        $two | Should -Match "`n> "
+        chroma apply ember | Out-Null
+        $branch = Invoke-ChromaPrompt
+        $branch | Should -Match ' > '
+        $branch | Should -Not -Match 'C:\\src\\chroma'
+    }
+
+    It 'refuses a user scheme with the generated name and writes nothing' {
+        $text = $script:SettingsTemplate.Replace('"Chroma - Not Chroma"', '"Chroma - Ember"')
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $text, $script:Utf8)
+        $before = Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH
+        $json = chroma apply ember -Json
+        $doc = $json | ConvertFrom-Json
+        $doc.ok | Should -BeFalse
+        $doc.code | Should -Be 1
+        $LASTEXITCODE | Should -Be 1
+        (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $before.Hash
+        Test-Path -LiteralPath (Join-Path $env:CHROMA_HOME 'backups') | Should -BeFalse
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be "# user core`n"
+    }
+
+    It 'supports -WhatIf without writing files' {
+        $before = Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH
+        $json = chroma apply ember -WhatIf -Json
+        $doc = $json | ConvertFrom-Json
+        $doc.ok | Should -BeTrue
+        $doc.whatIf | Should -BeTrue
+        $doc.code | Should -Be 0
+        $LASTEXITCODE | Should -Be 0
+        (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $before.Hash
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be "# user core`n"
+        Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+    }
+
+    It 'limits -CurrentOnly to the running edition' {
+        $json = chroma apply moss -CurrentOnly -Json
+        ($json | ConvertFrom-Json).ok | Should -BeTrue
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Match '# chroma:active'
+        (Read-ChromaLabText $env:CHROMA_PROFILE_DESKTOP) | Should -Be "# user desktop`n"
+        $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $desktop = $text.Substring($text.IndexOf('61c54bbd'), 220)
+        $desktop | Should -Not -Match 'colorScheme'
+        $text | Should -Match '"colorScheme": "Chroma - Moss"'
+    }
+
+    It 'undoes an unchanged apply and a second undo is empty' {
+        chroma apply ember -Json | Out-Null
+        $undo = chroma undo -Json | ConvertFrom-Json
+        $undo.ok | Should -BeTrue
+        $undo.hashMismatch | Should -BeFalse
+        $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $text | Should -Not -Match 'Chroma - Ember'
+        $text | Should -Match '// user comment'
+        $text | Should -Match '"name": "Campbell"'
+        $text | Should -Match '"foreground": "#CCCCCC",'
+        $text | Should -Match '"name": "Chroma - Not Chroma"'
+        $text | Should -Not -Match 'colorScheme'
+        $text | Should -Not -Match 'Cascadia Code'
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be "# user core`n"
+        (Read-ChromaLabText $env:CHROMA_PROFILE_DESKTOP) | Should -Be "# user desktop`n"
+        $again = chroma undo -Json | ConvertFrom-Json
+        $again.ok | Should -BeFalse
+        $again.code | Should -Be 1
+        $again.error | Should -Match 'Nothing to undo'
+    }
+
+    It 'keeps user edits on hash mismatch and reverts unchanged Chroma keys' {
+        chroma apply ember -Json | Out-Null
+        $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $text = $text.Replace('"background": "#0C0C0C"', '"background": "#010101"')
+        $marker = '"colorScheme": "Chroma - Ember"'
+        $idx = $text.IndexOf($marker)
+        $text = $text.Remove($idx, $marker.Length).Insert($idx, '"colorScheme": "Campbell"')
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $text, $script:Utf8)
+        $undo = chroma undo -Json | ConvertFrom-Json
+        $undo.hashMismatch | Should -BeTrue
+        @($undo.conflicts).Count | Should -BeGreaterThan 0
+        $after = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $after | Should -Match '"background": "#010101"'
+        $after | Should -Match '"colorScheme": "Campbell"'
+        $after | Should -Not -Match '"colorScheme": "Chroma - Ember"'
+        $after | Should -Not -Match 'Chroma - Ember'
+        $after | Should -Not -Match '"opacity": 96'
+        $after | Should -Match '"name": "Chroma - Not Chroma"'
+        $after | Should -Match '// user comment'
+    }
+
+    It 'returns code 3 when settings.json is missing or UTF-16' {
+        Remove-Item -LiteralPath $env:CHROMA_SETTINGS_PATH -Force
+        $missing = chroma apply ember -Json | ConvertFrom-Json
+        $missing.code | Should -Be 3
+        $LASTEXITCODE | Should -Be 3
+        $enc = New-Object System.Text.UnicodeEncoding $false, $true
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $script:SettingsTemplate, $enc)
+        $utf16 = chroma apply ember -Json | ConvertFrom-Json
+        $utf16.code | Should -Be 3
+        $bytes = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)
+        $bytes[0] | Should -Be 0xFF
+        $bytes[1] | Should -Be 0xFE
+    }
+
+    It 'imports, rejects a slug collision, and replaces with -Force' {
+        $source = Join-Path $script:Repo 'tests/fixtures/valid/uppercase-extension.json'
+        $first = chroma import $source -Json | ConvertFrom-Json
+        $first.ok | Should -BeTrue
+        $dest = Join-Path $env:CHROMA_HOME 'themes/bg-png/bg-png.tctheme.json'
+        $saved = Get-Content -LiteralPath $dest -Raw
+        ($saved -cmatch 'assets/bg\.png') | Should -BeTrue
+        ($saved -cmatch 'bg\.PNG') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $env:CHROMA_HOME 'themes/bg-png/assets/bg.png') | Should -BeTrue
+        $again = chroma import $source -Json | ConvertFrom-Json
+        $again.ok | Should -BeFalse
+        $again.code | Should -Be 1
+        $forced = chroma import $source -Force -Json | ConvertFrom-Json
+        $forced.ok | Should -BeTrue
+        $whatIfPath = Join-Path $script:Repo 'tests/fixtures/valid/colors-only.json'
+        $dry = chroma import $whatIfPath -WhatIf -Json | ConvertFrom-Json
+        $dry.whatIf | Should -BeTrue
+        $dry.code | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $env:CHROMA_HOME 'themes/colors-only') | Should -BeFalse
+    }
+
+    It 'rejects two assets that collapse to the same filename' {
+        $dir = Join-Path $script:Lab 'asset-clash'
+        New-Item -ItemType Directory -Path (Join-Path $dir 'assets') -Force | Out-Null
+        $png = Join-Path $script:Repo 'tests/fixtures/valid/assets/bg.PNG'
+        Copy-Item -LiteralPath $png -Destination (Join-Path $dir 'assets/bg.PNG')
+        Copy-Item -LiteralPath $png -Destination (Join-Path $dir 'assets/bg.png')
+        $assetFiles = @(Get-ChildItem -LiteralPath (Join-Path $dir 'assets') -File)
+        if ($assetFiles.Count -lt 2) {
+            Set-ItResult -Skipped -Because 'This filesystem stores bg.PNG and bg.png as one file, so the name collision cannot occur.'
+            return
+        }
+        $text = Get-Content -LiteralPath (Join-Path $script:Repo 'tests/fixtures/valid/uppercase-extension.json') -Raw
+        $text = $text.Replace('"bg-png"', '"asset-clash"')
+        [System.IO.File]::WriteAllText((Join-Path $dir 'theme.json'), $text, $script:Utf8)
+        $doc = chroma import (Join-Path $dir 'theme.json') -Json | ConvertFrom-Json
+        $doc.code | Should -Be 2
+    }
+}
+
+Describe 'exit codes and completion' {
+    BeforeAll {
+        Reset-ChromaLab
+    }
+
+    It 'uses codes 0 and 1 for help, unknown commands, and unknown slugs' {
+        $help = @(chroma help) -join "`n"
+        $LASTEXITCODE | Should -Be 0
+        $help | Should -Match 'preview'
+        chroma 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 1
+        $unknown = chroma dance -Json | ConvertFrom-Json
+        $unknown.code | Should -Be 1
+        $slug = chroma apply missing-theme -Json | ConvertFrom-Json
+        $slug.code | Should -Be 1
+        $extra = chroma list extra -Json | ConvertFrom-Json
+        $extra.code | Should -Be 1
+    }
+
+    It 'completes bundled slugs for apply and preview' {
+        $set = TabExpansion2 -inputScript 'Set-ChromaTheme -Slug em' -cursorColumn 24
+        @($set.CompletionMatches | ForEach-Object { $_.CompletionText }) | Should -Contain 'ember'
+        $scriptText = 'chroma preview ne'
+        $preview = TabExpansion2 -inputScript $scriptText -cursorColumn $scriptText.Length
+        @($preview.CompletionMatches | ForEach-Object { $_.CompletionText }) | Should -Contain 'neon-arcade'
+    }
+}
+
+Describe 'list and preview presentation' {
+    BeforeAll {
+        Reset-ChromaLab
+    }
+
+    It 'prints a grouped listing with an indented description and no object dump' {
+        $lines = @(chroma list)
+        $text = $lines -join "`n"
+        $text | Should -Not -Match 'System\.Collections'
+        $text | Should -Not -Match 'Document'
+        $text.IndexOf('ember') | Should -BeLessThan $text.IndexOf('linen')
+        $text.IndexOf('cyberpunk') | Should -BeLessThan $text.IndexOf('glacier')
+        $emberAt = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match 'ember' -and $lines[$i] -match 'Ember') { $emberAt = $i; break }
+        }
+        $emberAt | Should -BeGreaterThan -1
+        $lines[$emberAt + 1] | Should -BeLike '  Warm charcoal*'
+        $view = Get-ChromaTheme | Out-String
+        $view | Should -Not -Match 'System\.Collections'
+        $view | Should -Not -Match 'Document'
+        $view | Should -Match 'ember'
+    }
+
+    It 'keeps escape sequences out of theme objects and JSON' {
+        foreach ($record in @(Get-ChromaTheme)) {
+            foreach ($prop in @($record.PSObject.Properties)) {
+                if ($prop.Name -eq 'Document' -or $prop.Name -eq 'Colors') { continue }
+                [string]$prop.Value | Should -Not -Match ([char]27)
+            }
+            foreach ($key in @($record.Colors.Keys)) {
+                [string]$record.Colors[$key] | Should -Not -Match ([char]27)
+            }
+        }
+        (chroma list -Json) | Should -Not -Match ([char]27)
+        (chroma preview ember -Json) | Should -Not -Match ([char]27)
+    }
+
+    It 'prints plain text when output is piped, redirected, or NO_COLOR is set' {
+        $piped = chroma list | Out-String
+        $piped | Should -Not -Match ([char]27)
+        $piped | Should -Match 'ember'
+        $selected = chroma list | Select-String -Pattern 'ember' -SimpleMatch
+        @($selected).Count | Should -BeGreaterThan 0
+        "$selected" | Should -Not -Match ([char]27)
+
+        $previous = [Environment]::GetEnvironmentVariable('NO_COLOR')
+        try {
+            [Environment]::SetEnvironmentVariable('NO_COLOR', '1')
+            $quiet = @(chroma preview ember) -join "`n"
+            $quiet | Should -Not -Match ([char]27)
+            $quiet | Should -Match 'chroma apply ember'
+            $quiet | Should -Match 'Get-Nope : The term'
+        }
+        finally {
+            if ($null -eq $previous) { [Environment]::SetEnvironmentVariable('NO_COLOR', $null) }
+            else { [Environment]::SetEnvironmentVariable('NO_COLOR', $previous) }
+        }
+
+        $exe = (Get-Process -Id $PID).Path
+        $out = Join-Path $script:Lab 'redirected-list.txt'
+        $module = Join-Path $script:Repo 'Chroma/Chroma.psd1'
+        $commandText = "Import-Module -Name '" + ($module.Replace("'", "''")) + "' -Force; chroma list"
+        & $exe -NoProfile -Command $commandText > $out
+        $redirected = [System.IO.File]::ReadAllText($out)
+        $redirected | Should -Not -Match ([char]27)
+        $redirected | Should -Match 'ember'
+    }
+
+    It 'paints a tokenized preview that ends with labeled chips and the swatch' {
+        $shown = @(chroma preview ember)
+        $shownText = $shown -join "`n"
+        $shownText | Should -Match 'chroma apply ember'
+        $shownText | Should -Match '#1A1311'
+        $shownText | Should -Match '#F1E3D3'
+        $shownText | Should -Match 'C:\\dev\\terminus-chroma'
+        $shownText | Should -Match '\[main\] >'
+        foreach ($key in @('black', 'red', 'green', 'yellow', 'blue', 'purple', 'cyan', 'white', 'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightPurple', 'brightCyan', 'brightWhite')) {
+            ($shownText -cmatch ('(?<![A-Za-z])' + [regex]::Escape($key) + ' #')) | Should -BeTrue
+        }
+        $errorLine = @($shown | Where-Object { $_ -like '*Get-Nope*' })[0]
+        $visible = [regex]::Replace([string]$errorLine, ([string][char]27 + '\[[0-9;]*[A-Za-z]'), '')
+        $visible.Length | Should -BeLessOrEqual 80
+        foreach ($shownLine in $shown) {
+            $shownVisible = [regex]::Replace([string]$shownLine, ([string][char]27 + '\[[0-9;]*[A-Za-z]'), '')
+            $shownVisible.Trim() | Should -Not -Be 'True'
+            $shownVisible.Trim() | Should -Not -Be 'False'
+        }
+        $last = [string]$shown[-1]
+        $tail = (@($shown | Select-Object -Last 2) -join "`n")
+        $tailVisible = [regex]::Replace($tail, ([string][char]27 + '\[[0-9;]*[A-Za-z]'), '')
+        $coloredStrip = $last.Contains([string][char]0x258C)
+        $plainStrip = ($tailVisible -match '#2A201C') -and ($tailVisible -match '#8F7A6A')
+        ($coloredStrip -or $plainStrip) | Should -BeTrue
+        $shownText.IndexOf('chroma apply ember') | Should -BeLessThan ($shownText.Length - $last.Length)
+
+        InModuleScope Chroma {
+            $ember = Resolve-ChromaThemeRecord -Slug 'ember'
+            $esc = [string][char]27
+            $lines = Get-ChromaPreviewLines -Record $ember -Plain:$false -Width 80
+            $text = $lines -join "`n"
+            $text | Should -Not -Match '\[39m'
+            $visibleFirst = [regex]::Replace([string]$lines[0], ($esc + '\[[0-9;]*[A-Za-z]'), '')
+            $visibleFirst | Should -Be 'PS C:\dev\terminus-chroma [main] >'
+            $lines[0] | Should -Match '38;2;111;199;184'
+            $lines[0] | Should -Match '38;2;241;227;211'
+            $lines[0] | Should -Match '48;2;26;19;17'
+            $lines[0].EndsWith($esc + '[48;2;26;19;17m' + $esc + '[K' + $esc + '[0m') | Should -BeTrue
+            $text | Should -Match '38;2;134;170;224'
+            $text | Should -Match '38;2;143;122;106'
+            $text | Should -Match 'd----'
+            ([regex]::Matches([string]$lines[-1], [string][char]0x258C)).Count | Should -Be 16
+            $text.IndexOf('chroma apply ember') | Should -BeLessThan $text.LastIndexOf([string][char]0x258C)
+            $visiblePreview = [regex]::Replace($text, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+            $visiblePreview | Should -Match 'preview ember'
+            $visiblePreview | Should -Match '> chroma preview ember \[History\]'
+            $visiblePreview | Should -Not -Match 'cyberpunk'
+            $visiblePreview | Should -Not -Match '(?m)^True$'
+            $visiblePreview | Should -Not -Match '(?m)^False$'
+            $selectionLine = @($lines | Where-Object { ([regex]::Replace([string]$_, ($esc + '\[[0-9;]*[A-Za-z]'), '')).TrimEnd() -eq 'preview ember' })[0]
+            $selectionLine | Should -Not -BeNullOrEmpty
+            $selectionLine | Should -Match '48;2;63;42;30'
+            $selectionLine | Should -Not -Match ([regex]::Escape('48;2;63;42;30m' + $esc + '[K'))
+            $selectionLine.EndsWith($esc + '[48;2;26;19;17m' + $esc + '[K' + $esc + '[0m') | Should -BeTrue
+
+            $lantern = Resolve-ChromaThemeRecord -Slug 'paper-lantern'
+            $promptNode = Get-ChromaDictValue $lantern.Document 'prompt'
+            $psNode = Get-ChromaDictValue $promptNode 'psReadLine'
+            $tokens = Get-ChromaDictValue $psNode 'colors'
+            (Get-ChromaPreviewTokenHex -TokenColors $tokens -Palette $lantern.Colors -Token 'InlinePrediction') | Should -Be '#6B5E4E'
+            (Get-ChromaPreviewTokenHex -TokenColors $tokens -Palette $lantern.Colors -Token 'Command') | Should -Be '#1D4E89'
+
+            $swatch = Format-ChromaSwatch -Colors $ember.Colors
+            ([regex]::Matches($swatch, [string][char]0x258C)).Count | Should -Be 16
+            $swatch | Should -Match '38;2;245;245;245'
+            $swatch | Should -Match '38;2;20;20;20'
+            $plainSwatch = Format-ChromaSwatch -Colors $ember.Colors -Plain
+            $plainSwatch | Should -Not -Match ([char]27)
+            $plainRows = @($plainSwatch -split "`n")
+            $plainRows.Count | Should -Be 2
+            @($plainRows[0].Split(' ')).Count | Should -Be 8
+            @($plainRows[1].Split(' ')).Count | Should -Be 8
+            $plainRows[0].Length | Should -BeLessOrEqual 80
+            $plainRows[1].Length | Should -BeLessOrEqual 80
+            $plainRows[0] | Should -Match '^#2A201C '
+            $plainRows[1] | Should -Match '^#8F7A6A '
+            $plainPreview = Get-ChromaPreviewLines -Record $ember -Plain
+            foreach ($previewLine in $plainPreview) {
+                $previewLine.Trim() | Should -Not -Be 'True'
+                $previewLine.Trim() | Should -Not -Be 'False'
+            }
+
+            $coloredLine = Format-ChromaThemeLine -Record $ember -Color
+            $coloredLine.IndexOf([char]27) | Should -BeGreaterThan $coloredLine.IndexOf('Ember')
+            ([regex]::Matches($coloredLine, [string][char]0x258C)).Count | Should -Be 16
+
+            $segments = New-Object System.Collections.Generic.List[psobject]
+            Add-ChromaTextSegment $segments 'hi' '#FFFFFF' ''
+            $ending = (Format-ChromaBackground '#112233') + $esc + '[K' + $esc + '[0m'
+            $narrow = Format-ChromaPaintedLine -Segments $segments.ToArray() -BackgroundHex '#112233' -DefaultForeground '#FFFFFF' -Plain:$false -Width 40
+            $wide = Format-ChromaPaintedLine -Segments $segments.ToArray() -BackgroundHex '#112233' -DefaultForeground '#FFFFFF' -Plain:$false -Width 120
+            $narrow.EndsWith($ending) | Should -BeTrue
+            $wide.EndsWith($ending) | Should -BeTrue
+            $narrow | Should -Not -Match '\[39m'
+            $longSegments = New-Object System.Collections.Generic.List[psobject]
+            Add-ChromaTextSegment $longSegments ('x' * 100) '#FFFFFF' ''
+            $wrapped = Format-ChromaPaintedLine -Segments $longSegments.ToArray() -BackgroundHex '#112233' -DefaultForeground '#FFFFFF' -Width 80
+            $wrappedParts = @($wrapped -split "`n")
+            $wrappedParts.Count | Should -BeGreaterThan 1
+            foreach ($wrappedPart in $wrappedParts) {
+                $wrappedPart.EndsWith($ending) | Should -BeTrue
+                ([regex]::Replace($wrappedPart, ($esc + '\[[0-9;]*[A-Za-z]'), '')).Length | Should -BeLessThan 80
+            }
+            $text | Should -Not -Match 'PSStyle'
+
+            foreach ($hex in @('#000000', '#FFFFFF', '#808080', '#2A201C', '#FFF6EA', '#8F7A6A', '#F1E3D3')) {
+                $tick = Get-ChromaTickHex $hex
+                @('#141414', '#F5F5F5') | Should -Contain $tick
+                $chosen = Get-ChromaContrastRatio -Foreground $tick -Background $hex
+                $otherHex = '#141414'
+                if ($tick -ceq '#141414') { $otherHex = '#F5F5F5' }
+                $other = Get-ChromaContrastRatio -Foreground $otherHex -Background $hex
+                $chosen | Should -BeGreaterOrEqual $other
+            }
+        }
+    }
+
+    It 'keeps preview and list lines inside 80 and 120 columns' {
+        InModuleScope Chroma {
+            $esc = [string][char]27
+            $slugs = @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'linen', 'glacier', 'harbor-night', 'paper-lantern')
+            foreach ($width in @(80, 120)) {
+                foreach ($slug in $slugs) {
+                    $record = Resolve-ChromaThemeRecord -Slug $slug
+                    $record | Should -Not -BeNullOrEmpty
+                    foreach ($plainFlag in @($false, $true)) {
+                        $preview = Get-ChromaPreviewLines -Record $record -Plain:$plainFlag -Width $width
+                        $blob = @($preview) -join "`n"
+                        if (-not $plainFlag) { $blob | Should -Not -Match '\[39m' }
+                        foreach ($line in @($preview)) {
+                            foreach ($part in @([string]$line -split "`n")) {
+                                $visible = [regex]::Replace($part, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                                $visible.Length | Should -BeLessOrEqual $width
+                                $visible.Trim() | Should -Not -Be 'True'
+                                $visible.Trim() | Should -Not -Be 'False'
+                            }
+                        }
+                        $visibleBlob = [regex]::Replace($blob, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                        $visibleBlob | Should -Match ('preview ' + [regex]::Escape($slug))
+                        $visibleBlob | Should -Match ('chroma preview ' + [regex]::Escape($slug) + ' \[History\]')
+                    }
+                    foreach ($colorFlag in @($false, $true)) {
+                        $wantPlain = [bool]$colorFlag
+                        $listed = Format-ChromaThemeLine -Record $record -Plain:$wantPlain -Color:(-not $wantPlain) -Width $width
+                        foreach ($part in @($listed -split "`n")) {
+                            $visible = [regex]::Replace([string]$part, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                            $visible.Length | Should -BeLessOrEqual $width
+                        }
+                        $described = Format-ChromaThemeDescription -Record $record -Width $width
+                        $describedParts = @($described -split "`n")
+                        $rejoined = [string]::Join(' ', @($describedParts | ForEach-Object { $_.Trim() }))
+                        $rejoined | Should -Be ([string]$record.Description)
+                        foreach ($part in $describedParts) {
+                            ([string]$part).Length | Should -BeLessOrEqual $width
+                        }
+                    }
+                }
+            }
+            $ember = Resolve-ChromaThemeRecord -Slug 'ember'
+            $narrowList = @((Format-ChromaThemeLine -Record $ember -Color -Width 80) -split "`n")
+            $narrowList.Count | Should -BeGreaterThan 1
+            ([regex]::Replace($narrowList[0], ($esc + '\[[0-9;]*[A-Za-z]'), '')) | Should -Not -Match ([string][char]0x258C)
+            ([regex]::Replace($narrowList[1], ($esc + '\[[0-9;]*[A-Za-z]'), '')) | Should -Match ([string][char]0x258C)
+            $wideList = @((Format-ChromaThemeLine -Record $ember -Color -Width 120) -split "`n")
+            $wideList.Count | Should -Be 1
+            $cyber = Resolve-ChromaThemeRecord -Slug 'cyberpunk'
+            @((Format-ChromaThemeDescription -Record $cyber -Width 80) -split "`n").Count | Should -BeGreaterThan 1
+            @((Format-ChromaThemeDescription -Record $cyber -Width 120) -split "`n").Count | Should -Be 1
+        }
+    }
+}
+
+Describe 'apply restores the original setup' {
+    BeforeEach {
+        Reset-ChromaLab
+    }
+
+    It 'restores settings, the profile, and PSReadLine after switching themes' {
+        $settingsBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)
+        $profileBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        $colorBefore = (Get-PSReadLineOption).PSObject.Properties['CommandColor'].Value
+        chroma apply harbor-night -Json | Out-Null
+        $firstState = Get-Content -LiteralPath $env:CHROMA_STATE_PATH -Raw | ConvertFrom-Json
+        $firstSnap = $firstState.psReadLinePrevious | ConvertTo-Json -Compress
+        chroma apply cyberpunk -Json | Out-Null
+        $secondState = Get-Content -LiteralPath $env:CHROMA_STATE_PATH -Raw | ConvertFrom-Json
+        $secondSnap = $secondState.psReadLinePrevious | ConvertTo-Json -Compress
+        "$firstSnap" | Should -Be "$secondSnap"
+        $undo = chroma undo -Json | ConvertFrom-Json
+        $undo.ok | Should -BeTrue
+        $settingsAfter = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)
+        $profileAfter = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        [Convert]::ToBase64String($settingsBefore) | Should -Be ([Convert]::ToBase64String($settingsAfter))
+        [Convert]::ToBase64String($profileBefore) | Should -Be ([Convert]::ToBase64String($profileAfter))
+        $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $text | Should -Not -Match 'Harbor Night'
+        $text | Should -Not -Match 'backgroundImage'
+        $text | Should -Not -Match 'useAcrylic'
+        $text | Should -Not -Match 'Cascadia'
+        $colorAfter = (Get-PSReadLineOption).PSObject.Properties['CommandColor'].Value
+        "$colorAfter" | Should -Be "$colorBefore"
+        $again = chroma undo -Json | ConvertFrom-Json
+        $again.code | Should -Be 1
+    }
+
+    It 'restores the original setup when the same theme is applied twice' {
+        $before = (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash
+        chroma apply ember -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        chroma undo -Json | Out-Null
+        (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $before
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be "# user core`n"
+    }
+
+    It 'keeps a UTF-8 BOM and non-ASCII profile text' {
+        $utf8Bom = New-Object System.Text.UTF8Encoding $true
+        $original = "# Profil de Jos$([char]0x00E9) $([char]0x2014) caf$([char]0x00E9)`nSet-Alias ll Get-ChildItem`n"
+        [System.IO.File]::WriteAllText($env:CHROMA_PROFILE_CORE, $original, $utf8Bom)
+        $before = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        $before.Length | Should -BeGreaterThan 55
+        $before[0] | Should -Be 0xEF
+        chroma apply ember -Json | Out-Null
+        $mid = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        $mid[0] | Should -Be 0xEF
+        $mid[1] | Should -Be 0xBB
+        $mid[2] | Should -Be 0xBF
+        chroma undo -Json | Out-Null
+        $after = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        [Convert]::ToBase64String($before) | Should -Be ([Convert]::ToBase64String($after))
+    }
+
+    It 'creates a new Windows PowerShell profile with a UTF-8 BOM' {
+        Remove-Item -LiteralPath $env:CHROMA_PROFILE_DESKTOP -Force
+        chroma apply moss -Json | Out-Null
+        $desktop = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_DESKTOP)
+        $desktop[0] | Should -Be 0xEF
+        $desktop[1] | Should -Be 0xBB
+        $desktop[2] | Should -Be 0xBF
+        $core = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        $core[0] | Should -Be 0x23
+    }
+
+    It 'writes files by replacing a temp file in the same directory' {
+        InModuleScope Chroma {
+            $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('chroma-atomic-' + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            try {
+                $path = Join-Path $dir 'note.txt'
+                Write-ChromaUtf8File -Path $path -Text "one`n" -Bom $true
+                Write-ChromaUtf8File -Path $path -Text "two`n" -Bom $true
+                $bytes = [System.IO.File]::ReadAllBytes($path)
+                $bytes[0] | Should -Be 0xEF
+                $bytes[1] | Should -Be 0xBB
+                $bytes[2] | Should -Be 0xBF
+                ([System.IO.File]::ReadAllText($path)).Trim() | Should -Be 'two'
+                @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -like '.chroma-*' }).Count | Should -Be 0
+            }
+            finally {
+                Remove-Item -LiteralPath $dir -Recurse -Force
+            }
+        }
+    }
+
+    It 'exits 1 when settings.json has no PowerShell profile unless -Force' {
+        $onlyCmd = @'
+{
+    "profiles": { "defaults": {}, "list": [ { "guid": "{0caa0dad-35be-5f56-a8ff-afceeeaa6101}", "name": "Command Prompt", "commandline": "cmd.exe" } ] },
+    "schemes": []
+}
+'@
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $onlyCmd, $script:Utf8)
+        $before = (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash
+        $blocked = chroma apply glacier -Json | ConvertFrom-Json
+        $blocked.code | Should -Be 1
+        $blocked.error | Should -Match 'No Windows PowerShell'
+        (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $before
+        Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+        $forced = chroma apply glacier -Force -Json | ConvertFrom-Json
+        $forced.ok | Should -BeTrue
+        (@($forced.warnings) -join ' ') | Should -Match 'Force'
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Match 'Chroma - Glacier'
+    }
+
+    It 'exits 3 on a read-only settings file and leaves no image or state' {
+        Get-ChildItem -LiteralPath $script:Lab -Recurse -Filter 'harbor-glow.png' -ErrorAction SilentlyContinue | Remove-Item -Force
+        $item = Get-Item -LiteralPath $env:CHROMA_SETTINGS_PATH
+        $item.IsReadOnly = $true
+        try {
+            $doc = chroma apply harbor-night -Json | ConvertFrom-Json
+            $doc.code | Should -Be 3
+            $doc.error | Should -Match 'No changes were written'
+            Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+            (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be "# user core`n"
+            @(Get-ChildItem -LiteralPath $script:Lab -Recurse -Filter 'harbor-glow.png' -ErrorAction SilentlyContinue).Count | Should -Be 0
+        }
+        finally {
+            $item.IsReadOnly = $false
+        }
+    }
+
+    It 'joins lines only when the source ended with a newline' {
+        InModuleScope Chroma {
+            (Join-ChromaLines -Lines @('a', 'b') -Newline "`n" -EndsWithNewline $false) | Should -Be "a`nb"
+            (Join-ChromaLines -Lines @('a', 'b') -Newline "`n" -EndsWithNewline $true) | Should -Be "a`nb`n"
+            (Join-ChromaLines -Lines @() -Newline "`n" -EndsWithNewline $true) | Should -Be ''
+        }
+    }
+
+    It 'uses the module name on PSModulePath and SilentlyContinue either way' {
+        $saved = $env:PSModulePath
+        try {
+            InModuleScope Chroma {
+                $line = Get-ChromaProfileLine
+                $line | Should -Match 'SilentlyContinue'
+                $line | Should -Match 'Import-ChromaSession \} # chroma:active'
+                $line | Should -Match 'Import-Module -Name'
+            }
+            $root = Join-Path $script:Lab 'module-path'
+            $folder = Join-Path $root 'Chroma'
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            New-Item -ItemType File -Path (Join-Path $folder 'Chroma.psd1') -Force | Out-Null
+            $env:PSModulePath = $root + [System.IO.Path]::PathSeparator + $saved
+            InModuleScope Chroma {
+                $line = Get-ChromaProfileLine
+                $line | Should -Be 'if (Import-Module Chroma -PassThru -ErrorAction SilentlyContinue) { Import-ChromaSession } # chroma:active'
+                $line | Should -Match '-PassThru'
+            }
+        }
+        finally {
+            $env:PSModulePath = $saved
+        }
+    }
+
+    It 'migrates an old profile line and undo still removes it' {
+        $original = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        chroma apply ember -Json | Out-Null
+        $oldLine = 'Import-Module Chroma -ErrorAction SilentlyContinue; Import-ChromaSession # chroma:active'
+        InModuleScope Chroma -Parameters @{ OldLine = $oldLine } {
+            $path = $env:CHROMA_PROFILE_CORE
+            $current = Get-ChromaProfileLine
+            $file = Read-ChromaUtf8File $path
+            $text = $file.Text.Replace($current, $OldLine)
+            Write-ChromaUtf8File -Path $path -Text $text -Bom $file.Bom
+            $state = Read-ChromaState
+            foreach ($entry in @(Get-ChromaDictValue $state 'files')) {
+                $kind = [string](Get-ChromaDictValue $entry 'kind')
+                $entryPath = [string](Get-ChromaDictValue $entry 'path')
+                if ($kind -cne 'profile' -or $entryPath -cne $path) { continue }
+                $entry['line'] = $OldLine
+                $entry['hash'] = Get-ChromaSha256Text -Text $text -Bom $file.Bom
+            }
+            Write-ChromaState $state
+        }
+        chroma apply ember -Json | Out-Null
+        $migrated = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $migrated | Should -Match 'if \(Import-Module'
+        $migrated | Should -Match '-PassThru'
+        $migrated | Should -Not -Match ([regex]::Escape($oldLine))
+        InModuleScope Chroma {
+            $path = $env:CHROMA_PROFILE_CORE
+            $state = Read-ChromaState
+            $record = Find-ChromaStateFile -State $state -Path $path -Kind 'profile'
+            $line = [string](Get-ChromaDictValue $record 'line')
+            $line | Should -Match '-PassThru'
+            $file = Read-ChromaUtf8File $path
+            $hash = Get-ChromaSha256Text -Text $file.Text -Bom $file.Bom
+            [string](Get-ChromaDictValue $record 'hash') | Should -Be $hash
+            $file.Text | Should -Match ([regex]::Escape($line))
+        }
+        chroma undo -Json | Out-Null
+        $after = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        [Convert]::ToBase64String($original) | Should -Be ([Convert]::ToBase64String($after))
+    }
+
+    It 'writes through a symlink without replacing the link' {
+        $realSettings = Join-Path $script:Lab 'real-settings.json'
+        $linkSettings = Join-Path $script:Lab 'link-settings.json'
+        $realProfile = Join-Path $script:Lab 'real-core.ps1'
+        $linkProfile = Join-Path $script:Lab 'link-core.ps1'
+        [System.IO.File]::Copy($env:CHROMA_SETTINGS_PATH, $realSettings, $true)
+        [System.IO.File]::Copy($env:CHROMA_PROFILE_CORE, $realProfile, $true)
+        try {
+            New-Item -ItemType SymbolicLink -Path $linkSettings -Target $realSettings -ErrorAction Stop | Out-Null
+            New-Item -ItemType SymbolicLink -Path $linkProfile -Target $realProfile -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Set-ItResult -Skipped -Because 'This environment cannot create symbolic links.'
+            return
+        }
+        $savedSettings = $env:CHROMA_SETTINGS_PATH
+        $savedProfile = $env:CHROMA_PROFILE_CORE
+        try {
+            $env:CHROMA_SETTINGS_PATH = $linkSettings
+            $env:CHROMA_PROFILE_CORE = $linkProfile
+            $applied = chroma apply moss -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            $settingsItem = Get-Item -LiteralPath $linkSettings -Force
+            $profileItem = Get-Item -LiteralPath $linkProfile -Force
+            $settingsItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint | Should -Not -Be 0
+            $profileItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint | Should -Not -Be 0
+            (Read-ChromaLabText $realSettings) | Should -Match 'Chroma - Moss'
+            (Read-ChromaLabText $linkSettings) | Should -Match 'Chroma - Moss'
+            (Read-ChromaLabText $realProfile) | Should -Match '-PassThru'
+        }
+        finally {
+            $env:CHROMA_SETTINGS_PATH = $savedSettings
+            $env:CHROMA_PROFILE_CORE = $savedProfile
+        }
+    }
+
+    It 'skips PSReadLine warnings when the host is not interactive' {
+        chroma apply ember -Json | Out-Null
+        InModuleScope Chroma {
+            (Test-ChromaSkipSessionColors -ModuleLoaded $false -Interactive $true) | Should -BeTrue
+            (Test-ChromaSkipSessionColors -ModuleLoaded $true -Interactive $false) | Should -BeTrue
+            (Test-ChromaSkipSessionColors -ModuleLoaded $true -Interactive $true) | Should -BeFalse
+            $savedMinimum = $script:ChromaPsReadLineMinimum
+            $savedOverride = $script:ChromaInteractiveOverride
+            $script:ChromaPsReadLineMinimum = [version]'99.0.0'
+            $script:ChromaInteractiveOverride = $false
+            $record = Resolve-ChromaThemeRecord -Slug 'ember'
+            try {
+                $quiet = @(Update-ChromaSessionColors -Document $record.Document 3>&1 | ForEach-Object { "$_" })
+                ($quiet -join "`n") | Should -Not -Match 'PSReadLine'
+                $script:ChromaInteractiveOverride = $true
+                $loud = @(Update-ChromaSessionColors -Document $record.Document 3>&1 | ForEach-Object { "$_" })
+                ($loud -join "`n") | Should -Match 'PSReadLine 2.0.0'
+            }
+            finally {
+                $script:ChromaPsReadLineMinimum = $savedMinimum
+                $script:ChromaInteractiveOverride = $savedOverride
+            }
+        }
+    }
+
+    It 'ignores an unreadable PSModulePath entry' {
+        $saved = $env:PSModulePath
+        $locked = Join-Path $script:Lab 'locked-modules'
+        New-Item -ItemType Directory -Path $locked -Force | Out-Null
+        try {
+            & chmod 000 $locked
+            $env:PSModulePath = $locked
+            InModuleScope Chroma {
+                { Test-ChromaModuleOnPath } | Should -Not -Throw
+                Test-ChromaModuleOnPath | Should -BeFalse
+            }
+        }
+        finally {
+            & chmod 755 $locked
+            $env:PSModulePath = $saved
+        }
+    }
+
+    It 'marks the active theme in the listing' {
+        chroma apply ember -Json | Out-Null
+        $text = @(chroma list) -join "`n"
+        $text | Should -Match '(?m)^\* ember'
+        chroma undo -Json | Out-Null
+    }
+}
+
+Describe 'QA scenarios' {
+    It 'passes every messy-settings scenario in the current host' {
+        $exe = (Get-Process -Id $PID).Path
+        $qa = Join-Path $script:Repo 'tests/qa/qa.ps1'
+        $output = @(& $exe -NoProfile -File $qa)
+        $fails = @($output | Where-Object { "$_" -match '^FAIL' })
+        $fails | Should -BeNullOrEmpty
+        @($output | Where-Object { "$_" -match '^PASS' }).Count | Should -Be 25
+    }
+}
+
+Describe 'module sources' {
+    It 'builds escape sequences without PSStyle' {
+        $files = @(Get-ChildItem -Path (Join-Path $script:Repo 'Chroma') -Recurse -Include '*.ps1', '*.psd1', '*.psm1', '*.ps1xml')
+        $blob = (($files | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n")
+        $blob | Should -Not -Match '\$PSStyle'
+        $blob | Should -Match '\[char\]27'
+    }
+}

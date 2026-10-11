@@ -31,7 +31,42 @@
     "keyword": "not",
     "messageIncludes": "\\u0000"
   },
+  "description-bom-char.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
   "description-esc.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-hangul-filler.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-line-separator.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-mongolian-vowel.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-paragraph-separator.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-soft-hyphen.json": {
+    "path": "$.metadata.description",
+    "keyword": "not",
+    "messageIncludes": "\\u0000"
+  },
+  "description-word-joiner.json": {
     "path": "$.metadata.description",
     "keyword": "not",
     "messageIncludes": "\\u0000"

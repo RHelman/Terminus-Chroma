@@ -31,8 +31,11 @@ What the schema allows is a closed set of objects. `additionalProperties` is `fa
 
 - ASCII controls U+0000–U+001F, including newline and ESC (U+001B)
 - DEL and the C1 range U+007F–U+009F (U+009B is a CSI opener in Windows Terminal)
-- Bidi overrides and isolates U+202A–U+202E and U+2066–U+2069
+- Soft hyphen U+00AD and Mongolian vowel separator U+180E
 - Zero-width and directional marks U+200B–U+200F
+- Line separator U+2028 and paragraph separator U+2029
+- Bidi overrides and isolates U+202A–U+202E and U+2066–U+2069
+- Word joiner U+2060, Hangul filler U+3164, and BOM U+FEFF
 
 That rejection is separate from `^` and `$`. In Python and .NET, `$` matches before a final newline, so a pattern alone would accept `"harbor\n"` or `"#ff0000\n"`.
 
@@ -78,7 +81,9 @@ Unknown top-level keys fail. A theme that only recolors the terminal can omit `a
 | `accentColor` | no | Gallery-card color. Same hex rules as scheme colors. Not written to the scheme. |
 | `tags` | no | One to eight unique tags. Omit the property when empty. |
 
-`name`, `author`, and `description` allow printable text, including apostrophes, colons, parentheses, and slashes (`Night: paper (soft)/ink`, `O'Brien`). They still reject the controls, bidi overrides, and zero-width characters listed above. `description` is at most 280 characters.
+`name`, `author`, and `description` allow printable text, including apostrophes, colons, parentheses, and slashes (`Night: paper (soft)/ink`, `O'Brien`). They still reject the controls, bidi overrides, and invisible characters listed above. `description` is at most 280 characters.
+
+The schema counts padding as part of the length. On import and apply, the module trims leading and trailing whitespace and the same invisible characters from `name`, `author`, and `description`. A value that is empty after that trim fails with keyword `minLength`. The trimmed text is what list shows and what apply uses in `Chroma - <name>`.
 
 Font faces keep a tighter set: letters, digits, space, period, underscore, and hyphen.
 
@@ -145,7 +150,7 @@ Hex form, same as Windows Terminal's `Color` definition:
 
 On apply, Chroma writes a `schemes` entry whose properties are exactly the color keys present in the file, plus `name` set to `Chroma - <metadata.name>`. Omitted `cursorColor` or `selectionBackground` are omitted on the scheme, and Windows Terminal keeps its own default for that property. Required keys are always written.
 
-`chroma list` prints the sixteen ANSI keys as a swatch strip, in this order: `black`, `red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `white`, then the eight `bright*` keys in that same hue order. Each cell is a true-color background. `#RGB` is expanded by doubling digits before it is shown.
+`chroma list` prints the sixteen ANSI keys as a swatch strip, in this order: `black`, `red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `white`, then the eight `bright*` keys in that same hue order. Each chip is three cells wide, with a one-cell gap and a wider gap before `brightBlack`. One cell is a tick, `#141414` or `#F5F5F5`, whichever contrasts more with that chip. `#RGB` is expanded by doubling digits before it is shown. Dark themes are listed before light themes. The swatch stays on the slug line when the row fits in the window, and moves to the next indented line when it does not. The description is indented under that and wraps on word boundaries.
 
 ## appearance
 
@@ -233,9 +238,9 @@ Every token value in the file is `#RRGGBB`. `Selection` and `ListPredictionSelec
 The module writes those colors two ways:
 
 - Into the current session, by calling `Set-PSReadLineOption` directly, so the change is immediate.
-- Into the Chroma region of `$PROFILE`, so a new session loads them. The profile text is generated from the template. Theme text is not interpolated into that script.
+- Into the next session, by the single marked profile line, which calls `Import-ChromaSession`. That command reads the active theme from state and applies the built-in template. Theme text is not interpolated into the profile.
 
-Windows PowerShell 5.1 can be running an old PSReadLine that does not accept `#RRGGBB`. The module will require a PSReadLine version that does. The minimum build is left to the module change.
+`#RRGGBB` token colors need PSReadLine 2.0.0 or newer. `InlinePrediction`, `ListPrediction`, and `ListPredictionSelected` need PSReadLine 2.2.0 or newer. An older module warns, skips the colors it cannot set, and still writes the Windows Terminal scheme.
 
 Handlers are not representable: `AddToHistoryHandler`, `CommandValidationHandler`, `ViModeChangeHandler`, `PromptText`, and `PredictionSource` are outside this object on purpose. Prediction plugins can load code, so v1 does not set `PredictionSource`.
 
@@ -249,14 +254,15 @@ Handlers are not representable: `AddToHistoryHandler`, `CommandValidationHandler
 
 The branch name comes from a fixed git invocation inside the module, not from the theme. If git is unavailable or the directory is not a work tree, the template omits the branch. The theme cannot replace that command or the prompt character.
 
-Apply updates the prompt function in the current session. By default it also writes the same function into the Chroma region of `$PROFILE` for both Windows PowerShell 5.1 and PowerShell 7, so a new session of either edition agrees. `-CurrentOnly` writes only the `$PROFILE` of the edition that invoked `chroma`. The region is delimited by sentinel comments that include the slug:
+Apply updates the prompt function in the current session. By default it also writes exactly one marked line into `$PROFILE` for both Windows PowerShell 5.1 and PowerShell 7, so a new session of either edition loads the active theme from Chroma's state file. `-CurrentOnly` writes only the `$PROFILE` of the edition that invoked `chroma`. The line imports this module and calls `Import-ChromaSession`. The slug and the colors stay in state. Theme text is not part of the profile script:
 
 ```powershell
-# chroma:begin harbor-night
-# chroma:end
+if (Import-Module Chroma -PassThru -ErrorAction SilentlyContinue) { Import-ChromaSession } # chroma:active
 ```
 
-`chroma undo` (`Restore-ChromaTheme`) removes that region and restores the previous prompt function in the current session.
+If `Chroma` is not on `PSModulePath`, the line uses the absolute path of `Chroma.psd1` inside the same `if (Import-Module -Name '...' -PassThru -ErrorAction SilentlyContinue)` guard. A missing module does not call `Import-ChromaSession` and does not fail the prompt. Apply replaces an older marked line and updates the recorded line and hash so undo can remove it.
+
+A later apply replaces that line. It does not add a second one. `chroma undo` (`Restore-ChromaTheme`) removes the line when it still matches the line Chroma wrote, and restores the previous prompt function in the current session. If the user has edited the line, undo leaves it and warns.
 
 ## How commands use the file
 
@@ -271,11 +277,15 @@ Apply updates the prompt function in the current session. By default it also wri
 
 `chroma list` with `-Json` returns the same records, including hex colors, and does not print ANSI.
 
-`chroma preview` paints three canned samples. It does not run `git status` and it does not run a failing command.
+`chroma preview` paints a canned session. It does not run `git status` and it does not run a failing command. Each sample line uses the theme background and then resets.
 
-1. A sample prompt in the layout preset (or `classic` when the theme has no preset), using `foreground` on `background`, with token colors from `prompt.psReadLine.colors` when those keys exist.
-2. A sample `git status` listing. Staged paths use `green`. Modified, unstaged paths use `red`. That is the same split plain `git status` uses.
-3. A sample error line. The text uses `prompt.psReadLine.colors.Error` when set, and `red` otherwise.
+1. A sample prompt in the layout preset (or `classic` when the theme has no preset). `PS`, the path, the brackets, and `>` use `foreground`. The branch uses `cyan`. `pathAndBranch` is `[main] >`.
+2. A tokenized command. Token colors come from `prompt.psReadLine.colors`. A missing token falls back to a palette slot, so a theme that omits `InlinePrediction` still previews that token in `brightBlack`.
+3. A sample `git status` listing. Staged paths use `green`. Modified, unstaged paths use `red`. Directory mode bits use `brightBlack`.
+4. A selection of the current theme slug, and a list-prediction row for `chroma preview <slug>`. Those backgrounds cover only their text.
+5. A short error line that fits in 80 columns. The text uses `prompt.psReadLine.colors.Error` when set, and `red` otherwise.
+
+Preview does not use SGR 39. Lines wider than the window are split, and each piece restores the theme background before erase-in-line. The preview ends with a footer, labeled chips, and the 16-color swatch. Redirected output, a pipeline, and `NO_COLOR` print the same text with no escape sequences.
 
 Preview does not change the font, opacity, acrylic, or background image. Those are Windows Terminal profile settings and show up after `chroma apply`, when Windows Terminal reloads `settings.json`.
 
@@ -283,7 +293,7 @@ Preview does not change the font, opacity, acrylic, or background image. Those a
 
 ### Undo
 
-`Restore-ChromaTheme` (`chroma undo`) does not replace `settings.json` with a backup of the whole file. It reverts only the keys Chroma wrote: the scheme entry it created, the profile appearance keys it set, and the Chroma region of `$PROFILE`.
+`Restore-ChromaTheme` (`chroma undo`) does not replace `settings.json` with a backup of the whole file. It reverts only the keys Chroma wrote: the scheme entry it created, the profile appearance keys it set, and the one marked line in `$PROFILE`.
 
 Apply records a hash of `settings.json` after the write. Undo compares the current file to that hash. When they differ, someone edited the file after apply. Undo warns and does not wipe those edits. It reverts a Chroma key only when the current value is still the value Chroma wrote. When the user has changed that key, Undo leaves the user's value and reports the conflict.
 
@@ -313,7 +323,7 @@ pip install "check-jsonschema==0.38.2"
 python3 -m check_jsonschema --schemafile schema/theme.schema.json harbor-night.tctheme.json
 ```
 
-`bash scripts/validate-themes.sh` checks the themes in this repository. Once the module exists, the same check is `Test-ChromaTheme -Path .\harbor-night.tctheme.json`, then `chroma import`, `chroma preview`, and `chroma apply`.
+`bash scripts/validate-themes.sh` checks the themes in this repository. The same check in the module is `Test-ChromaTheme -Path .\harbor-night.tctheme.json`, then `chroma import`, `chroma preview`, and `chroma apply`.
 
 ## Validation in this repository
 
@@ -324,7 +334,7 @@ python3 -m check_jsonschema --schemafile schema/theme.schema.json harbor-night.t
 | `tests/fixtures/valid/*.json` | Valid, including a colors-only document with no `appearance` and no `prompt`. Fixtures are schema-only; they are not contrast-checked |
 | `tests/fixtures/invalid/*.json` | Invalid. Each file is well-formed JSON and fails for the reason in [`expected-failures.json`](../tests/fixtures/expected-failures.json): a JSON path and a schema keyword |
 
-The invalid set covers a script property on `prompt`, an Oh My Posh config, a prompt format string, an ANSI PSReadLine color, a bad hex color, unknown keys, a remote background URL, a `..` background path, a slug that is not a command name, trailing and doubled hyphens, reserved device names (`con`, `nul`, `aux`, `com1`, `lpt9`, `assets/aux.png`), a trailing newline in a slug, a name, and a color, and description text containing ESC (`\u001b`), U+009B, a bidi override, and a zero-width space. `tests/fixtures/valid/uppercase-extension.json` accepts `assets/bg.PNG` and punctuation in the display name.
+The invalid set covers a script property on `prompt`, an Oh My Posh config, a prompt format string, an ANSI PSReadLine color, a bad hex color, unknown keys, a remote background URL, a `..` background path, a slug that is not a command name, trailing and doubled hyphens, reserved device names (`con`, `nul`, `aux`, `com1`, `lpt9`, `assets/aux.png`), a trailing newline in a slug, a name, and a color, and description text containing ESC (`\u001b`), U+009B, a bidi override, a zero-width space, U+2028, U+2029, U+2060, U+FEFF, U+00AD, U+180E, and U+3164. `tests/fixtures/valid/uppercase-extension.json` accepts `assets/bg.PNG` and punctuation in the display name.
 
 CI runs [`.github/workflows/validate-themes.yml`](../.github/workflows/validate-themes.yml), which installs `check-jsonschema` 0.38.2 and runs `scripts/validate-themes.sh`. The script checks this schema against the draft 2020-12 metaschema, validates every bundled theme and example, and runs `tools/design/check.py` so those files also meet the contrast bars. Render previews are not part of CI.
 
@@ -332,7 +342,7 @@ CI runs [`.github/workflows/validate-themes.yml`](../.github/workflows/validate-
 
 v1 does not include these. They are omitted on purpose, not forgotten.
 
-- The Chroma module, the WinUI gallery, and online sharing.
+- The WinUI gallery and online sharing. The module is `Chroma/` in this repository. Command details are in [cli.md](cli.md).
 - conhost, Command Prompt profiles, and WSL profiles.
 - Raw PowerShell, script blocks, Oh My Posh, and remote theme URLs.
 - PSReadLine ANSI colors, ConsoleColor names, and prediction plugins.
