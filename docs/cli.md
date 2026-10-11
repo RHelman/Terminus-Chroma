@@ -31,7 +31,8 @@ Approved cmdlets do the same work. `chroma` is the short form.
 | `-WhatIf` | apply, import, undo | Plan the change, write nothing, exit 0 when the plan is valid. |
 | `-Confirm` | apply, import, undo | Prompt before writing. |
 | `-Force` | import, apply | Import: replace an installed slug. Without it, a collision exits 1. Apply: write the scheme even when `settings.json` has no PowerShell profile. |
-| `-CurrentOnly` | apply | Update only the Windows Terminal profile and `$PROFILE` for the edition that is running. |
+| `-CurrentOnly` | apply | Update only the Windows Terminal profile and `$PROFILE` for the edition that is running. It does not limit the window theme. |
+| `-NoWindowTheme` | apply | Skip the Windows Terminal window theme. The color scheme is still written. |
 
 `-WhatIf` on an unknown slug, a schema failure, or a scheme name Chroma does not own still returns that error code. It does not turn a bad request into success.
 
@@ -168,7 +169,26 @@ Chroma creates or replaces only schemes it owns. Built-in schemes stay untouched
 
 PowerShell profiles are the inbox profile named `Windows PowerShell` (or its well-known guid) and the profile whose source is `Windows.Terminal.PowershellCore`, when those entries already exist. Apply does not create a profile entry and does not change Command Prompt or WSL. If neither PowerShell profile is present, apply writes nothing and exits 1. `-Force` still writes the color scheme and adds a warning.
 
-`-CurrentOnly` uses Windows PowerShell when the session is desktop (`PSEdition Desktop`, Windows PowerShell 5.1, or `CHROMA_EDITION=Desktop`). Otherwise it uses PowerShell 7.
+`-CurrentOnly` uses Windows PowerShell when the session is desktop (`PSEdition Desktop`, Windows PowerShell 5.1, or `CHROMA_EDITION=Desktop`). Otherwise it uses PowerShell 7. It does not limit the window theme.
+
+On Windows Terminal 1.16 or newer, apply also writes a window theme named `Chroma - <metadata.name>` and sets the global `theme` key to it. The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. `-CurrentOnly` does not limit it. `-NoWindowTheme` skips that write and is not a warning.
+
+`settings.json` does not record the Windows Terminal version. Chroma reads the install that owns the settings file. Stable (`Microsoft.WindowsTerminal`) and Preview (`Microsoft.WindowsTerminalPreview`) are detected separately, so one install's version is never used for the other.
+
+A packaged install is checked in this order:
+
+1. The current user's package registrations at `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`. Each subkey is a package full name, `Name_Version_Architecture_ResourceId_PublisherId`. This key does not require an administrator. Listing `%ProgramFiles%\WindowsApps` does, and a normal install cannot read it.
+2. A running `WindowsTerminal` process, using `FileVersionInfo` of its executable path, when that path belongs to the same package as the settings file. Access errors are ignored.
+3. The package folder name under `%ProgramFiles%\WindowsApps`, when that directory can be listed. `AppxManifest.xml` Identity Version must agree when the manifest can be read.
+4. `Get-AppxPackage`, with an eight-second timeout. PowerShell 7 starts `powershell.exe -NoProfile` for this call. The compatibility layer can run longer than the timeout, so PowerShell 7 does not call `Get-AppxPackage` in-process. Windows PowerShell 5.1 calls it directly.
+
+An unpackaged install uses the file version of `WindowsTerminal.exe` or `wt.exe`, and ignores the Store alias under `WindowsApps`.
+
+A confirmed version of 1.16 or newer is stored in Chroma's state as `terminalVersions`, keyed by the settings path and the install kind (`stable`, `preview`, or `unpackaged`), with the source that produced it. Later applies reuse that entry for seven days. An unknown result is not stored, and neither is a version older than 1.16, so installing or upgrading Windows Terminal is picked up on the next apply. When a fresh detection succeeds with a different version, the cache entry is replaced. `chroma undo` keeps the cache.
+
+When the version cannot be confirmed, apply skips the window theme, warns, and does not guess. The warning tells you to pass `-NoWindowTheme` to silence it. The color scheme is still written. `-Json` includes `version` and `source` on each `windowTheme.results` entry when detection succeeded. `CHROMA_WT_VERSION` overrides detection. It must be `Major.Minor.Build` or `Major.Minor.Build.Revision`. An unparseable value does not fall through to detection, and that override is not cached.
+
+The global `theme` key is replaced when it is missing, a built-in (`system`, `light`, `dark`, `legacySystem`, `legacyLight`, `legacyDark`), or a Chroma theme this install owns. A theme name the user defined, or a value that is not a theme name, is left unchanged and apply warns. If `themes` already contains `Chroma - <metadata.name>` and Chroma did not create that entry, the window theme is skipped with a warning. That skip does not fail the apply the way a scheme-name collision does. Chroma never overwrites a theme entry it does not own.
 
 The profile file gets one line. When `Chroma` is already on `PSModulePath` the line uses the module name, so moving the install does not break the next session. Otherwise it uses the absolute path of `Chroma.psd1`. `-PassThru` with `-ErrorAction SilentlyContinue` means a missing module does not run `Import-ChromaSession` and does not write an error.
 
@@ -180,7 +200,7 @@ A later apply replaces an older marked line, including `Import-Module Chroma -Er
 
 A new Windows PowerShell profile is created as UTF-8 with a BOM. An existing profile keeps the BOM it already had. Writes go to a temporary file in the same directory and then replace the target. If a write fails, Chroma restores the files it already changed, deletes images copied for that apply, removes a new state file, and exits 3. The message says that no changes were written.
 
-Switching themes does not forget the original terminal. Apply restores the previous theme's keys in memory first, then writes the new theme on top of that original baseline. `chroma undo` after `ember` then `cyberpunk` puts back the settings, profile, PSReadLine colors, and PSStyle formatting colors from before the first apply.
+Switching themes does not forget the original terminal. Apply restores the previous theme's keys in memory first, then writes the new theme on top of that original baseline. `chroma undo` after `ember` then `cyberpunk` puts back the settings, profile, PSReadLine colors, PSStyle formatting colors, and window theme from before the first apply. A Chroma window-theme entry left behind by the earlier theme is removed. If `theme` was missing before Chroma, undo removes the key. It does not write `"dark"`.
 
 `CHROMA_PROFILE_DESKTOP` and `CHROMA_PROFILE_CORE` override the two profile paths.
 
@@ -223,6 +243,12 @@ A timestamped backup is written under the Chroma home `backups` directory before
   "settings": ["C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows Terminal\\settings.json"],
   "profiles": ["C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1"],
   "backups": ["C:\\Users\\me\\AppData\\Local\\Chroma\\backups\\20261011T120000000Z-settings.json"],
+  "windowTheme": {
+    "scope": "The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. -CurrentOnly does not limit it.",
+    "results": [
+      { "settings": "C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows Terminal\\settings.json", "written": true, "name": "Chroma - Ember", "version": "1.21.3231.0", "source": "registry" }
+    ]
+  },
   "psStyle": {
     "supported": true,
     "set": [
@@ -243,7 +269,9 @@ A timestamped backup is written under the Chroma home `backups` directory before
 }
 ```
 
-`-WhatIf` returns `whatIf: true`, a `plan` array, a `psStyle` object, and does not include `settings` or `backups`. Missing `settings.json` is code 3. The `sgr` field is the ANSI parameter list without the ESC character, so `-Json` stays free of color sequences.
+`-WhatIf` returns `whatIf: true`, a `plan` array, a `windowTheme` object, a `psStyle` object, and does not include `settings` or `backups`. The plan states the window-theme scope, or the reason it was skipped. Missing `settings.json` is code 3. The `sgr` field is the ANSI parameter list without the ESC character, so `-Json` stays free of color sequences.
+
+A skipped window theme sets `written` to false and adds `reason`. Version skips and skips caused by a user theme are also listed in `warnings`. `-NoWindowTheme` is a `reason` only. It is not a warning.
 
 ## chroma import
 
@@ -265,7 +293,7 @@ A slug that is already installed fails with code 1 unless `-Force`. `-Force` bac
 
 ## chroma undo
 
-`chroma undo` reverts the keys Chroma wrote, back to the setup from before the first apply in this undo record, then clears that record. A second undo is code 1, `Nothing to undo`. Applying theme A and then theme B does not make B's undo stop on A. Keys only A set, such as a background image or acrylic, are removed too.
+`chroma undo` reverts the keys Chroma wrote, back to the setup from before the first apply in this undo record, then clears that record. A second undo is code 1, `Nothing to undo`. Applying theme A and then theme B does not make B's undo stop on A. Keys only A set, such as a background image, acrylic, or a window theme, are removed too. If the global `theme` key was missing before Chroma, undo removes it. A Chroma-owned `themes` entry is removed. When Chroma created the `themes` property and that was its only entry, the property is removed. A theme the user defined is left in place.
 
 Apply stores a hash of each file it wrote. When the current hash differs, undo warns and still reverts a key whose raw JSON text is exactly what Chroma wrote. A key the user changed is left in place and listed under `conflicts`. Unrelated edits, including edits inside other schemes, stay. The profile line is removed only when it still equals the recorded line.
 
@@ -319,7 +347,7 @@ Display names are trimmed before the empty check. A name that is only whitespace
 
 ## State and environment
 
-State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records the active slug, owned scheme names, the files Chroma wrote, the hash and raw text of each value, the previous PSReadLine colors, and the previous PSStyle sequences (`psStylePrevious`) plus the sequences Chroma last wrote (`psStyleApplied`). The first PSStyle snapshot is kept when a later apply switches themes. The profile line does not contain the slug or any PSStyle assignment. New sessions pick up formatting colors when `Import-ChromaSession` reads that state.
+State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records the active slug, owned scheme names, owned window-theme names, the files Chroma wrote, the hash and raw text of each value, the previous PSReadLine colors, the previous PSStyle sequences (`psStylePrevious`) plus the sequences Chroma last wrote (`psStyleApplied`), and `terminalVersions`. That list caches a confirmed Windows Terminal version of 1.16 or newer for each settings file and install kind. The first PSStyle snapshot is kept when a later apply switches themes. The profile line does not contain the slug or any PSStyle assignment. New sessions pick up formatting colors when `Import-ChromaSession` reads that state. `chroma undo` clears the apply record and keeps `terminalVersions`.
 
 | Variable | Use |
 | --- | --- |
@@ -331,3 +359,4 @@ State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records 
 | `CHROMA_EDITION` | `Desktop` or `Core`, for `-CurrentOnly` |
 | `CHROMA_THEMES_PATH` | Bundled themes directory |
 | `CHROMA_EXAMPLES_PATH` | Examples directory |
+| `CHROMA_WT_VERSION` | Windows Terminal version override for the window theme. `Major.Minor.Build` or `Major.Minor.Build.Revision`. An unparseable value skips the window theme and is not guessed |

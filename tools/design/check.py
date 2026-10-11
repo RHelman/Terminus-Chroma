@@ -87,6 +87,28 @@ def contrast(first: str, second: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
+def channel_byte(hex_color: str, index: int) -> int:
+    """One 0..255 channel. #RGB doubles digits, matching the module."""
+    text = hex_color.lstrip("#")
+    if len(text) == 3:
+        text = "".join(character * 2 for character in text)
+    return int(text[index : index + 2], 16)
+
+
+def mix_toward(background: str, foreground: str, percent: int) -> str:
+    """Mix background toward foreground. Same integer formula as WindowTheme.ps1.
+
+    Each channel is (from * (100 - percent) + toward * percent + 50) // 100.
+    """
+    mixed = []
+    for index in (0, 2, 4):
+        scaled = (channel_byte(background, index) * (100 - percent)) + (
+            channel_byte(foreground, index) * percent
+        )
+        mixed.append((scaled + 50) // 100)
+    return "#" + "".join(f"{value:02X}" for value in mixed)
+
+
 def lab_from_linear(red: float, green: float, blue: float) -> tuple[float, float, float]:
     """CIELAB from linear sRGB channels."""
     x = (0.4124 * red + 0.3576 * green + 0.1805 * blue) / 0.95047
@@ -250,6 +272,24 @@ def check(doc: dict) -> tuple[list[str], dict]:
             if distance < 20:
                 fails.append(f"{first}~{second} dE {distance:.1f}<20")
 
+    # tab.background is the string terminalBackground, so the active tab is
+    # colors.background. Inactive tabs (tab.unfocusedBackground) and the tab
+    # row use that color mixed 8% toward the foreground. The 3% mix is only
+    # the tab row of an unfocused window. Windows Terminal Tab.cpp uses
+    # Windows.UI.Colors.Black when the tab color is light and White when it
+    # is dark. Chroma follows metadata.tone: light -> #000000, dark -> #FFFFFF.
+    tab_row = mix_toward(background, foreground, 8)
+    tab_text = "#000000" if tone == "light" else "#FFFFFF"
+    numbers["tabRow"] = contrast(background, tab_row)
+    numbers["inactiveTab"] = contrast(background, tab_row)
+    numbers["tabText"] = contrast(tab_text, tab_row)
+    if numbers["tabRow"] < 1.15:
+        fails.append(f"tab vs tab row {numbers['tabRow']:.3f}<1.15")
+    if numbers["inactiveTab"] < 1.15:
+        fails.append(f"active tab vs inactive tab {numbers['inactiveTab']:.3f}<1.15")
+    if numbers["tabText"] < 4.5:
+        fails.append(f"tab text vs tab row {numbers['tabText']:.2f}<4.5")
+
     return fails, numbers
 
 
@@ -274,6 +314,9 @@ def format_summary(slug: str, numbers: dict, fails: list[str]) -> str:
         f"RG-deut {numbers['red/green']['deutan_dE']:.1f}",
         f"bRG-deut {numbers['brightRed/brightGreen']['deutan_dE']:.1f}",
         f"minBright {min(numbers['bright_dE'].values()):.1f}",
+        f"tab {numbers['tabRow']:.3f}",
+        f"inactive {numbers['inactiveTab']:.3f}",
+        f"tabText {numbers['tabText']:.2f}",
     ]
     for name, record in numbers["bgtok"].items():
         main = record.get("min_main")

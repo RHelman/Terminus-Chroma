@@ -10,6 +10,7 @@ BeforeAll {
     $env:CHROMA_EDITION = 'Core'
     Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:CHROMA_WT_VERSION -ErrorAction SilentlyContinue
     $script:Utf8 = New-Object System.Text.UTF8Encoding $false
     $script:SettingsTemplate = @'
 {
@@ -49,6 +50,9 @@ BeforeAll {
     ]
 }
 '@
+    # Git on Windows checks the test file out with CRLF. The replacements below
+    # search for a line feed, so keep the fixture in LF.
+    $script:SettingsTemplate = $script:SettingsTemplate.Replace("`r`n", "`n").Replace("`r", "`n")
     function script:Reset-ChromaLab {
         [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $script:SettingsTemplate, $script:Utf8)
         [System.IO.File]::WriteAllText($env:CHROMA_PROFILE_DESKTOP, "# user desktop`n", $script:Utf8)
@@ -60,6 +64,7 @@ BeforeAll {
             Remove-Item -LiteralPath $env:CHROMA_HOME -Recurse -Force
         }
         $env:CHROMA_EDITION = 'Core'
+        Remove-Item Env:CHROMA_WT_VERSION -ErrorAction SilentlyContinue
     }
     function script:Read-ChromaLabText {
         param([string]$Path)
@@ -1518,5 +1523,656 @@ Describe 'PSStyle formatting colors' {
             $dry.psStyle.supported | Should -BeFalse
             (@($dry.plan) -join "`n") | Should -Match 'PSStyle formatting colors skipped'
         }
+    }
+}
+
+Describe 'window theme' {
+    BeforeAll {
+        $script:WindowScope = 'The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. -CurrentOnly does not limit it.'
+        $script:WindowVersion = '1.21.3231.0'
+    }
+
+    BeforeEach {
+        Reset-ChromaLab
+    }
+
+    AfterEach {
+        Remove-Item Env:CHROMA_WT_VERSION -ErrorAction SilentlyContinue
+    }
+
+    It 'parses versions, package folders, and install kind without guessing' {
+        $root = Join-Path $script:Lab 'pkg-versions'
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        $stable64 = Join-Path $root 'Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe'
+        $stableArm = Join-Path $root 'Microsoft.WindowsTerminal_1.21.3231.0_arm64__8wekyb3d8bbwe'
+        $preview = Join-Path $root 'Microsoft.WindowsTerminalPreview_1.22.2702.0_x64__8wekyb3d8bbwe'
+        New-Item -ItemType Directory -Path $stable64, $stableArm, $preview -Force | Out-Null
+        $alias = Join-Path $script:Lab 'WindowsApps\wt.exe'
+        New-Item -ItemType Directory -Path (Split-Path $alias) -Force | Out-Null
+        [System.IO.File]::WriteAllText($alias, 'not-empty')
+        $empty = Join-Path $script:Lab 'empty-wt.exe'
+        [System.IO.File]::WriteAllBytes($empty, [byte[]]@())
+        $env:CHROMA_TEST_PKG = $root
+        $env:CHROMA_TEST_ALIAS = $alias
+        $env:CHROMA_TEST_EMPTY = $empty
+        $parsed = InModuleScope Chroma {
+            $short = ConvertTo-ChromaTerminalVersion '1.16'
+            $three = ConvertTo-ChromaTerminalVersion '1.16.0'
+            $four = ConvertTo-ChromaTerminalVersion '1.15.0.0'
+            $previewText = ConvertTo-ChromaTerminalVersion '1.21.3231.0-preview'
+            $stable = Get-ChromaPackagedVersionFromRoot -Root $env:CHROMA_TEST_PKG -Kind 'stable'
+            $previewKind = Get-ChromaPackagedVersionFromRoot -Root $env:CHROMA_TEST_PKG -Kind 'preview'
+            $mixed = ConvertTo-ChromaTerminalVersion 'nope'
+            [pscustomobject]@{
+                Short          = ($null -eq $short)
+                Three          = $(if ($three) { $three.ToString() } else { '' })
+                ThreeSupported = (Test-ChromaWindowThemeSupported $three)
+                OldSupported   = (Test-ChromaWindowThemeSupported $four)
+                Preview        = $(if ($previewText) { $previewText.ToString() } else { '' })
+                Stable         = $(if ($stable) { $stable.ToString() } else { '' })
+                PreviewPackage = $(if ($previewKind) { $previewKind.ToString() } else { '' })
+                Mixed          = ($null -eq $mixed)
+                StableKind     = (Get-ChromaTerminalInstallKind 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json')
+                PreviewPath    = (Get-ChromaTerminalInstallKind 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json')
+                Unpackaged     = (Get-ChromaTerminalInstallKind 'C:\Users\me\AppData\Local\Microsoft\Windows Terminal\settings.json')
+                Other          = (Get-ChromaTerminalInstallKind 'C:\temp\settings.json')
+                Alias          = (Test-ChromaStoreAliasPath $env:CHROMA_TEST_ALIAS)
+                ExeAlias       = $null -eq (Get-ChromaExecutableVersion $env:CHROMA_TEST_ALIAS)
+                ExeEmpty       = $null -eq (Get-ChromaExecutableVersion $env:CHROMA_TEST_EMPTY)
+                EmberRow       = (Get-ChromaMixedHex -Background '#1A1311' -Foreground '#F1E3D3' -Percent 8)
+                EmberDim       = (Get-ChromaMixedHex -Background '#1A1311' -Foreground '#F1E3D3' -Percent 3)
+            }
+        }
+        $parsed.Short | Should -BeTrue
+        $parsed.Three | Should -Be '1.16.0.0'
+        $parsed.ThreeSupported | Should -BeTrue
+        $parsed.OldSupported | Should -BeFalse
+        $parsed.Preview | Should -Be '1.21.3231.0'
+        $parsed.Stable | Should -Be '1.21.3231.0'
+        $parsed.PreviewPackage | Should -Be '1.22.2702.0'
+        $parsed.Mixed | Should -BeTrue
+        $parsed.StableKind | Should -Be 'stable'
+        $parsed.PreviewPath | Should -Be 'preview'
+        $parsed.Unpackaged | Should -Be 'unpackaged'
+        $parsed.Other | Should -BeNullOrEmpty
+        $parsed.Alias | Should -BeTrue
+        $parsed.ExeAlias | Should -BeTrue
+        $parsed.ExeEmpty | Should -BeTrue
+        $parsed.EmberRow | Should -Be '#2B2421'
+        $parsed.EmberDim | Should -Be '#201917'
+
+        $other = Join-Path $root 'Microsoft.WindowsTerminal_1.20.0.0_x64__8wekyb3d8bbwe'
+        New-Item -ItemType Directory -Path $other -Force | Out-Null
+        $disagree = InModuleScope Chroma {
+            $none = Get-ChromaPackagedVersionFromRoot -Root $env:CHROMA_TEST_PKG -Kind 'stable'
+            $null -eq $none
+        }
+        $disagree | Should -BeTrue
+        Remove-Item -LiteralPath $other -Recurse -Force
+
+        $manifest64 = Join-Path $stable64 'AppxManifest.xml'
+        $manifestArm = Join-Path $stableArm 'AppxManifest.xml'
+        $badManifest = '<Package><Identity Name="Microsoft.WindowsTerminal" Version="9.9.9.9" /></Package>'
+        [System.IO.File]::WriteAllText($manifest64, $badManifest)
+        [System.IO.File]::WriteAllText($manifestArm, $badManifest)
+        $rejected = InModuleScope Chroma {
+            $null -eq (Get-ChromaPackagedVersionFromRoot -Root $env:CHROMA_TEST_PKG -Kind 'stable')
+        }
+        $rejected | Should -BeTrue
+        $goodManifest = '<Package><Identity Name="Microsoft.WindowsTerminal" Version="1.21.3231.0" /></Package>'
+        [System.IO.File]::WriteAllText($manifest64, $goodManifest)
+        [System.IO.File]::WriteAllText($manifestArm, $goodManifest)
+        $agreed = InModuleScope Chroma {
+            (Get-ChromaPackagedVersionFromRoot -Root $env:CHROMA_TEST_PKG -Kind 'stable').ToString()
+        }
+        $agreed | Should -Be '1.21.3231.0'
+
+        # An unreadable manifest does not contradict the folder name.
+        $locked = Join-Path $stableArm 'AppxManifest.xml'
+        [System.IO.File]::WriteAllText($locked, 'not xml')
+        try { [System.IO.File]::SetAttributes($locked, [System.IO.FileAttributes]::Normal) } catch { }
+        $unix = ($PSVersionTable.Platform -eq 'Unix')
+        try {
+            if ($unix) { & chmod 000 $locked }
+            $trusted = InModuleScope Chroma {
+                (Get-ChromaPackagedVersionFromRoot -Root $env:CHROMA_TEST_PKG -Kind 'stable').ToString()
+            }
+            $trusted | Should -Be '1.21.3231.0'
+        }
+        finally {
+            if ($unix) { & chmod 644 $locked }
+        }
+    }
+
+    It 'skips when the version is unknown, too old, or not a version' {
+        $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $unknown = chroma apply ember -Json | ConvertFrom-Json
+        $unknown.ok | Should -BeTrue
+        $unknown.windowTheme.scope | Should -Be $script:WindowScope
+        $unknown.windowTheme.results.written | Should -BeFalse
+        $unknown.windowTheme.results.reason | Should -Be 'Skipped the window theme because the Windows Terminal version could not be confirmed. Themes were not written. Windows Terminal 1.16 or newer is required. Pass -NoWindowTheme to skip this check without a warning.'
+        $unknown.windowTheme.results.version | Should -BeNullOrEmpty
+        $unknown.windowTheme.results.source | Should -BeNullOrEmpty
+        (@($unknown.warnings) -join "`n") | Should -Be $unknown.windowTheme.results.reason
+        $unknownText = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $unknownText | Should -Not -Match '"themes"'
+        $unknownText | Should -Not -Match '"theme"'
+        $unknownText | Should -Match '"colorScheme": "Chroma - Ember"'
+
+        Reset-ChromaLab
+        $env:CHROMA_WT_VERSION = '1.15.0'
+        $old = chroma apply ember -Json | ConvertFrom-Json
+        $old.windowTheme.results.written | Should -BeFalse
+        $old.windowTheme.results.reason | Should -Be 'Skipped the window theme because Windows Terminal 1.15.0.0 is older than 1.16. Themes were not written.'
+        $old.windowTheme.results.version | Should -Be '1.15.0.0'
+        $old.windowTheme.results.source | Should -Be 'environment'
+        (@($old.warnings) -join "`n") | Should -Be $old.windowTheme.results.reason
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Not -Match '"theme"'
+
+        Reset-ChromaLab
+        $env:CHROMA_WT_VERSION = '1.16'
+        $bad = chroma apply ember -Json | ConvertFrom-Json
+        $bad.windowTheme.results.written | Should -BeFalse
+        $bad.windowTheme.results.reason | Should -Be "Skipped the window theme because CHROMA_WT_VERSION '1.16' is not a Major.Minor.Build[.Revision] version. The version was not guessed, and themes were not written."
+        (@($bad.warnings) -join "`n") | Should -Be $bad.windowTheme.results.reason
+        $badText = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $badText | Should -Not -Match '"theme"'
+        $badText | Should -Match '"colorScheme": "Chroma - Ember"'
+        $badText | Should -Not -Be $before
+    }
+
+    It 'writes the derived window theme and keeps -Json to one document' {
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $items = @(chroma apply ember -Json)
+        $items.Count | Should -Be 1
+        $doc = $items[0] | ConvertFrom-Json
+        $doc.ok | Should -BeTrue
+        $doc.windowTheme.scope | Should -Be $script:WindowScope
+        $doc.windowTheme.results.written | Should -BeTrue
+        $doc.windowTheme.results.name | Should -Be 'Chroma - Ember'
+        $doc.windowTheme.results.settings | Should -Be $env:CHROMA_SETTINGS_PATH
+        $doc.windowTheme.results.version | Should -Be '1.21.3231.0'
+        $doc.windowTheme.results.source | Should -Be 'environment'
+        @($doc.warnings | Where-Object { $_ }).Count | Should -Be 0
+        $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $text | Should -Match '// user comment'
+        $text | Should -Match '"theme": "Chroma - Ember"'
+        $text | Should -Match '"name": "Chroma - Ember"'
+        $text | Should -Match '"background": "terminalBackground"'
+        $text | Should -Match '"background": "#2B2421"'
+        $tabColor = [regex]::Match($text, '(?s)"tab": \{\s*"background": "terminalBackground",\s*"unfocusedBackground": "([^"]+)"').Groups[1].Value
+        $tabColor | Should -Be '#2B2421'
+        $rowColors = [regex]::Match($text, '(?s)"tabRow": \{\s*"background": "([^"]+)",\s*"unfocusedBackground": "([^"]+)"')
+        $rowColors.Groups[1].Value | Should -Be '#2B2421'
+        $rowColors.Groups[2].Value | Should -Be '#201917'
+        $text | Should -Match '"applicationTheme": "dark"'
+        $text | Should -Match '"useMica": false'
+        $cmd = [regex]::Match($text, '(?s)"name": "Command Prompt".{0,120}')
+        $cmd.Value | Should -Not -Match 'colorScheme'
+        $text | Should -Match '"opacity": 100'
+
+        $lines = @(chroma apply linen)
+        ($lines -join "`n") | Should -Match ([regex]::Escape($script:WindowScope))
+        $linen = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $linen | Should -Match '"applicationTheme": "light"'
+        $linen | Should -Match '"theme": "Chroma - Linen"'
+        $linen | Should -Not -Match 'Chroma - Ember'
+    }
+
+    It 'overrides a built-in theme and restores it on undo' {
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $text = $script:SettingsTemplate.Replace("    ]`n}", "    ],`n    `"theme`": `"dark`"`n}")
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $text, $script:Utf8)
+        $original = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        chroma apply ember -Json | Out-Null
+        $applied = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $applied | Should -Match '"theme": "Chroma - Ember"'
+        $applied | Should -Not -Match '"theme": "dark"'
+        chroma undo -Json | Out-Null
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $original
+    }
+
+    It 'removes a theme key that was missing and restores the original bytes' {
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $original = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $original | Should -Not -Match '"theme"'
+        chroma apply ember -Json | Out-Null
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Match '"themes"'
+        chroma undo -Json | Out-Null
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $original
+    }
+
+    It 'leaves a user theme and a colliding themes entry unchanged' {
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $user = $script:SettingsTemplate.Replace("    ]`n}", "    ],`n    `"theme`": `"My Night`"`n}")
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $user, $script:Utf8)
+        $doc = chroma apply ember -Json | ConvertFrom-Json
+        $doc.ok | Should -BeTrue
+        $doc.windowTheme.results.written | Should -BeFalse
+        $doc.windowTheme.results.reason | Should -Be "Skipped the window theme because settings.json theme is 'My Night', which is not a built-in Windows Terminal theme or a Chroma theme."
+        (@($doc.warnings) -join "`n") | Should -Be $doc.windowTheme.results.reason
+        $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $text | Should -Match '"theme": "My Night"'
+        $text | Should -Not -Match '"themes"'
+        $text | Should -Match '"colorScheme": "Chroma - Ember"'
+
+        Reset-ChromaLab
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $pair = $script:SettingsTemplate.Replace("    ]`n}", "    ],`n    `"theme`": { `"light`": `"light`", `"dark`": `"dark`" }`n}")
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $pair, $script:Utf8)
+        $pairDoc = chroma apply ember -Json | ConvertFrom-Json
+        $pairDoc.windowTheme.results.written | Should -BeFalse
+        $pairDoc.windowTheme.results.reason | Should -Be 'Skipped the window theme because settings.json theme is not a theme name. A custom theme value was left unchanged.'
+        $pairText = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $pairText | Should -Match '"light": "light"'
+        $pairText | Should -Match '"dark": "dark"'
+        $pairText | Should -Not -Match 'terminalBackground'
+
+        Reset-ChromaLab
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $owned = @'
+{
+    // user comment
+    "profiles": {
+        "defaults": {},
+        "list": [
+            {
+                "guid": "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}",
+                "name": "Windows PowerShell",
+                "commandline": "powershell.exe"
+            }
+        ]
+    },
+    "schemes": [],
+    "theme": "dark",
+    "themes": [
+        { "name": "Chroma - Ember", "tab": { "background": "#111111" } }
+    ]
+}
+'@
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $owned, $script:Utf8)
+        $collision = chroma apply ember -Json | ConvertFrom-Json
+        $collision.ok | Should -BeTrue
+        $collision.windowTheme.results.reason | Should -Be "Skipped the window theme because 'Chroma - Ember' already exists in themes and was not created by Chroma."
+        $after = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $after | Should -Match '"theme": "dark"'
+        $after | Should -Match '"background": "#111111"'
+        $after | Should -Not -Match 'terminalBackground'
+        $after | Should -Match '"colorScheme": "Chroma - Ember"'
+    }
+
+    It 'restores the original file after a theme switch and drops the orphaned window theme' {
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $original = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        chroma apply ember -Json | Out-Null
+        chroma apply tidepool -Json | Out-Null
+        $switched = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $switched | Should -Match '"theme": "Chroma - Tidepool"'
+        $switched | Should -Match '"name": "Chroma - Tidepool"'
+        $switched | Should -Not -Match 'Chroma - Ember'
+        chroma undo -Json | Out-Null
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $original
+    }
+
+    It 'round-trips a file that had no schemes property' {
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $bare = @'
+{
+    // keep me
+    "profiles": {
+        "list": [
+            {
+                "guid": "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}",
+                "name": "Windows PowerShell"
+            }
+        ]
+    }
+}
+'@
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $bare, $script:Utf8)
+        chroma apply moss -Json | Out-Null
+        $applied = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $applied | Should -Match '"schemes"'
+        $applied | Should -Match '"themes"'
+        $applied | Should -Match '"theme": "Chroma - Moss"'
+        $applied | Should -Match '// keep me'
+        chroma undo -Json | Out-Null
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $bare
+    }
+
+    It 'supports -WhatIf, -NoWindowTheme, and -CurrentOnly' {
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $dry = chroma apply ember -WhatIf -Json | ConvertFrom-Json
+        $dry.whatIf | Should -BeTrue
+        $dry.windowTheme.scope | Should -Be $script:WindowScope
+        $dry.windowTheme.results.written | Should -BeTrue
+        $dry.windowTheme.results.name | Should -Be 'Chroma - Ember'
+        $dry.windowTheme.results.version | Should -Be '1.21.3231.0'
+        $dry.windowTheme.results.source | Should -Be 'environment'
+        ((@($dry.plan) -join "`n")) | Should -Match ([regex]::Escape($script:WindowScope))
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $before
+        Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+
+        $optOut = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
+        $optOut.ok | Should -BeTrue
+        $optOut.windowTheme.scope | Should -Be $script:WindowScope
+        $optOut.windowTheme.results.written | Should -BeFalse
+        $optOut.windowTheme.results.reason | Should -Be 'Skipped the window theme because -NoWindowTheme was specified.'
+        @($optOut.warnings | Where-Object { $_ -match 'NoWindowTheme' }).Count | Should -Be 0
+        $optText = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $optText | Should -Not -Match '"themes"'
+        $optText | Should -Not -Match '"theme"'
+        $optText | Should -Match '"colorScheme": "Chroma - Ember"'
+
+        Reset-ChromaLab
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $current = chroma apply moss -CurrentOnly -Json | ConvertFrom-Json
+        $current.ok | Should -BeTrue
+        $current.windowTheme.results.written | Should -BeTrue
+        $currentText = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $currentText | Should -Match '"theme": "Chroma - Moss"'
+        $desktop = $currentText.Substring($currentText.IndexOf('61c54bbd'), 220)
+        $desktop | Should -Not -Match 'colorScheme'
+        (Read-ChromaLabText $env:CHROMA_PROFILE_DESKTOP) | Should -Be "# user desktop`n"
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Match '# chroma:active'
+    }
+
+    It 'refuses a themes value that is not an array' {
+        $env:CHROMA_WT_VERSION = $script:WindowVersion
+        $text = $script:SettingsTemplate.Replace("    ]`n}", "    ],`n    `"themes`": { `"name`": `"nope`" }`n}")
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $text, $script:Utf8)
+        $before = (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash
+        $doc = chroma apply ember -Json | ConvertFrom-Json
+        $doc.code | Should -Be 3
+        $doc.error | Should -Match 'themes must be an array'
+        (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $before
+    }
+
+    It 'restores seeded opacity and useAcrylic after harbor-night' {
+        $seeded = $script:SettingsTemplate.Replace(
+            '"commandline": "powershell.exe",',
+            '"commandline": "powershell.exe",' + "`n                `"opacity`": 75,`n                `"useAcrylic`": false,"
+        ).Replace(
+            '"source": "Windows.Terminal.PowershellCore"',
+            '"source": "Windows.Terminal.PowershellCore",' + "`n                `"opacity`": 75,`n                `"useAcrylic`": false"
+        )
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $seeded, $script:Utf8)
+        $original = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        ([regex]::Matches($original, '"opacity": 75')).Count | Should -Be 2
+        chroma apply harbor-night -Json | Out-Null
+        $applied = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        ([regex]::Matches($applied, '"opacity": 90')).Count | Should -Be 2
+        ([regex]::Matches($applied, '"useAcrylic": true')).Count | Should -Be 2
+        $applied | Should -Not -Match '"opacity": 75'
+        $applied | Should -Not -Match '"themes"'
+        $cmd = [regex]::Match($applied, '(?s)"name": "Command Prompt".{0,80}')
+        $cmd.Value | Should -Not -Match 'opacity'
+        chroma undo -Json | Out-Null
+        $restored = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $restored | Should -Be $original
+        ([regex]::Matches($restored, '"opacity": 75')).Count | Should -Be 2
+        ([regex]::Matches($restored, '"useAcrylic": false')).Count | Should -Be 2
+        $restored | Should -Not -Match '"opacity": 90'
+        $restored | Should -Not -Match '"useAcrylic": true'
+    }
+
+    It 'reads each package from the registry without mixing stable and preview' {
+        InModuleScope Chroma {
+            $names = @(
+                'Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminal_1.21.3231.0_arm64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminalPreview_1.23.10732.0_x64__8wekyb3d8bbwe'
+            )
+            (Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames $names).ToString() | Should -Be '1.21.3231.0'
+            (Get-ChromaRegistryTerminalVersion -Kind 'preview' -PackageNames $names).ToString() | Should -Be '1.23.10732.0'
+            Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @('Microsoft.WindowsTerminalPreview_1.23.10732.0_x64__8wekyb3d8bbwe') | Should -BeNullOrEmpty
+            Get-ChromaRegistryTerminalVersion -Kind 'stable' -PackageNames @(
+                'Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminal_1.22.0.0_x64__8wekyb3d8bbwe'
+            ) | Should -BeNullOrEmpty
+
+            Mock Test-ChromaWindows { return $true }
+            Mock Get-ChromaAppxRepositoryPackageNames { return $names }
+            Mock Get-ChromaRunningTerminalVersion { return $null }
+            Mock Get-ChromaPackagedVersionFromRoot { return $null }
+            Mock Get-ChromaAppxPackageVersion { return $null }
+            $stable = Get-ChromaWindowsTerminalVersion -SettingsPath 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
+            $preview = Get-ChromaWindowsTerminalVersion -SettingsPath 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json'
+            $stable.Status | Should -Be 'supported'
+            $stable.Source | Should -Be 'registry'
+            $stable.Version.ToString() | Should -Be '1.21.3231.0'
+            $preview.Status | Should -Be 'supported'
+            $preview.Source | Should -Be 'registry'
+            $preview.Version.ToString() | Should -Be '1.23.10732.0'
+            Assert-MockCalled Get-ChromaRunningTerminalVersion -Times 0
+            Assert-MockCalled Get-ChromaAppxPackageVersion -Times 0
+        }
+    }
+
+    It 'uses the running process only when it belongs to the settings install' {
+        InModuleScope Chroma {
+            $stablePath = 'C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe'
+            $previewPath = 'C:\Program Files\WindowsApps\Microsoft.WindowsTerminalPreview_1.22.2702.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe'
+            $denied = New-Object PSObject
+            $denied | Add-Member -MemberType ScriptProperty -Name Path -Value { throw 'Access is denied' }
+            (Get-ChromaProcessExecutablePath $denied) | Should -BeNullOrEmpty
+            (Test-ChromaPackageExecutablePath -Path $stablePath -Kind 'stable') | Should -BeTrue
+            (Test-ChromaPackageExecutablePath -Path $previewPath -Kind 'stable') | Should -BeFalse
+            (Test-ChromaPackageExecutablePath -Path $previewPath -Kind 'preview') | Should -BeTrue
+            (Test-ChromaPackageExecutablePath -Path $stablePath -Kind 'preview') | Should -BeFalse
+            Mock Get-ChromaFileVersion {
+                param($Path)
+                if ($Path -match 'Preview') { return [version]'1.22.2702.0' }
+                return [version]'1.21.3231.0'
+            }
+            $procs = @(
+                [pscustomobject]@{ Path = $stablePath },
+                [pscustomobject]@{ Path = $previewPath },
+                $denied
+            )
+            (Get-ChromaRunningTerminalVersion -Kind 'stable' -Processes $procs).ToString() | Should -Be '1.21.3231.0'
+            (Get-ChromaRunningTerminalVersion -Kind 'preview' -Processes $procs).ToString() | Should -Be '1.22.2702.0'
+
+            Mock Test-ChromaWindows { return $true }
+            Mock Get-ChromaAppxRepositoryPackageNames { return @() }
+            Mock Get-ChromaWindowsTerminalProcesses { return @([pscustomobject]@{ Path = $previewPath }) }
+            Mock Get-ChromaPackagedVersionFromRoot { return $null }
+            Mock Get-ChromaAppxPackageVersion { return $null }
+            $fromProcess = Get-ChromaWindowsTerminalVersion -SettingsPath 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json'
+            $fromProcess.Source | Should -Be 'process'
+            $fromProcess.Version.ToString() | Should -Be '1.22.2702.0'
+            $other = Get-ChromaWindowsTerminalVersion -SettingsPath 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
+            $other.Status | Should -Be 'unknown'
+            Assert-MockCalled Get-ChromaAppxPackageVersion -Times 1
+        }
+    }
+
+    It 'falls back to Get-AppxPackage and keeps the unpackaged executable source' {
+        InModuleScope Chroma {
+            (Get-ChromaAppxProbeMode -Edition 'Core' -Version ([version]'7.4.12')) | Should -Be 'process'
+            (Get-ChromaAppxProbeMode -Edition 'Desktop' -Version ([version]'5.1.20348.0')) | Should -Be 'inproc'
+            $script:ChromaAppxTimeoutMs | Should -Be 8000
+
+            Mock Test-ChromaWindows { return $true }
+            Mock Get-ChromaAppxRepositoryPackageNames { return @() }
+            Mock Get-ChromaRunningTerminalVersion { return $null }
+            Mock Get-ChromaPackagedVersionFromRoot { return $null }
+            Mock Get-ChromaAppxPackageVersion { return [version]'1.21.3231.0' }
+            $appx = Get-ChromaWindowsTerminalVersion -SettingsPath 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
+            $appx.Source | Should -Be 'appx'
+            $appx.Version.ToString() | Should -Be '1.21.3231.0'
+            Assert-MockCalled Get-ChromaAppxPackageVersion -Times 1 -ParameterFilter { $PackageName -eq 'Microsoft.WindowsTerminal' }
+
+            Mock Get-ChromaPackagedVersionFromRoot { return [version]'1.20.0.0' }
+            $folder = Get-ChromaWindowsTerminalVersion -SettingsPath 'C:\Users\me\AppData\Local\Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json'
+            $folder.Source | Should -Be 'packageFolder'
+            $folder.Version.ToString() | Should -Be '1.20.0.0'
+
+            Mock Get-ChromaUnpackagedTerminalVersion { return [version]'1.21.3231.0' }
+            $loose = Get-ChromaWindowsTerminalVersion -SettingsPath 'C:\Users\me\AppData\Local\Microsoft\Windows Terminal\settings.json'
+            $loose.Source | Should -Be 'unpackaged'
+            $loose.Version.ToString() | Should -Be '1.21.3231.0'
+        }
+    }
+
+    It 'caches only a confirmed 1.16 or newer version for that install' {
+        $stableDir = Join-Path $script:Lab 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState'
+        New-Item -ItemType Directory -Force -Path $stableDir | Out-Null
+        $stableSettings = Join-Path $stableDir 'settings.json'
+        [System.IO.File]::WriteAllText($stableSettings, $script:SettingsTemplate, $script:Utf8)
+        $env:CHROMA_SETTINGS_PATH = $stableSettings
+        InModuleScope Chroma {
+            $script:ChromaTestPackageNames = @()
+            Mock Test-ChromaWindows { return $true }
+            Mock Get-ChromaAppxRepositoryPackageNames { return @($script:ChromaTestPackageNames) }
+            Mock Get-ChromaRunningTerminalVersion { return $null }
+            Mock Get-ChromaPackagedVersionFromRoot { return $null }
+            Mock Get-ChromaAppxPackageVersion { return $null }
+
+            $unknown = chroma apply ember -Json | ConvertFrom-Json
+            $unknown.windowTheme.results.written | Should -BeFalse
+            $unknown.windowTheme.results.reason | Should -Match '-NoWindowTheme'
+            $raw = Get-ChromaDictValue (Read-ChromaState) 'terminalVersions'
+            $cached = @()
+            if ($raw) { $cached = Get-ChromaCacheEntries $raw }
+            @($cached).Count | Should -Be 0
+            ([System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH)) | Should -Not -Match 'terminalBackground'
+
+            $script:ChromaTestPackageNames = @('Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe')
+            $found = chroma apply ember -Json | ConvertFrom-Json
+            $found.windowTheme.results.written | Should -BeTrue
+            $found.windowTheme.results.version | Should -Be '1.21.3231.0'
+            $found.windowTheme.results.source | Should -Be 'registry'
+            ([System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH)) | Should -Match 'terminalBackground'
+            $saved = Get-ChromaCacheEntries (Get-ChromaDictValue (Read-ChromaState) 'terminalVersions')
+            @($saved).Count | Should -Be 1
+            (Get-ChromaDictValue $saved[0] 'version') | Should -Be '1.21.3231.0'
+            (Get-ChromaDictValue $saved[0] 'kind') | Should -Be 'stable'
+            (Get-ChromaDictValue $saved[0] 'source') | Should -Be 'registry'
+            (Get-ChromaDictValue $saved[0] 'settingsPath') | Should -Be $env:CHROMA_SETTINGS_PATH
+        }
+    }
+
+    It 'does not cache 1.15 and writes the theme after the install is 1.21' {
+        $stableDir = Join-Path $script:Lab 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState'
+        New-Item -ItemType Directory -Force -Path $stableDir | Out-Null
+        $env:CHROMA_SETTINGS_PATH = Join-Path $stableDir 'settings.json'
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $script:SettingsTemplate, $script:Utf8)
+        InModuleScope Chroma {
+            $script:ChromaTestPackageNames = @('Microsoft.WindowsTerminal_1.15.0.0_x64__8wekyb3d8bbwe')
+            Mock Test-ChromaWindows { return $true }
+            Mock Get-ChromaAppxRepositoryPackageNames { return @($script:ChromaTestPackageNames) }
+            Mock Get-ChromaRunningTerminalVersion { return $null }
+            Mock Get-ChromaPackagedVersionFromRoot { return $null }
+            Mock Get-ChromaAppxPackageVersion { return $null }
+
+            $old = chroma apply ember -Json | ConvertFrom-Json
+            $old.windowTheme.results.written | Should -BeFalse
+            $old.windowTheme.results.version | Should -Be '1.15.0.0'
+            $old.windowTheme.results.source | Should -Be 'registry'
+            $raw = Get-ChromaDictValue (Read-ChromaState) 'terminalVersions'
+            $cached = @()
+            if ($raw) { $cached = Get-ChromaCacheEntries $raw }
+            @($cached).Count | Should -Be 0
+            ([System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH)) | Should -Not -Match 'terminalBackground'
+
+            $script:ChromaTestPackageNames = @('Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe')
+            $upgraded = chroma apply ember -Json | ConvertFrom-Json
+            $upgraded.windowTheme.results.written | Should -BeTrue
+            $upgraded.windowTheme.results.version | Should -Be '1.21.3231.0'
+            ([System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH)) | Should -Match 'terminalBackground'
+            $saved = Get-ChromaCacheEntries (Get-ChromaDictValue (Read-ChromaState) 'terminalVersions')
+            (Get-ChromaDictValue $saved[0] 'version') | Should -Be '1.21.3231.0'
+        }
+    }
+
+    It 'replaces a stale cache when detection returns a different version and reuses a fresh one' {
+        $stableDir = Join-Path $script:Lab 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState'
+        New-Item -ItemType Directory -Force -Path $stableDir | Out-Null
+        $env:CHROMA_SETTINGS_PATH = Join-Path $stableDir 'settings.json'
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $script:SettingsTemplate, $script:Utf8)
+        InModuleScope Chroma {
+            $script:ChromaTestPackageNames = @('Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe')
+            Mock Test-ChromaWindows { return $true }
+            Mock Get-ChromaAppxRepositoryPackageNames { return @($script:ChromaTestPackageNames) }
+            Mock Get-ChromaRunningTerminalVersion { return $null }
+            Mock Get-ChromaPackagedVersionFromRoot { return $null }
+            Mock Get-ChromaAppxPackageVersion { return $null }
+
+            $stale = New-ChromaTerminalVersionCacheEntry -SettingsPath $env:CHROMA_SETTINGS_PATH -Kind 'stable' -Version ([version]'1.18.0.0') -Source 'registry' -DetectedAt (Get-ChromaUtcNow).AddDays(-8)
+            $state = New-Object System.Collections.Specialized.OrderedDictionary
+            $state.Add('version', 1)
+            $state.Add('terminalVersions', @($stale))
+            Write-ChromaState $state
+            $updated = chroma apply ember -Json | ConvertFrom-Json
+            $updated.windowTheme.results.written | Should -BeTrue
+            $updated.windowTheme.results.version | Should -Be '1.21.3231.0'
+            $saved = Get-ChromaCacheEntries (Get-ChromaDictValue (Read-ChromaState) 'terminalVersions')
+            (Get-ChromaDictValue $saved[0] 'version') | Should -Be '1.21.3231.0'
+
+            $fresh = New-ChromaTerminalVersionCacheEntry -SettingsPath $env:CHROMA_SETTINGS_PATH -Kind 'stable' -Version ([version]'1.21.3231.0') -Source 'registry' -DetectedAt (Get-ChromaUtcNow)
+            $kept = Read-ChromaState
+            $kept['terminalVersions'] = (Get-ChromaCacheEntries $fresh)
+            Write-ChromaState $kept
+            $script:ChromaTestPackageNames = @('Microsoft.WindowsTerminal_1.22.2702.0_x64__8wekyb3d8bbwe')
+            $reused = chroma apply ember -Json | ConvertFrom-Json
+            $reused.windowTheme.results.version | Should -Be '1.21.3231.0'
+            $reused.windowTheme.results.source | Should -Be 'registry'
+            Assert-MockCalled Get-ChromaAppxRepositoryPackageNames -Times 1
+        }
+    }
+
+    It 'stores stable and preview versions separately and does not cache the environment override' {
+        $stableDir = Join-Path $script:Lab 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState'
+        $previewDir = Join-Path $script:Lab 'Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState'
+        New-Item -ItemType Directory -Force -Path $stableDir | Out-Null
+        New-Item -ItemType Directory -Force -Path $previewDir | Out-Null
+        $stableSettings = Join-Path $stableDir 'settings.json'
+        $previewSettings = Join-Path $previewDir 'settings.json'
+        [System.IO.File]::WriteAllText($stableSettings, $script:SettingsTemplate, $script:Utf8)
+        [System.IO.File]::WriteAllText($previewSettings, $script:SettingsTemplate, $script:Utf8)
+        $env:CHROMA_SETTINGS_PATH = $stableSettings
+        $env:CHROMA_LAB_STABLE = $stableSettings
+        $env:CHROMA_LAB_PREVIEW = $previewSettings
+        $env:CHROMA_WT_VERSION = '1.19.0.0'
+        chroma apply ember -Json | Out-Null
+        InModuleScope Chroma {
+            $raw = Get-ChromaDictValue (Read-ChromaState) 'terminalVersions'
+            $cached = @()
+            if ($raw) { $cached = Get-ChromaCacheEntries $raw }
+            @($cached).Count | Should -Be 0
+        }
+        Remove-Item Env:CHROMA_WT_VERSION
+        InModuleScope Chroma {
+            $script:ChromaTestPackageNames = @(
+                'Microsoft.WindowsTerminal_1.21.3231.0_x64__8wekyb3d8bbwe',
+                'Microsoft.WindowsTerminalPreview_1.23.10732.0_x64__8wekyb3d8bbwe'
+            )
+            Mock Test-ChromaWindows { return $true }
+            Mock Get-ChromaAppxRepositoryPackageNames { return @($script:ChromaTestPackageNames) }
+            Mock Get-ChromaRunningTerminalVersion { return $null }
+            Mock Get-ChromaPackagedVersionFromRoot { return $null }
+            Mock Get-ChromaAppxPackageVersion { return $null }
+            $stable = chroma apply ember -Json | ConvertFrom-Json
+            $stable.windowTheme.results.version | Should -Be '1.21.3231.0'
+            $stable.windowTheme.results.source | Should -Be 'registry'
+            $env:CHROMA_SETTINGS_PATH = $env:CHROMA_LAB_PREVIEW
+            $preview = chroma apply ember -Json | ConvertFrom-Json
+            $preview.windowTheme.results.version | Should -Be '1.23.10732.0'
+            $preview.windowTheme.results.source | Should -Be 'registry'
+            $saved = Get-ChromaCacheEntries (Get-ChromaDictValue (Read-ChromaState) 'terminalVersions')
+            @($saved).Count | Should -Be 2
+            $stableEntry = @($saved | Where-Object { (Get-ChromaDictValue $_ 'kind') -eq 'stable' })
+            $previewEntry = @($saved | Where-Object { (Get-ChromaDictValue $_ 'kind') -eq 'preview' })
+            (Get-ChromaDictValue $stableEntry[0] 'version') | Should -Be '1.21.3231.0'
+            (Get-ChromaDictValue $stableEntry[0] 'settingsPath') | Should -Be $env:CHROMA_LAB_STABLE
+            (Get-ChromaDictValue $previewEntry[0] 'version') | Should -Be '1.23.10732.0'
+            (Get-ChromaDictValue $previewEntry[0] 'settingsPath') | Should -Be $env:CHROMA_LAB_PREVIEW
+        }
+        Remove-Item Env:CHROMA_LAB_STABLE -ErrorAction SilentlyContinue
+        Remove-Item Env:CHROMA_LAB_PREVIEW -ErrorAction SilentlyContinue
+        (Read-ChromaLabText $stableSettings) | Should -Match 'terminalBackground'
+        (Read-ChromaLabText $previewSettings) | Should -Match 'terminalBackground'
     }
 }

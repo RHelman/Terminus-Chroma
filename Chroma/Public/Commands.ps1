@@ -258,6 +258,7 @@ function Set-ChromaTheme {
         [string]$Slug,
         [switch]$CurrentOnly,
         [switch]$Force,
+        [switch]$NoWindowTheme,
         [switch]$Json
     )
     $record = Resolve-ChromaThemeRecord -Slug $Slug
@@ -287,11 +288,19 @@ function Set-ChromaTheme {
     $previousSlug = $null
     if ($state) { $previousSlug = Get-ChromaDictValue $state 'activeSlug' }
     $owned = @()
+    $ownedWindow = @()
     if ($state) {
         $rawOwned = Get-ChromaDictValue $state 'ownedSchemes'
         if ($rawOwned) { $owned = @($rawOwned) }
+        $rawWindow = Get-ChromaDictValue $state 'ownedWindowThemes'
+        if ($rawWindow) { $ownedWindow = @($rawWindow) }
     }
     $plans = @()
+    $versionCache = @()
+    if ($state) {
+        $rawCache = Get-ChromaDictValue $state 'terminalVersions'
+        if ($rawCache) { $versionCache = Get-ChromaCacheEntries $rawCache }
+    }
     foreach ($settingsPath in $settingsPaths) {
         try {
             $file = Read-ChromaUtf8File $settingsPath
@@ -304,11 +313,19 @@ function Set-ChromaTheme {
                 foreach ($name in @($reverted.RemovedSchemes)) {
                     $owned = @(Remove-ChromaOwnedScheme -OwnedList $owned -SettingsPath $settingsPath -SchemeName $name)
                 }
+                foreach ($name in @($reverted.RemovedWindowThemes)) {
+                    $ownedWindow = @(Remove-ChromaOwnedWindowTheme -OwnedList $ownedWindow -SettingsPath $settingsPath -ThemeName $name)
+                }
             }
-            $plan = New-ChromaSettingsPlan -Record $record -SettingsPath $settingsPath -Text $baseline -Bom $file.Bom -CurrentOnly ([bool]$CurrentOnly) -State $state
+            $ownedWindowNames = @(Get-ChromaOwnedNamesFromList -OwnedList $ownedWindow -SettingsPath $settingsPath)
+            $plan = New-ChromaSettingsPlan -Record $record -SettingsPath $settingsPath -Text $baseline -Bom $file.Bom -CurrentOnly ([bool]$CurrentOnly) -State $state -NoWindowTheme:([bool]$NoWindowTheme) -OwnedWindowThemes $ownedWindowNames -VersionCache $versionCache
+            $versionCache = Get-ChromaCacheEntries $plan.VersionCache
             # Rollback must restore the bytes that were on disk, not the in-memory baseline.
             $plan.OriginalText = $file.Text
             $owned = @(Add-ChromaOwnedScheme -OwnedList $owned -SettingsPath $settingsPath -SchemeName $plan.SchemeName)
+            if ($plan.WindowThemeWritten) {
+                $ownedWindow = @(Add-ChromaOwnedWindowTheme -OwnedList $ownedWindow -SettingsPath $settingsPath -ThemeName $plan.SchemeName)
+            }
             $plans += $plan
         }
         catch {
@@ -333,6 +350,11 @@ function Set-ChromaTheme {
     $warnings = New-Object System.Collections.Generic.List[string]
     if ($matchedProfiles -eq 0) {
         $warnings.Add('No Windows PowerShell or PowerShell profile was found in settings.json. The color scheme was written because -Force was specified.')
+    }
+    foreach ($plan in $plans) {
+        if ($plan.WindowThemeWarn -and $plan.WindowThemeReason) {
+            $warnings.Add([string]$plan.WindowThemeReason)
+        }
     }
     $profilePlans = @()
     $line = Get-ChromaProfileLine
@@ -380,7 +402,9 @@ function Set-ChromaTheme {
             $payload.Add('slug', $record.Slug)
             $payload.Add('scheme', $record.Scheme)
             $payload.Add('plan', @($planLines))
+            $payload.Add('windowTheme', (New-ChromaWindowThemeJson $plans))
             $payload.Add('psStyle', (ConvertTo-ChromaPsStyleJson $stylePlan))
+            $payload.Add('warnings', @($warnings.ToArray()))
             Write-Output (ConvertTo-ChromaResultJson $payload)
         }
         else {
@@ -397,6 +421,7 @@ function Set-ChromaTheme {
         $file.Add('hash', (Get-ChromaSha256Text -Text $plan.NewText -Bom $plan.Bom))
         $file.Add('bom', [bool]$plan.Bom)
         $file.Add('createdSchemesProperty', [bool]$plan.CreatedSchemesProperty)
+        $file.Add('createdThemesProperty', [bool]$plan.CreatedThemesProperty)
         $file.Add('entries', @($plan.Entries))
         $files.Add($file)
     }
@@ -420,6 +445,8 @@ function Set-ChromaTheme {
     $newState.Add('activeSlug', $record.Slug)
     if ($previousSlug) { $newState.Add('previousSlug', [string]$previousSlug) } else { $newState.Add('previousSlug', $null) }
     $newState.Add('ownedSchemes', @($owned))
+    $newState.Add('ownedWindowThemes', @($ownedWindow))
+    $newState.Add('terminalVersions', (Get-ChromaCacheEntries $versionCache))
     $newState.Add('files', $files.ToArray())
     if ($snapshot) { $newState.Add('psReadLinePrevious', $snapshot) } else { $newState.Add('psReadLinePrevious', $null) }
     if ($stylePlan.Previous) { $newState.Add('psStylePrevious', $stylePlan.Previous) } else { $newState.Add('psStylePrevious', $null) }
@@ -542,12 +569,23 @@ function Set-ChromaTheme {
         $payload.Add('settings', @($plans | ForEach-Object { $_.Path }))
         $payload.Add('profiles', @($profilePlans | ForEach-Object { $_.Path }))
         $payload.Add('backups', @($backups.ToArray()))
+        $payload.Add('windowTheme', (New-ChromaWindowThemeJson $plans))
         $payload.Add('psStyle', (ConvertTo-ChromaPsStyleJson $stylePlan))
         $payload.Add('warnings', @($warnings.ToArray()))
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
     Write-Output ("Applied " + $record.Slug + " (" + $record.Scheme + ")")
+    $wroteWindowTheme = $false
+    foreach ($plan in $plans) {
+        if ($plan.WindowThemeWritten) { $wroteWindowTheme = $true }
+    }
+    if ($wroteWindowTheme) { Write-Output $script:ChromaWindowThemeScope }
+    foreach ($plan in $plans) {
+        if (-not $plan.WindowThemeWritten -and $plan.WindowThemeReason -and -not $plan.WindowThemeWarn) {
+            Write-Output $plan.WindowThemeReason
+        }
+    }
 }
 
 function Restore-ChromaTheme {
@@ -601,6 +639,12 @@ function Restore-ChromaTheme {
     $reverted = New-Object System.Collections.Generic.List[string]
     $hashMismatch = $false
     $owned = @(Get-ChromaDictValue $state 'ownedSchemes')
+    $ownedWindow = @()
+    $rawWindow = Get-ChromaDictValue $state 'ownedWindowThemes'
+    if ($rawWindow) { $ownedWindow = @($rawWindow) }
+    $versionCache = @()
+    $rawCache = Get-ChromaDictValue $state 'terminalVersions'
+    if ($rawCache) { $versionCache = Get-ChromaCacheEntries $rawCache }
     foreach ($file in @($files)) {
         if ($null -eq $file) { continue }
         $path = [string](Get-ChromaDictValue $file 'path')
@@ -645,6 +689,7 @@ function Restore-ChromaTheme {
         $text = $current.Text
         $changed = $false
         $removedScheme = $false
+        $removedWindowTheme = $false
         foreach ($entry in @(Get-ChromaDictValue $file 'entries')) {
             if ($null -eq $entry) { continue }
             $result = Undo-ChromaSettingsEntry -Text $text -Entry $entry
@@ -660,12 +705,21 @@ function Restore-ChromaTheme {
                     $removedScheme = $true
                     $owned = @(Remove-ChromaOwnedScheme -OwnedList $owned -SettingsPath $path -SchemeName ([string]$result.Detail))
                 }
+                if ($result.RemovedWindowTheme) {
+                    $removedWindowTheme = $true
+                    $ownedWindow = @(Remove-ChromaOwnedWindowTheme -OwnedList $ownedWindow -SettingsPath $path -ThemeName ([string]$result.Detail))
+                }
             }
         }
         $created = Get-ChromaDictValue $file 'createdSchemesProperty'
         if ($created -and $removedScheme) {
             $stripped = Remove-ChromaEmptySchemesProperty $text
             if ($stripped -cne $text) { $text = $stripped; $changed = $true }
+        }
+        $createdThemes = Get-ChromaDictValue $file 'createdThemesProperty'
+        if ($createdThemes -and $removedWindowTheme) {
+            $strippedThemes = Remove-ChromaEmptyJsonArrayProperty -Text $text -Name 'themes'
+            if ($strippedThemes -cne $text) { $text = $strippedThemes; $changed = $true }
         }
         if ($changed) {
             $null = Backup-ChromaFile $path
@@ -677,6 +731,8 @@ function Restore-ChromaTheme {
     $newState.Add('activeSlug', $null)
     $newState.Add('previousSlug', $null)
     $newState.Add('ownedSchemes', @($owned))
+    $newState.Add('ownedWindowThemes', @($ownedWindow))
+    $newState.Add('terminalVersions', (Get-ChromaCacheEntries $versionCache))
     $newState.Add('files', @())
     $newState.Add('psReadLinePrevious', $null)
     $newState.Add('psStylePrevious', $null)
@@ -800,16 +856,17 @@ function chroma {
         [string]$Target,
         [switch]$Json,
         [switch]$Force,
-        [switch]$CurrentOnly
+        [switch]$CurrentOnly,
+        [switch]$NoWindowTheme
     )
     $name = ''
     if ($Command) { $name = $Command.ToLowerInvariant() }
     if (-not $name -or $name -eq 'help') {
         $help = @(
-            'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-WhatIf]',
+            'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-WhatIf]',
             '  list                     List themes, dark then light, with a 16-color swatch',
             '  preview <slug>           Render a sample session and a 16-color swatch',
-            '  apply <slug>             Apply a theme (-CurrentOnly for this edition)',
+            '  apply <slug>             Apply a theme (-CurrentOnly for this edition, -NoWindowTheme to skip the tab row)',
             '  import <file>            Validate and install a theme (-Force to replace)',
             '  undo                     Revert keys Chroma wrote',
             '  validate <file>          Check a theme file',
@@ -851,7 +908,7 @@ function chroma {
             }
             'apply' {
                 if (-not $Target) { Stop-Chroma 1 'apply requires a theme slug.' }
-                Set-ChromaTheme -Slug $Target -CurrentOnly:$CurrentOnly -Force:$Force -Json:$Json
+                Set-ChromaTheme -Slug $Target -CurrentOnly:$CurrentOnly -Force:$Force -NoWindowTheme:$NoWindowTheme -Json:$Json
             }
             'import' {
                 if (-not $Target) { Stop-Chroma 1 'import requires a theme file.' }

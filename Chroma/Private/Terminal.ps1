@@ -78,7 +78,8 @@ function Add-ChromaValueEdits {
         [string]$Newline,
         $Entries,
         $Identity,
-        [string]$PropertyPrefix
+        [string]$PropertyPrefix,
+        [string]$EntryType = 'profileProperty'
     )
     $replace = @()
     $add = @()
@@ -86,13 +87,21 @@ function Add-ChromaValueEdits {
         $prop = Find-ChromaJsonProperty $ObjectNode $pair.Name
         $undoName = $pair.Name
         if ($PropertyPrefix) { $undoName = $PropertyPrefix + '.' + $pair.Name }
+        $prior = $null
         if ($prop) {
             $prior = Get-ChromaJsonSlice $Text ([int]$prop.Value.Start) ([int]$prop.Value.End)
             $replace += [pscustomobject]@{ Start = [int]$prop.Value.Start; End = [int]$prop.Value.End; Text = $pair.Json }
-            $Entries.Add((New-ChromaEntry -Type 'profileProperty' -Property $undoName -Guid $Identity.Guid -Source $Identity.Source -ProfileName $Identity.Name -Kind $Identity.Kind -PriorText $prior -WrittenText $pair.Json))
         }
         else {
             $add += $pair
+        }
+        if ($EntryType -eq 'settingsProperty') {
+            $Entries.Add((New-ChromaEntry -Type 'settingsProperty' -Property $undoName -PriorText $prior -WrittenText $pair.Json))
+        }
+        elseif ($prop) {
+            $Entries.Add((New-ChromaEntry -Type 'profileProperty' -Property $undoName -Guid $Identity.Guid -Source $Identity.Source -ProfileName $Identity.Name -Kind $Identity.Kind -PriorText $prior -WrittenText $pair.Json))
+        }
+        else {
             $Entries.Add((New-ChromaEntry -Type 'profileProperty' -Property $undoName -Guid $Identity.Guid -Source $Identity.Source -ProfileName $Identity.Name -Kind $Identity.Kind -PriorText $null -WrittenText $pair.Json))
         }
     }
@@ -104,7 +113,17 @@ function Add-ChromaValueEdits {
 }
 
 function New-ChromaSettingsPlan {
-    param($Record, [string]$SettingsPath, [string]$Text, [bool]$Bom, [bool]$CurrentOnly, $State)
+    param(
+        $Record,
+        [string]$SettingsPath,
+        [string]$Text,
+        [bool]$Bom,
+        [bool]$CurrentOnly,
+        $State,
+        [bool]$NoWindowTheme,
+        [string[]]$OwnedWindowThemes,
+        $VersionCache
+    )
     $newline = Get-ChromaNewline $Text
     $unit = Get-ChromaIndentUnit $Text
     try {
@@ -146,6 +165,8 @@ function New-ChromaSettingsPlan {
     $colors = Get-ChromaDictValue $Record.Document 'colors'
     $edits = @()
     $entries = New-Object System.Collections.Generic.List[psobject]
+    # New root keys share one insert. Two inserts at the same closing brace overlap.
+    $rootPairs = @()
     $images = @()
     $backgroundValue = $null
     $appearance = Get-ChromaDictValue $Record.Document 'appearance'
@@ -169,7 +190,7 @@ function New-ChromaSettingsPlan {
         $schemeIndent = $propIndent + $unit
         $schemeText = Format-ChromaSchemeText -Colors $colors -SchemeName $schemeName -Indent $schemeIndent -Unit $unit -Newline $newline
         $arrayJson = '[' + $newline + $schemeIndent + $schemeText + $newline + $propIndent + ']'
-        $edits += @(Get-ChromaPropertyInsertEdits -Text $Text -ObjectNode $doc.Root -Pairs @([pscustomobject]@{ Name = 'schemes'; Json = $arrayJson }) -IndentUnit $unit -Newline $newline)
+        $rootPairs += [pscustomobject]@{ Name = 'schemes'; Json = $arrayJson }
         $entries.Add((New-ChromaEntry -Type 'scheme' -Name $schemeName -PriorText $null -WrittenText $schemeText))
     }
     elseif (-not $existing) {
@@ -185,6 +206,115 @@ function New-ChromaSettingsPlan {
         $prior = Get-ChromaJsonSlice $Text ([int]$existing.Start) ([int]$existing.End)
         $edits += [pscustomobject]@{ Start = [int]$existing.Start; End = [int]$existing.End; Text = $schemeText }
         $entries.Add((New-ChromaEntry -Type 'scheme' -Name $schemeName -PriorText $prior -WrittenText $schemeText))
+    }
+
+    $windowThemeWritten = $false
+    $windowThemeReason = $null
+    $windowThemeWarn = $false
+    $windowThemeVersion = $null
+    $windowThemeSource = $null
+    $createdThemesProperty = $false
+    $versionCache = Get-ChromaCacheEntries $VersionCache
+    if ($NoWindowTheme) {
+        $windowThemeReason = 'Skipped the window theme because -NoWindowTheme was specified.'
+    }
+    else {
+        $detected = $null
+        try {
+            $resolved = Resolve-ChromaWindowsTerminalVersion -Cache $versionCache -SettingsPath $SettingsPath
+            $detected = $resolved.Result
+            $versionCache = Get-ChromaCacheEntries $resolved.Cache
+        }
+        catch {
+            $detected = $null
+        }
+        if ($detected -and $detected.Version) { $windowThemeVersion = $detected.Version.ToString() }
+        if ($detected -and $detected.Source) { $windowThemeSource = [string]$detected.Source }
+        if ($null -eq $detected -or $detected.Status -ne 'supported') {
+            $windowThemeWarn = $true
+            if ($detected -and $detected.Detail) { $windowThemeReason = [string]$detected.Detail }
+            else { $windowThemeReason = $script:ChromaWindowThemeUnknown }
+        }
+        else {
+            $metadata = Get-ChromaDictValue $Record.Document 'metadata'
+            $tone = [string](Get-ChromaDictValue $metadata 'tone')
+            if ($tone -ne 'light' -and $tone -ne 'dark') {
+                $windowThemeWarn = $true
+                $windowThemeReason = "Skipped the window theme because metadata.tone '$tone' is not light or dark."
+            }
+            else {
+                $blocker = Get-ChromaWindowThemeBlocker -Root $doc.Root -ThemeName $schemeName -OwnedNames $OwnedWindowThemes
+                if ($blocker) {
+                    $windowThemeWarn = $true
+                    $windowThemeReason = $blocker
+                }
+                else {
+                    $background = [string](Get-ChromaDictValue $colors 'background')
+                    $foreground = [string](Get-ChromaDictValue $colors 'foreground')
+                    $tabRowBackground = Get-ChromaMixedHex -Background $background -Foreground $foreground -Percent 8
+                    # Inactive tabs use the same 8% mix as the tab row. The dimmer 3% mix is only
+                    # the tab row while the window itself is unfocused.
+                    $tabUnfocusedBackground = $tabRowBackground
+                    $tabRowUnfocusedBackground = Get-ChromaMixedHex -Background $background -Foreground $foreground -Percent 3
+                    $themesProp = Find-ChromaJsonProperty $doc.Root 'themes'
+                    $existingTheme = $null
+                    if ($themesProp) {
+                        foreach ($element in @($themesProp.Value.Elements)) {
+                            if ($element.Kind -ne 'Object') { continue }
+                            if ((Get-ChromaJsonPropertyString $element 'name') -ceq $schemeName) { $existingTheme = $element }
+                        }
+                    }
+                    $themeJson = ConvertTo-ChromaJsonString $schemeName
+                    $themeKey = Find-ChromaJsonProperty $doc.Root 'theme'
+                    # Record the global theme key before the themes-array element so undo
+                    # removes that last root property first, then the themes element.
+                    $themePair = $null
+                    if (-not $themeKey) {
+                        $themePair = [pscustomobject]@{ Name = 'theme'; Json = $themeJson }
+                        $entries.Add((New-ChromaEntry -Type 'settingsProperty' -Property 'theme' -PriorText $null -WrittenText $themeJson))
+                    }
+                    else {
+                        $priorKey = Get-ChromaJsonSlice $Text ([int]$themeKey.Value.Start) ([int]$themeKey.Value.End)
+                        $edits += [pscustomobject]@{ Start = [int]$themeKey.Value.Start; End = [int]$themeKey.Value.End; Text = $themeJson }
+                        $entries.Add((New-ChromaEntry -Type 'settingsProperty' -Property 'theme' -PriorText $priorKey -WrittenText $themeJson))
+                    }
+                    $themeIndent = $unit
+                    if (-not $themesProp) {
+                        $createdThemesProperty = $true
+                        $rootIndent = Get-ChromaLineIndent $Text ([int]$doc.Root.Start)
+                        $propIndent = $rootIndent + $unit
+                        if (@($doc.Root.Properties).Count -gt 0) {
+                            $propIndent = Get-ChromaLineIndent $Text ([int]@($doc.Root.Properties)[0].NameStart)
+                            if (-not $propIndent) { $propIndent = $unit }
+                        }
+                        $themeIndent = $propIndent + $unit
+                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
+                        $arrayJson = '[' + $newline + $themeIndent + $themeText + $newline + $propIndent + ']'
+                        $rootPairs += [pscustomobject]@{ Name = 'themes'; Json = $arrayJson }
+                        $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $null -WrittenText $themeText))
+                    }
+                    elseif (-not $existingTheme) {
+                        $themeIndent = Get-ChromaArrayElementIndent -Text $Text -ArrayNode $themesProp.Value -IndentUnit $unit
+                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
+                        $edits += @(Get-ChromaArrayInsertEdits -Text $Text -ArrayNode $themesProp.Value -ElementJson $themeText -IndentUnit $unit -Newline $newline)
+                        $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $null -WrittenText $themeText))
+                    }
+                    else {
+                        $themeIndent = Get-ChromaLineIndent $Text ([int]$existingTheme.Start)
+                        if (-not $themeIndent) { $themeIndent = $unit }
+                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
+                        $priorTheme = Get-ChromaJsonSlice $Text ([int]$existingTheme.Start) ([int]$existingTheme.End)
+                        $edits += [pscustomobject]@{ Start = [int]$existingTheme.Start; End = [int]$existingTheme.End; Text = $themeText }
+                        $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $priorTheme -WrittenText $themeText))
+                    }
+                    if ($themePair) { $rootPairs += $themePair }
+                    $windowThemeWritten = $true
+                }
+            }
+        }
+    }
+    if ($rootPairs.Count -gt 0) {
+        $edits += @(Get-ChromaPropertyInsertEdits -Text $Text -ObjectNode $doc.Root -Pairs $rootPairs -IndentUnit $unit -Newline $newline)
     }
 
     $edition = Get-ChromaEdition
@@ -243,6 +373,13 @@ function New-ChromaSettingsPlan {
         ("Update " + $SettingsPath),
         ("Scheme " + $schemeName)
     )
+    if ($windowThemeWritten) {
+        $lines += ("Window theme " + $schemeName)
+        $lines += $script:ChromaWindowThemeScope
+    }
+    elseif ($windowThemeReason) {
+        $lines += $windowThemeReason
+    }
     if ($matched -eq 0) {
         $lines += 'No Windows PowerShell or PowerShell profile entry was found. The scheme will still be written.'
     }
@@ -253,6 +390,13 @@ function New-ChromaSettingsPlan {
         NewText                = $newText
         Entries                = @($entries.ToArray())
         CreatedSchemesProperty = $createdSchemesProperty
+        CreatedThemesProperty  = $createdThemesProperty
+        WindowThemeWritten     = $windowThemeWritten
+        WindowThemeReason      = $windowThemeReason
+        WindowThemeWarn        = $windowThemeWarn
+        WindowThemeVersion     = $windowThemeVersion
+        WindowThemeSource      = $windowThemeSource
+        VersionCache           = $versionCache
         Images                 = @($images)
         Lines                  = $lines
         SchemeName             = $schemeName
@@ -299,68 +443,96 @@ function Undo-ChromaSettingsEntry {
         $doc = Read-ChromaJsonCDocument $Text
     }
     catch {
-        return [pscustomobject]@{ Text = $Text; Status = 'conflict'; Detail = 'settings.json could not be parsed'; RemovedScheme = $false }
+        return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail 'settings.json could not be parsed')
     }
     $type = [string](Get-ChromaDictValue $Entry 'type')
     $written = Get-ChromaDictValue $Entry 'writtenText'
     $prior = Get-ChromaDictValue $Entry 'priorText'
     $priorMissing = ($null -eq $prior)
-    if ($type -eq 'scheme') {
+    if ($type -eq 'scheme' -or $type -eq 'windowTheme') {
         $name = [string](Get-ChromaDictValue $Entry 'name')
-        $schemesProp = Find-ChromaJsonProperty $doc.Root 'schemes'
-        if (-not $schemesProp -or $schemesProp.Value.Kind -ne 'Array') {
-            if ($priorMissing) { return [pscustomobject]@{ Text = $Text; Status = 'missing'; Detail = $name; RemovedScheme = $false } }
-            return [pscustomobject]@{ Text = $Text; Status = 'conflict'; Detail = $name; RemovedScheme = $false }
+        $arrayName = 'schemes'
+        if ($type -eq 'windowTheme') { $arrayName = 'themes' }
+        $arrayProp = Find-ChromaJsonProperty $doc.Root $arrayName
+        if (-not $arrayProp -or $arrayProp.Value.Kind -ne 'Array') {
+            if ($priorMissing) { return (New-ChromaUndoResult -Text $Text -Status 'missing' -Detail $name) }
+            return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail $name)
         }
         $found = $null
-        foreach ($element in @($schemesProp.Value.Elements)) {
+        foreach ($element in @($arrayProp.Value.Elements)) {
             if ($element.Kind -eq 'Object' -and (Get-ChromaJsonPropertyString $element 'name') -ceq $name) { $found = $element }
         }
         if (-not $found) {
-            if ($priorMissing) { return [pscustomobject]@{ Text = $Text; Status = 'missing'; Detail = $name; RemovedScheme = $false } }
-            return [pscustomobject]@{ Text = $Text; Status = 'conflict'; Detail = $name; RemovedScheme = $false }
+            if ($priorMissing) { return (New-ChromaUndoResult -Text $Text -Status 'missing' -Detail $name) }
+            return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail $name)
         }
         $raw = Get-ChromaJsonSlice $Text ([int]$found.Start) ([int]$found.End)
         if ($raw -cne [string]$written) {
-            return [pscustomobject]@{ Text = $Text; Status = 'conflict'; Detail = $name; RemovedScheme = $false }
+            return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail $name)
         }
         if ($priorMissing) {
             $span = Get-ChromaRemoveMemberSpan -Text $Text -MemberStart ([int]$found.Start) -MemberEnd ([int]$found.End)
             $updated = Invoke-ChromaTextEdits -Text $Text -Edits @($span)
-            return [pscustomobject]@{ Text = $updated; Status = 'reverted'; Detail = $name; RemovedScheme = $true }
+            if ($type -eq 'windowTheme') {
+                return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $name -RemovedWindowTheme)
+            }
+            return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $name -RemovedScheme)
         }
         $edit = [pscustomobject]@{ Start = [int]$found.Start; End = [int]$found.End; Text = [string]$prior }
         $updated = Invoke-ChromaTextEdits -Text $Text -Edits @($edit)
-        return [pscustomobject]@{ Text = $updated; Status = 'reverted'; Detail = $name; RemovedScheme = $false }
+        return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $name)
     }
-    $profile = Find-ChromaProfileForEntry $doc.Root $Entry
     $property = [string](Get-ChromaDictValue $Entry 'property')
-    if (-not $profile) {
-        if ($priorMissing) { return [pscustomobject]@{ Text = $Text; Status = 'missing'; Detail = $property; RemovedScheme = $false } }
-        return [pscustomobject]@{ Text = $Text; Status = 'conflict'; Detail = $property; RemovedScheme = $false }
+    if ($type -eq 'settingsProperty') {
+        $prop = Find-ChromaJsonProperty $doc.Root $property
     }
-    $prop = Find-ChromaPropertyByPath $profile $property
+    else {
+        $profile = Find-ChromaProfileForEntry $doc.Root $Entry
+        if (-not $profile) {
+            if ($priorMissing) { return (New-ChromaUndoResult -Text $Text -Status 'missing' -Detail $property) }
+            return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail $property)
+        }
+        $prop = Find-ChromaPropertyByPath $profile $property
+    }
     if (-not $prop) {
-        if ($priorMissing) { return [pscustomobject]@{ Text = $Text; Status = 'missing'; Detail = $property; RemovedScheme = $false } }
-        return [pscustomobject]@{ Text = $Text; Status = 'conflict'; Detail = $property; RemovedScheme = $false }
+        if ($priorMissing) { return (New-ChromaUndoResult -Text $Text -Status 'missing' -Detail $property) }
+        return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail $property)
     }
     $raw = Get-ChromaJsonSlice $Text ([int]$prop.Value.Start) ([int]$prop.Value.End)
     if ($raw -cne [string]$written) {
-        return [pscustomobject]@{ Text = $Text; Status = 'conflict'; Detail = $property; RemovedScheme = $false }
+        return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail $property)
     }
     if ($priorMissing) {
         $span = Get-ChromaRemoveMemberSpan -Text $Text -MemberStart ([int]$prop.NameStart) -MemberEnd ([int]$prop.Value.End)
         $updated = Invoke-ChromaTextEdits -Text $Text -Edits @($span)
-        return [pscustomobject]@{ Text = $updated; Status = 'reverted'; Detail = $property; RemovedScheme = $false }
+        return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $property)
     }
     $edit = [pscustomobject]@{ Start = [int]$prop.Value.Start; End = [int]$prop.Value.End; Text = [string]$prior }
     $updated = Invoke-ChromaTextEdits -Text $Text -Edits @($edit)
-    return [pscustomobject]@{ Text = $updated; Status = 'reverted'; Detail = $property; RemovedScheme = $false }
+    return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $property)
+}
+
+function New-ChromaUndoResult {
+    param(
+        [string]$Text,
+        [string]$Status,
+        [string]$Detail,
+        [switch]$RemovedScheme,
+        [switch]$RemovedWindowTheme
+    )
+    return [pscustomobject]@{
+        Text                = $Text
+        Status              = $Status
+        Detail              = $Detail
+        RemovedScheme       = [bool]$RemovedScheme
+        RemovedWindowTheme  = [bool]$RemovedWindowTheme
+    }
 }
 
 function Undo-ChromaRecordedSettings {
     param([string]$Text, $FileRecord)
     $removedSchemes = New-Object System.Collections.Generic.List[string]
+    $removedWindowThemes = New-Object System.Collections.Generic.List[string]
     $conflicts = New-Object System.Collections.Generic.List[string]
     foreach ($entry in @(Get-ChromaDictValue $FileRecord 'entries')) {
         if ($null -eq $entry) { continue }
@@ -368,6 +540,7 @@ function Undo-ChromaRecordedSettings {
         if ($result.Status -eq 'reverted') {
             $Text = $result.Text
             if ($result.RemovedScheme) { $removedSchemes.Add([string]$result.Detail) }
+            if ($result.RemovedWindowTheme) { $removedWindowThemes.Add([string]$result.Detail) }
         }
         elseif ($result.Status -eq 'conflict') {
             $conflicts.Add([string]$result.Detail)
@@ -375,27 +548,38 @@ function Undo-ChromaRecordedSettings {
     }
     $created = Get-ChromaDictValue $FileRecord 'createdSchemesProperty'
     if ($created -and $removedSchemes.Count -gt 0) {
-        $stripped = Remove-ChromaEmptySchemesProperty $Text
+        $stripped = Remove-ChromaEmptyJsonArrayProperty -Text $Text -Name 'schemes'
         if ($null -ne $stripped) { $Text = $stripped }
     }
+    $createdThemes = Get-ChromaDictValue $FileRecord 'createdThemesProperty'
+    if ($createdThemes -and $removedWindowThemes.Count -gt 0) {
+        $strippedThemes = Remove-ChromaEmptyJsonArrayProperty -Text $Text -Name 'themes'
+        if ($null -ne $strippedThemes) { $Text = $strippedThemes }
+    }
     return [pscustomobject]@{
-        Text            = $Text
-        RemovedSchemes  = @($removedSchemes.ToArray())
-        Conflicts       = @($conflicts.ToArray())
+        Text                 = $Text
+        RemovedSchemes       = @($removedSchemes.ToArray())
+        RemovedWindowThemes  = @($removedWindowThemes.ToArray())
+        Conflicts            = @($conflicts.ToArray())
     }
 }
 
 function Remove-ChromaEmptySchemesProperty {
     param([string]$Text)
+    return (Remove-ChromaEmptyJsonArrayProperty -Text $Text -Name 'schemes')
+}
+
+function Remove-ChromaEmptyJsonArrayProperty {
+    param([string]$Text, [string]$Name)
     try {
         $doc = Read-ChromaJsonCDocument $Text
     }
     catch { return $Text }
-    $schemesProp = Find-ChromaJsonProperty $doc.Root 'schemes'
-    if (-not $schemesProp -or $schemesProp.Value.Kind -ne 'Array') { return $Text }
-    if (@($schemesProp.Value.Elements).Count -ne 0) { return $Text }
-    $raw = Get-ChromaJsonSlice $Text ([int]$schemesProp.Value.Start) ([int]$schemesProp.Value.End)
+    $prop = Find-ChromaJsonProperty $doc.Root $Name
+    if (-not $prop -or $prop.Value.Kind -ne 'Array') { return $Text }
+    if (@($prop.Value.Elements).Count -ne 0) { return $Text }
+    $raw = Get-ChromaJsonSlice $Text ([int]$prop.Value.Start) ([int]$prop.Value.End)
     if ($raw -notmatch '^\s*\[\s*\]\s*$') { return $Text }
-    $span = Get-ChromaRemoveMemberSpan -Text $Text -MemberStart ([int]$schemesProp.NameStart) -MemberEnd ([int]$schemesProp.Value.End)
+    $span = Get-ChromaRemoveMemberSpan -Text $Text -MemberStart ([int]$prop.NameStart) -MemberEnd ([int]$prop.Value.End)
     return (Invoke-ChromaTextEdits -Text $Text -Edits @($span))
 }

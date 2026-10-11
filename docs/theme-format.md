@@ -202,6 +202,29 @@ Import copies the image into the theme library and rewrites the extension to low
 
 The checked-in harbor image is an 8×8 placeholder so the example path resolves. A real theme ships its own picture.
 
+## Window theme
+
+The theme file has no window-theme field. On apply, when Windows Terminal is 1.16 or newer, Chroma derives one from `colors.background`, `colors.foreground`, and `metadata.tone` and writes it to the top-level `themes` array. The entry name is `Chroma - <metadata.name>`. The global `theme` key is set to that name.
+
+| Windows Terminal key | Value |
+| --- | --- |
+| `tab.background` | `"terminalBackground"` |
+| `tab.unfocusedBackground` | the same 8% mix as `tabRow.background`. This is the color of the other, inactive tabs |
+| `tabRow.background` | background mixed 8% toward foreground, as `#RRGGBB` |
+| `tabRow.unfocusedBackground` | background mixed 3% toward foreground, as `#RRGGBB`. This is the tab row while the window is unfocused |
+| `window.applicationTheme` | `metadata.tone` (`light` or `dark`) |
+| `window.useMica` | `false` |
+
+Each channel is `(from * (100 - percent) + toward * percent + 50) / 100`, using integer division. Ember background `#1A1311` and foreground `#F1E3D3` mix to `#2B2421` at 8% (tab row and inactive tabs) and `#201917` at 3% (tab row of an unfocused window).
+
+The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. `-CurrentOnly` does not limit it. `-NoWindowTheme` skips it.
+
+Chroma may set `theme` when the key is missing or names a built-in theme: `system`, `light`, `dark`, `legacySystem`, `legacyLight`, or `legacyDark`. A theme the user defined, including a light/dark pair instead of a name, is left unchanged and apply warns. The color scheme is still written. If `themes` already has `Chroma - <metadata.name>` and Chroma did not create that entry, the window theme is skipped with a warning. That does not fail the apply the way a scheme-name collision does. Chroma never replaces a `themes` entry it does not own.
+
+`settings.json` does not record the Windows Terminal version. Chroma reads the install that owns that file, and Stable and Preview are never mixed. A packaged install is checked in this order: the current user's package registrations under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (the subkey is the package full name, `Microsoft.WindowsTerminal_<version>_<arch>__8wekyb3d8bbwe` or the Preview package), then the running `WindowsTerminal` process when its executable path belongs to that same package, then the package folder under `%ProgramFiles%\WindowsApps` when that directory can be listed, then `Get-AppxPackage`. On PowerShell 7 the `Get-AppxPackage` call is a `powershell.exe -NoProfile` child process, because the compatibility layer can stall. Windows PowerShell 5.1 calls `Get-AppxPackage` directly. The wait is eight seconds. An unpackaged install uses the file version of `WindowsTerminal.exe` or `wt.exe`, and ignores the Store alias under `WindowsApps`. A confirmed version of 1.16 or newer is cached in Chroma's state for that settings file and install kind, and reused for seven days. An unknown or older result is not cached. A later detection that succeeds with a different version replaces the cache entry. If the version cannot be confirmed, or it is older than 1.16, the window theme is skipped. Chroma does not guess. The skip says why, and says to pass `-NoWindowTheme` to silence it. `CHROMA_WT_VERSION` is an explicit `Major.Minor.Build` or `Major.Minor.Build.Revision` override. An unparseable value does not fall through to detection, and the override is not cached.
+
+Undo uses the same per-key record as the color scheme. The value from before the first apply survives a later theme switch. If `theme` was missing, undo removes the key. It does not write `"dark"`. A Chroma-owned `themes` entry that the new theme does not use is removed. When Chroma created the `themes` property and it is empty afterward, the property is removed. User-defined theme entries stay.
+
 ## prompt
 
 Optional. If present, it contains `psReadLine`, `layout`, or both. Any other key fails. That includes `script`, `command`, `template`, `ohMyPosh`, and any URL.
@@ -290,7 +313,7 @@ A later apply replaces that line. It does not add a second one. `chroma undo` (`
 | --- | --- | --- |
 | `chroma list` | `slug`, `name`, `tone`, and the 16 ANSI colors for the swatch | Nothing |
 | `chroma preview <slug>` | `colors`, and `prompt` when choosing sample colors | Nothing |
-| `chroma apply <slug>` | The whole document | `settings.json`, `$PROFILE` for every PowerShell edition unless `-CurrentOnly`, current-session PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt |
+| `chroma apply <slug>` | The whole document | `settings.json` (scheme, profile keys, and a global window theme on Windows Terminal 1.16 or newer), `$PROFILE` for every PowerShell edition unless `-CurrentOnly`, current-session PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt. `-CurrentOnly` does not limit the window theme |
 | `chroma import <file>` | The whole document and `assets/` | The theme library, after validation. Fails when the slug exists unless `-Force` |
 | `chroma undo` | The record of keys Chroma wrote, and the post-apply hash | Reverts only those keys, the profile region, the previous session colors, and the recorded PSStyle values |
 | `Test-ChromaTheme` | The document | Nothing |
@@ -313,7 +336,7 @@ Preview does not change the font, opacity, acrylic, or background image. Those a
 
 ### Undo
 
-`Restore-ChromaTheme` (`chroma undo`) does not replace `settings.json` with a backup of the whole file. It reverts only the keys Chroma wrote: the scheme entry it created, the profile appearance keys it set, and the one marked line in `$PROFILE`.
+`Restore-ChromaTheme` (`chroma undo`) does not replace `settings.json` with a backup of the whole file. It reverts only the keys Chroma wrote: the scheme entry it created, the window theme and global `theme` key it set, the profile appearance keys it set, and the one marked line in `$PROFILE`. If `theme` was missing before Chroma, undo removes the key.
 
 Apply records a hash of `settings.json` after the write. Undo compares the current file to that hash. When they differ, someone edited the file after apply. Undo warns and does not wipe those edits. It reverts a Chroma key only when the current value is still the value Chroma wrote. When the user has changed that key, Undo leaves the user's value and reports the conflict.
 
