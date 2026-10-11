@@ -731,6 +731,62 @@ Describe 'list and preview presentation' {
             @((Format-ChromaThemeDescription -Record $cyber -Width 120) -split "`n").Count | Should -Be 1
         }
     }
+
+    It 'does not split a hex color or a slug across preview lines' {
+        InModuleScope Chroma {
+            $esc = [string][char]27
+            function Test-ChromaTokenCrossesBreak {
+                param([string]$Left, [string]$Right, [string]$Token)
+                if (-not $Token) { return $false }
+                $joined = $Left + $Right
+                $breakAt = $Left.Length
+                $index = $joined.IndexOf($Token)
+                while ($index -ge 0) {
+                    $end = $index + $Token.Length
+                    if ($index -lt $breakAt -and $end -gt $breakAt) { return $true }
+                    $index = $joined.IndexOf($Token, $index + 1)
+                }
+                return $false
+            }
+            foreach ($width in @(80, 60)) {
+                foreach ($record in @(Get-ChromaThemeRecords)) {
+                    $tokens = New-Object System.Collections.Generic.List[string]
+                    [void]$tokens.Add([string]$record.Slug)
+                    foreach ($key in @($record.Colors.Keys)) {
+                        $hex = [string]$record.Colors[$key]
+                        if ($hex -match '^#[0-9A-Fa-f]{6}$') { [void]$tokens.Add($hex) }
+                    }
+                    foreach ($plainFlag in @($false, $true)) {
+                        $preview = Get-ChromaPreviewLines -Record $record -Plain:$plainFlag -Width $width
+                        $visibleLines = New-Object System.Collections.Generic.List[string]
+                        foreach ($line in @($preview)) {
+                            foreach ($part in @([string]$line -split "`n")) {
+                                $visible = [regex]::Replace($part, ($esc + '\[[0-9;]*[A-Za-z]'), '')
+                                [void]$visibleLines.Add($visible)
+                            }
+                        }
+                        for ($i = 0; $i -lt ($visibleLines.Count - 1); $i++) {
+                            foreach ($token in $tokens) {
+                                $split = Test-ChromaTokenCrossesBreak -Left $visibleLines[$i] -Right $visibleLines[$i + 1] -Token $token
+                                $split | Should -BeFalse
+                            }
+                        }
+                        $footerHit = $false
+                        $applyText = 'chroma apply ' + [string]$record.Slug
+                        foreach ($visible in $visibleLines) {
+                            if ($visible.Contains($applyText)) { $footerHit = $true }
+                        }
+                        $footerHit | Should -BeTrue
+                    }
+                }
+            }
+            $lantern = Resolve-ChromaThemeRecord -Slug 'paper-lantern'
+            $lanternLines = Get-ChromaPreviewLines -Record $lantern -Plain -Width 80
+            $lanternVisible = @($lanternLines) -join "`n"
+            $lanternVisible | Should -Match '#2C2416'
+            $lanternVisible | Should -Not -Match '#2C241[^0-9A-Fa-f]'
+        }
+    }
 }
 
 Describe 'apply restores the original setup' {
@@ -1030,6 +1086,15 @@ Describe 'QA scenarios' {
         $fails = @($output | Where-Object { "$_" -match '^FAIL' })
         $fails | Should -BeNullOrEmpty
         @($output | Where-Object { "$_" -match '^PASS' }).Count | Should -Be 25
+    }
+
+    It 'passes the extra QA cases in the current host' {
+        $exe = (Get-Process -Id $PID).Path
+        $extra = Join-Path $script:Repo 'tests/qa/extra.ps1'
+        $output = @(& $exe -NoProfile -File $extra)
+        $fails = @($output | Where-Object { "$_" -match '^FAIL' })
+        $fails | Should -BeNullOrEmpty
+        @($output | Where-Object { "$_" -match '^PASS' }).Count | Should -BeGreaterOrEqual 10
     }
 }
 

@@ -114,7 +114,7 @@ The prompt uses the theme foreground for `PS`, the path, the brackets, and `>`. 
 Get-Nope : The term 'Get-Nope' is not recognized.
 ```
 
-The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. A footer wider than the window continues on the next painted row. Under that are labeled chips (slot name and hex), wrapped so the row stays within the window, and the preview ends with the 16-color swatch strip.
+The footer is the display name, `chroma apply <slug>`, the tone, the background hex, the foreground hex, and the contrast ratio. A footer wider than the window continues on the next painted row, breaking on spaces so a hex color or a slug is not split. Under that are labeled chips (slot name and hex), wrapped so the row stays within the window, and the preview ends with the 16-color swatch strip.
 
 Plain output follows the same rules as `chroma list`: a redirected stream, a pipeline, or `NO_COLOR` prints the text with no escape sequences. The plain swatch is two rows of eight hex colors, the normal slots and then the bright slots, so neither row wraps in an 80-column window.
 

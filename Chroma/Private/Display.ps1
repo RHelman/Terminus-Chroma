@@ -95,6 +95,35 @@ function Add-ChromaTextSegment {
     [void]$List.Add((New-ChromaSegment -Text $Text -Foreground $Foreground -Background $Background))
 }
 
+function Get-ChromaWrapEnd {
+    param($Cells, [int]$Offset, [int]$Limit)
+    $count = $Cells.Count
+    $roomEnd = $Offset + $Limit
+    if ($roomEnd -gt $count) { $roomEnd = $count }
+    $end = $roomEnd
+    $next = $roomEnd
+    # Break on a space so a hex color or a slug is not cut in half.
+    if ($roomEnd -lt $count) {
+        $spaceAt = -1
+        for ($j = $roomEnd - 1; $j -gt $Offset; $j--) {
+            if ([string]$Cells[$j].Char -ceq ' ') {
+                $spaceAt = $j
+                break
+            }
+        }
+        if ($spaceAt -gt $Offset) {
+            $end = $spaceAt
+            $next = $spaceAt + 1
+        }
+    }
+    if ($end -le $Offset) {
+        $end = $roomEnd
+        if ($end -le $Offset) { $end = $Offset + 1 }
+        $next = $end
+    }
+    return [pscustomobject]@{ End = $end; Next = $next }
+}
+
 function Format-ChromaPaintedLine {
     param(
         [object[]]$Segments,
@@ -119,9 +148,16 @@ function Format-ChromaPaintedLine {
     if ($cells.Count -eq 0) { return '' }
     if ($Plain -or -not $BackgroundHex) {
         $plainBuilder = New-Object System.Text.StringBuilder
-        for ($i = 0; $i -lt $cells.Count; $i++) {
-            if ($i -gt 0 -and (($i % $limit) -eq 0)) { $null = $plainBuilder.Append("`n") }
-            $null = $plainBuilder.Append($cells[$i].Char)
+        $offset = 0
+        $firstPiece = $true
+        while ($offset -lt $cells.Count) {
+            $wrap = Get-ChromaWrapEnd -Cells $cells -Offset $offset -Limit $limit
+            if (-not $firstPiece) { $null = $plainBuilder.Append("`n") }
+            $firstPiece = $false
+            for ($i = $offset; $i -lt $wrap.End; $i++) {
+                $null = $plainBuilder.Append($cells[$i].Char)
+            }
+            $offset = $wrap.Next
         }
         return $plainBuilder.ToString()
     }
@@ -130,10 +166,10 @@ function Format-ChromaPaintedLine {
     $offset = 0
     $firstPiece = $true
     while ($offset -lt $cells.Count) {
+        $wrap = Get-ChromaWrapEnd -Cells $cells -Offset $offset -Limit $limit
         if (-not $firstPiece) { [void]$sb.Append("`n") }
         $firstPiece = $false
-        $end = $offset + $limit
-        if ($end -gt $cells.Count) { $end = $cells.Count }
+        $end = $wrap.End
         [void]$sb.Append((Format-ChromaBackground $BackgroundHex))
         $activeFg = ''
         $activeBg = $BackgroundHex
@@ -157,7 +193,7 @@ function Format-ChromaPaintedLine {
         [void]$sb.Append((Format-ChromaBackground $BackgroundHex))
         [void]$sb.Append($esc + '[K')
         [void]$sb.Append($esc + '[0m')
-        $offset = $end
+        $offset = $wrap.Next
     }
     return $sb.ToString()
 }
