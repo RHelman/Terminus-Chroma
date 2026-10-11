@@ -121,17 +121,18 @@ try {
     }
     if (-not $skipVclibs) { Add-AppxPackage -Path $vclibs }
     if (-not $skipXaml) { Add-AppxPackage -Path $xaml }
+    # 0x80073D02: the package is in use. Shut Windows Terminal down so the 1.24 upgrade can replace it.
     if ($skipVclibs -and $skipXaml) {
-        Add-AppxPackage -Path $bundle
+        Add-AppxPackage -Path $bundle -ForceApplicationShutdown
     }
     elseif ($skipVclibs) {
-        Add-AppxPackage -Path $bundle -DependencyPath @($xaml)
+        Add-AppxPackage -Path $bundle -DependencyPath @($xaml) -ForceApplicationShutdown
     }
     elseif ($skipXaml) {
-        Add-AppxPackage -Path $bundle -DependencyPath @($vclibs)
+        Add-AppxPackage -Path $bundle -DependencyPath @($vclibs) -ForceApplicationShutdown
     }
     else {
-        Add-AppxPackage -Path $bundle -DependencyPath @($vclibs, $xaml)
+        Add-AppxPackage -Path $bundle -DependencyPath @($vclibs, $xaml) -ForceApplicationShutdown
     }
 }
 catch {
@@ -147,4 +148,21 @@ if (-not $package) {
     exit 0
 }
 Write-Host "Installed $($package.PackageFullName)"
+$moduleRoot = Split-Path -Parent $PSScriptRoot
+Import-Module (Join-Path $moduleRoot 'Chroma/Chroma.psd1') -Force
+$module = Get-Module Chroma
+$settings = 'C:\Users\Public\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
+$detected = & $module { param($SettingsPath) Get-ChromaWindowsTerminalVersion -SettingsPath $SettingsPath } $settings
+$detectedVersion = ''
+$detectedStatus = ''
+$detectedSource = ''
+if ($detected) {
+    $detectedVersion = [string]$detected.Version
+    $detectedStatus = [string]$detected.Status
+    $detectedSource = [string]$detected.Source
+}
+if ($detectedStatus -ne 'supported' -or $detectedSource -ne 'registry' -or $detectedVersion -notlike '1.24*') {
+    throw "Detection reported status '$detectedStatus' source '$detectedSource' version '$detectedVersion'. Expected registry version 1.24."
+}
+Write-Host "PASS detection $detectedVersion"
 exit 0

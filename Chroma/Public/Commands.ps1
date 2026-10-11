@@ -596,6 +596,23 @@ function Set-ChromaTheme {
     if ($clearTip) { Write-ChromaHostMessage -Message $clearTip }
 }
 
+function Update-ChromaRecordedFileHash {
+    param($State, [string]$Path, [AllowEmptyString()][string]$Text, [bool]$Bom)
+    if (-not $State -or -not $Path) { return }
+    $hash = Get-ChromaSha256Text -Text $Text -Bom $Bom
+    $updated = $false
+    foreach ($file in @(Get-ChromaDictValue $State 'files')) {
+        if ($null -eq $file) { continue }
+        $filePath = [string](Get-ChromaDictValue $file 'path')
+        if ($filePath -cne $Path) { continue }
+        if ($file -is [System.Collections.IDictionary]) {
+            $file['hash'] = $hash
+            $updated = $true
+        }
+    }
+    if ($updated) { Write-ChromaState $State }
+}
+
 function Restore-ChromaTheme {
     <#
     .SYNOPSIS
@@ -724,6 +741,10 @@ function Restore-ChromaTheme {
                     Write-ChromaUtf8File -Path $path -Text $removed.Text -Bom $current.Bom
                 }
                 $reverted.Add($path)
+                if (Test-Path -LiteralPath $path) {
+                    $writtenFile = Read-ChromaUtf8File $path
+                    Update-ChromaRecordedFileHash -State $state -Path $path -Text $writtenFile.Text -Bom $writtenFile.Bom
+                }
             }
             continue
         }
@@ -775,6 +796,8 @@ function Restore-ChromaTheme {
         if ($changed) {
             $null = Backup-ChromaFile $path
             Write-ChromaUtf8File -Path $path -Text $text -Bom $current.Bom
+            $writtenFile = Read-ChromaUtf8File $path
+            Update-ChromaRecordedFileHash -State $state -Path $path -Text $writtenFile.Text -Bom $writtenFile.Bom
         }
     }
     if ($parseFailed) {

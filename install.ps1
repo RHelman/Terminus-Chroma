@@ -36,6 +36,14 @@ catch {
     if ($code -le 0) { $code = 3 }
     $message = $_.Exception.Message
     if (-not $message) { $message = [string]$_ }
-    Write-Error -Message $message -ErrorAction Continue
+    if ($loaded) {
+        & $loaded { param($Text) Write-ChromaCliError -Message $Text } $message
+    }
+    elseif ($Host -and $Host.UI) {
+        $Host.UI.WriteErrorLine($message)
+    }
+    else {
+        [Console]::Error.WriteLine($message)
+    }
     exit $code
 }

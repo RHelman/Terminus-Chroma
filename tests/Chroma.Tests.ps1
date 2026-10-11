@@ -491,6 +491,65 @@ Write-Output 'ok'
         $after | Should -Match '// user comment'
     }
 
+    It 'does not warn that settings were edited after Chroma restores them' {
+        chroma apply ember -Json | Out-Null
+        $profile = $env:CHROMA_PROFILE_DESKTOP
+        $locked = $false
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $profile /deny "${account}:W" | Out-Null
+            $locked = ($LASTEXITCODE -eq 0)
+        }
+        else {
+            & chmod a-w $profile
+            $locked = ($LASTEXITCODE -eq 0)
+        }
+        try {
+            $blocked = $false
+            try {
+                $probe = [System.IO.File]::Open($profile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+                $probe.Dispose()
+            }
+            catch { $blocked = $true }
+            $blocked | Should -BeTrue
+            $first = chroma undo -Json | ConvertFrom-Json
+            $first.ok | Should -BeFalse
+            $first.code | Should -Be 3
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Not -Match 'Chroma - Ember'
+            $recorded = InModuleScope Chroma {
+                $state = Read-ChromaState
+                $path = $env:CHROMA_SETTINGS_PATH
+                $file = Read-ChromaUtf8File $path
+                $actual = Get-ChromaSha256Text -Text $file.Text -Bom $file.Bom
+                $hash = ''
+                foreach ($entry in @(Get-ChromaDictValue $state 'files')) {
+                    if ($null -eq $entry) { continue }
+                    if ([string](Get-ChromaDictValue $entry 'kind') -ne 'settings') { continue }
+                    if ([string](Get-ChromaDictValue $entry 'path') -cne $path) { continue }
+                    $hash = [string](Get-ChromaDictValue $entry 'hash')
+                }
+                ($hash -and ($hash -ceq $actual))
+            }
+            $recorded | Should -BeTrue
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                & icacls.exe $profile /remove:d $account | Out-Null
+                & icacls.exe $profile /grant "${account}:F" | Out-Null
+            }
+            else {
+                & chmod u+w $profile
+            }
+        }
+        $locked | Should -BeTrue
+        $warnings = @()
+        $second = chroma undo -Json -WarningVariable warnings | ConvertFrom-Json
+        $second.ok | Should -BeTrue
+        $second.hashMismatch | Should -BeFalse
+        (@($warnings) -join "`n") | Should -Not -Match 'edited after apply'
+    }
+
     It 'returns code 3 when settings.json is missing or UTF-16' {
         Remove-Item -LiteralPath $env:CHROMA_SETTINGS_PATH -Force
         $missing = chroma apply ember -Json | ConvertFrom-Json
@@ -2825,6 +2884,8 @@ exit 0
             $errText = ([string]$errTask.Result) -replace '\r?\n', ''
             $errText | Should -Match ([regex]::Escape($locked))
             ([regex]::Matches($errText, [regex]::Escape($locked))).Count | Should -Be 1
+            $errText | Should -Not -Match 'CategoryInfo'
+            $errText | Should -Not -Match 'FullyQualifiedErrorId'
         }
         finally {
             if ($env:OS -eq 'Windows_NT') {
@@ -3144,6 +3205,199 @@ exit 0
         (@($removed.messages) -join "`n") | Should -Be 'Chroma and its theme are gone. Your terminal is back to how it was.'
         Test-Path -LiteralPath $library | Should -BeFalse
         Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+    }
+
+    It 'reports the Chroma state path when state removal fails' {
+        $savedState = $env:CHROMA_STATE_PATH
+        $savedHome = $env:CHROMA_HOME
+        chroma install -Json | Out-Null
+        $stateDir = Join-Path $script:Lab 'state-lock'
+        $chromaHome = Join-Path $script:Lab 'chroma-home-lock'
+        New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+        New-Item -ItemType Directory -Path $chromaHome -Force | Out-Null
+        $stateFile = Join-Path $stateDir 'state.json'
+        [System.IO.File]::WriteAllText($stateFile, '{"version":1,"files":[]}' + "`n")
+        $env:CHROMA_STATE_PATH = $stateFile
+        $env:CHROMA_HOME = $chromaHome
+        try {
+            if ($env:OS -eq 'Windows_NT') {
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                & icacls.exe $stateDir /deny "${account}:(DC)" | Out-Null
+                & icacls.exe $stateFile /deny "${account}:D" | Out-Null
+            }
+            else {
+                & chmod a-w $stateDir
+            }
+            $readable = $false
+            try {
+                [void][System.IO.File]::ReadAllText($stateFile)
+                $readable = $true
+            }
+            catch { $readable = $false }
+            $readable | Should -BeTrue
+            $blocked = $false
+            try { Remove-Item -LiteralPath $stateFile -Force -ErrorAction Stop }
+            catch { $blocked = $true }
+            $blocked | Should -BeTrue
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            $failed.error | Should -Match ([regex]::Escape($stateFile))
+            $failed.error | Should -Not -Match 'No changes were written'
+            # $home is $HOME. The message has to name Chroma's state file, not the profile folder.
+            $profile = [Environment]::GetFolderPath('UserProfile')
+            if (-not $profile) { $profile = $HOME }
+            if ($profile -and ($stateFile.IndexOf($profile) -lt 0) -and ($chromaHome.IndexOf($profile) -lt 0)) {
+                $failed.error | Should -Not -Match ([regex]::Escape($profile))
+            }
+            Test-Path -LiteralPath $stateFile | Should -BeTrue
+            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+            (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                if ($stateFile -and (Test-Path -LiteralPath $stateFile)) {
+                    & icacls.exe $stateFile /remove:d $account | Out-Null
+                    & icacls.exe $stateFile /grant "${account}:F" | Out-Null
+                }
+                if ($stateDir -and (Test-Path -LiteralPath $stateDir)) {
+                    & icacls.exe $stateDir /remove:d $account | Out-Null
+                    & icacls.exe $stateDir /grant "${account}:(OI)(CI)F" | Out-Null
+                }
+            }
+            elseif ($stateDir -and (Test-Path -LiteralPath $stateDir)) {
+                & chmod u+w $stateDir
+            }
+            if ($null -ne $savedState) { $env:CHROMA_STATE_PATH = $savedState }
+            if ($null -ne $savedHome) { $env:CHROMA_HOME = $savedHome }
+        }
+    }
+
+    It 'stops uninstall before writing when the profile cannot be written' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        $settingsBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)
+        $profileBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_DESKTOP)
+        $profile = $env:CHROMA_PROFILE_DESKTOP
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $profile /deny "${account}:W" | Out-Null
+        }
+        else {
+            & chmod a-w $profile
+        }
+        try {
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            $failed.error | Should -Match 'cannot be written'
+            $failed.error | Should -Match ([regex]::Escape($profile))
+            $failed.error | Should -Not -Match 'No changes were written'
+            $failed.error | Should -Not -Match 'Uninstall stopped'
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)) | Should -Be ([Convert]::ToBase64String($settingsBefore))
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($profile)) | Should -Be ([Convert]::ToBase64String($profileBefore))
+            (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Match 'chroma:active'
+            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+            (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+            Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeTrue
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                & icacls.exe $profile /remove:d $account | Out-Null
+                & icacls.exe $profile /grant "${account}:F" | Out-Null
+            }
+            else {
+                & chmod u+w $profile
+            }
+        }
+    }
+
+    It 'says uninstall stopped and what is left when state removal fails after undo' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        InModuleScope Chroma { $script:ChromaInstallFault = 'state' }
+        try {
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            $failed.error | Should -Match 'Uninstall stopped'
+            $failed.error | Should -Match 'Already changed: restored the theme'
+            $failed.error | Should -Match 'Still in place:'
+            $failed.error | Should -Match ([regex]::Escape($env:CHROMA_STATE_PATH))
+            $failed.error | Should -Match ([regex]::Escape((Join-Path $script:DesktopModules 'Chroma')))
+            $failed.error | Should -Not -Match 'No changes were written'
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Not -Match 'Chroma - Ember'
+            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+            (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+            Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeTrue
+        }
+        finally {
+            InModuleScope Chroma { $script:ChromaInstallFault = '' }
+        }
+        $warnings = @()
+        $again = chroma uninstall -Json -WarningVariable warnings | ConvertFrom-Json
+        $again.ok | Should -BeTrue
+        (@($warnings) -join "`n") | Should -Not -Match 'edited after apply'
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+    }
+
+    It 'prints uninstall failures as one line without Windows PowerShell error metadata' {
+        chroma install -Json | Out-Null
+        $locked = Join-Path $script:DesktopModules 'Chroma'
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $locked /deny "${account}:(OI)(CI)W" | Out-Null
+        }
+        else {
+            & chmod a-w $locked
+        }
+        try {
+            $runner = Join-Path $script:Lab 'cli-uninstall.ps1'
+            $manifest = Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1')
+            $runnerText = "Import-Module -Name '" + $manifest.Replace("'", "''") + "' -Force`r`nchroma uninstall`r`nexit `$LASTEXITCODE`r`n"
+            [System.IO.File]::WriteAllText($runner, $runnerText)
+            foreach ($arguments in @(
+                ('-NoProfile -File "' + $script:InstallScript + '" -Uninstall'),
+                ('-NoProfile -File "' + $runner + '"')
+            )) {
+                $start = New-Object System.Diagnostics.ProcessStartInfo
+                $start.FileName = $script:InstallShell
+                $start.Arguments = $arguments
+                $start.UseShellExecute = $false
+                $start.RedirectStandardOutput = $true
+                $start.RedirectStandardError = $true
+                $start.CreateNoWindow = $true
+                $proc = New-Object System.Diagnostics.Process
+                $proc.StartInfo = $start
+                [void]$proc.Start()
+                $outTask = $proc.StandardOutput.ReadToEndAsync()
+                $errTask = $proc.StandardError.ReadToEndAsync()
+                $proc.WaitForExit()
+                [void]$outTask.Wait()
+                [void]$errTask.Wait()
+                $proc.ExitCode | Should -Be 3
+                $errText = ([string]$errTask.Result) -replace '\r?\n', ''
+                $errText | Should -Match 'cannot be written'
+                $errText | Should -Match ([regex]::Escape($locked))
+                $errText | Should -Not -Match 'CategoryInfo'
+                $errText | Should -Not -Match 'FullyQualifiedErrorId'
+                $errText | Should -Not -Match 'No changes were written'
+            }
+            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+            (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                & icacls.exe $locked /remove:d $account | Out-Null
+                & icacls.exe $locked /grant "${account}:(OI)(CI)M" | Out-Null
+            }
+            else {
+                & chmod u+w $locked
+            }
+        }
     }
 }
 

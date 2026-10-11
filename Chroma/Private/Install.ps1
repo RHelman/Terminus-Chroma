@@ -554,8 +554,115 @@ function Format-ChromaKeptThemesMessage {
     return ('Your ' + $Count + ' imported ' + $noun + ' ' + $verb + ' still in ' + $Path + '. Reinstall anytime to use ' + $word + ', or run chroma uninstall -RemoveThemes to delete ' + $word + ' too.')
 }
 
+function Test-ChromaDirectoryAcceptsChild {
+    param([string]$Directory)
+    if (-not $Directory -or -not (Test-Path -LiteralPath $Directory)) { return $false }
+    $probe = Join-Path $Directory ('.chroma-probe-' + [guid]::NewGuid().ToString('n'))
+    $created = $false
+    try {
+        [System.IO.File]::WriteAllText($probe, 'ok')
+        $created = $true
+        [System.IO.File]::Delete($probe)
+        $created = $false
+        return $true
+    }
+    catch {
+        return $false
+    }
+    finally {
+        if ($created -and (Test-Path -LiteralPath $probe)) {
+            try { [System.IO.File]::Delete($probe) } catch { }
+        }
+    }
+}
+
+function Test-ChromaFileAcceptsRewrite {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $true }
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.IsReadOnly) { return $false }
+    }
+    catch { return $false }
+    $parent = Split-Path -Parent $Path
+    if (-not (Test-ChromaDirectoryAcceptsChild $parent)) { return $false }
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+        $stream.Dispose()
+        return $true
+    }
+    catch { return $false }
+}
+
+function Get-ChromaUninstallWritableFailure {
+    param($State, $ModuleDirs, [string]$StatePath, [string]$LibraryPath, [bool]$RemoveThemes)
+    if ($State) {
+        foreach ($file in @(Get-ChromaDictValue $State 'files')) {
+            if ($null -eq $file) { continue }
+            $path = [string](Get-ChromaDictValue $file 'path')
+            if (-not $path) { continue }
+            if (-not (Test-ChromaFileAcceptsRewrite $path)) { return $path }
+        }
+    }
+    if ($StatePath -and (Test-Path -LiteralPath $StatePath) -and -not (Test-ChromaPathIsCheckout $StatePath)) {
+        $parent = Split-Path -Parent $StatePath
+        if (-not (Test-ChromaDirectoryAcceptsChild $parent)) { return $StatePath }
+    }
+    if ($RemoveThemes -and $LibraryPath -and (Test-Path -LiteralPath $LibraryPath) -and -not (Test-ChromaPathIsCheckout $LibraryPath)) {
+        $parent = Split-Path -Parent $LibraryPath
+        if (-not (Test-ChromaDirectoryAcceptsChild $LibraryPath)) { return $LibraryPath }
+        if (-not (Test-ChromaDirectoryAcceptsChild $parent)) { return $LibraryPath }
+    }
+    foreach ($moduleDir in @($ModuleDirs)) {
+        if (-not $moduleDir -or -not (Test-Path -LiteralPath $moduleDir)) { continue }
+        if (Test-ChromaPathIsCheckout $moduleDir) { continue }
+        $parent = Split-Path -Parent $moduleDir
+        if (-not (Test-ChromaDirectoryAcceptsChild $parent)) { return $moduleDir }
+        if (-not (Test-ChromaDirectoryAcceptsChild $moduleDir)) { return $moduleDir }
+    }
+    return ''
+}
+
+function Get-ChromaContentStamp {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '<missing>' }
+    try { return [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) }
+    catch { return '<unreadable>' }
+}
+
+function Format-ChromaUninstallStopped {
+    param([string[]]$Changed, [string[]]$Left)
+    $changedText = 'nothing'
+    $changedItems = @($Changed | Where-Object { $_ })
+    if ($changedItems.Count -gt 0) { $changedText = [string]::Join(', ', $changedItems) }
+    $leftText = 'nothing'
+    $leftItems = @($Left | Where-Object { $_ })
+    if ($leftItems.Count -gt 0) { $leftText = [string]::Join(', ', $leftItems) }
+    return ('Uninstall stopped. Already changed: ' + $changedText + '. Still in place: ' + $leftText + '.')
+}
+
+function Get-ChromaUninstallRemainder {
+    param([string]$StatePath, $ModuleDirs, $Extra)
+    $left = New-Object System.Collections.Generic.List[string]
+    foreach ($item in @($Extra)) {
+        if ($item) { $left.Add([string]$item) }
+    }
+    if ($StatePath -and (Test-Path -LiteralPath $StatePath)) {
+        $left.Add('Chroma state ' + $StatePath)
+    }
+    foreach ($moduleDir in @($ModuleDirs)) {
+        if (-not $moduleDir -or -not (Test-Path -LiteralPath $moduleDir)) { continue }
+        if (Test-ChromaPathIsCheckout $moduleDir) { continue }
+        $left.Add('module ' + $moduleDir)
+    }
+    return @($left.ToArray())
+}
+
 function Remove-ChromaStateFolder {
     param([switch]$RemoveThemes)
+    if ($script:ChromaInstallFault -eq 'state') {
+        throw 'Simulated state removal failure.'
+    }
     $removed = $false
     $library = Get-ChromaLibraryPath
     if ($RemoveThemes -and $library -and (Test-Path -LiteralPath $library) -and -not (Test-ChromaPathIsCheckout $library)) {
@@ -606,8 +713,19 @@ function Uninstall-ChromaModule {
     }
     $hasApply = Test-ChromaStateHasApply $state
     $profilePaths = @(Get-ChromaAppliedProfilePaths $state)
+    $libraryPath = Get-ChromaLibraryPath
+    $importedCount = Get-ChromaImportedThemeCount
     $plan = New-Object System.Collections.Generic.List[string]
     if ($hasApply) { $plan.Add('Undo the theme, window theme, session colors, and profile line') }
+    if ($RemoveThemes -and $importedCount -gt 0) {
+        $plan.Add('Remove imported themes from ' + $libraryPath)
+    }
+    elseif ($importedCount -gt 0) {
+        $plan.Add('Keep imported themes in ' + $libraryPath)
+    }
+    if ($statePath -and (Test-Path -LiteralPath $statePath)) {
+        $plan.Add('Remove Chroma state')
+    }
     foreach ($moduleDir in @($moduleDirs)) {
         if (-not (Test-Path -LiteralPath $moduleDir)) { continue }
         if (Test-ChromaPathIsCheckout $moduleDir) {
@@ -615,17 +733,6 @@ function Uninstall-ChromaModule {
             continue
         }
         $plan.Add('Remove ' + $moduleDir)
-    }
-    $libraryPath = Get-ChromaLibraryPath
-    $importedCount = Get-ChromaImportedThemeCount
-    if ($statePath -and (Test-Path -LiteralPath $statePath)) {
-        $plan.Add('Remove Chroma state')
-    }
-    if ($RemoveThemes -and $importedCount -gt 0) {
-        $plan.Add('Remove imported themes from ' + $libraryPath)
-    }
-    elseif ($importedCount -gt 0) {
-        $plan.Add('Keep imported themes in ' + $libraryPath)
     }
     if (-not $PSCmdlet.ShouldProcess('Chroma', 'Uninstall')) {
         $global:LASTEXITCODE = 0
@@ -645,8 +752,40 @@ function Uninstall-ChromaModule {
         }
         return
     }
+    $blocked = Get-ChromaUninstallWritableFailure -State $state -ModuleDirs $moduleDirs -StatePath $statePath -LibraryPath $libraryPath -RemoveThemes ([bool]$RemoveThemes)
+    if ($blocked) {
+        Stop-Chroma 3 ("Could not uninstall because '" + $blocked + "' cannot be written. Chroma was left in place.")
+    }
+    $stamps = @{}
+    if ($state) {
+        foreach ($file in @(Get-ChromaDictValue $state 'files')) {
+            if ($null -eq $file) { continue }
+            $stampPath = [string](Get-ChromaDictValue $file 'path')
+            if ($stampPath) { $stamps[$stampPath] = (Get-ChromaContentStamp $stampPath) }
+        }
+    }
     if ($hasApply) {
-        Restore-ChromaTheme -Confirm:$false -SuppressModuleWarning | Out-Null
+        try {
+            Restore-ChromaTheme -Confirm:$false -SuppressModuleWarning | Out-Null
+        }
+        catch {
+            $changed = New-Object System.Collections.Generic.List[string]
+            foreach ($stampPath in @($stamps.Keys)) {
+                $after = Get-ChromaContentStamp $stampPath
+                if ([string]$after -cne [string]$stamps[$stampPath]) { $changed.Add([string]$stampPath) }
+            }
+            if ($changed.Count -eq 0) { throw }
+            $unchanged = New-Object System.Collections.Generic.List[string]
+            foreach ($stampPath in @($stamps.Keys)) {
+                $listed = $false
+                foreach ($done in @($changed)) {
+                    if ([string]$done -ceq [string]$stampPath) { $listed = $true }
+                }
+                if (-not $listed -and (Test-Path -LiteralPath $stampPath)) { $unchanged.Add([string]$stampPath) }
+            }
+            $left = @(Get-ChromaUninstallRemainder -StatePath $statePath -ModuleDirs $moduleDirs -Extra $unchanged.ToArray())
+            Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed.ToArray() -Left $left)
+        }
         if ([int]$global:LASTEXITCODE -ne 0) {
             $code = [int]$global:LASTEXITCODE
             if ($code -le 0) { $code = 3 }
@@ -656,9 +795,24 @@ function Uninstall-ChromaModule {
             if (-not $profilePath -or -not (Test-Path -LiteralPath $profilePath)) { continue }
             $profileText = [System.IO.File]::ReadAllText($profilePath)
             if ($profileText.Contains('# chroma:active')) {
-                Stop-Chroma 3 ("The profile line is still in '" + $profilePath + "', so the installed module was left in place.")
+                $left = @(Get-ChromaUninstallRemainder -StatePath $statePath -ModuleDirs $moduleDirs -Extra @($profilePath))
+                Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed @('restored the theme') -Left $left)
             }
         }
+    }
+    $removedState = $false
+    try {
+        $removedState = [bool](Remove-ChromaStateFolder -RemoveThemes:$RemoveThemes)
+    }
+    catch {
+        # $HOME is automatic and variable names are case-insensitive, so $home
+        # would name the user profile. Report Chroma's state file, or its home.
+        $stateTarget = $statePath
+        if (-not $stateTarget) { $stateTarget = Get-ChromaHome }
+        $changed = New-Object System.Collections.Generic.List[string]
+        if ($hasApply) { $changed.Add('restored the theme') }
+        $left = @(Get-ChromaUninstallRemainder -StatePath $stateTarget -ModuleDirs $moduleDirs)
+        Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed.ToArray() -Left $left)
     }
     $removed = New-Object System.Collections.Generic.List[string]
     $removedRunning = $false
@@ -671,16 +825,13 @@ function Uninstall-ChromaModule {
             $removed.Add($moduleDir)
         }
         catch {
-            Stop-Chroma 3 (Get-ChromaIoMessage -ErrorRecord $_ -Path $moduleDir -Verb 'remove')
+            $changed = New-Object System.Collections.Generic.List[string]
+            if ($hasApply) { $changed.Add('restored the theme') }
+            if ($removedState) { $changed.Add('removed Chroma state') }
+            foreach ($done in @($removed)) { $changed.Add('removed module ' + $done) }
+            $left = @(Get-ChromaUninstallRemainder -StatePath $statePath -ModuleDirs $moduleDirs)
+            Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed.ToArray() -Left $left)
         }
-    }
-    try {
-        $removedState = [bool](Remove-ChromaStateFolder -RemoveThemes:$RemoveThemes)
-    }
-    catch {
-        $stateTarget = $home
-        if (-not $stateTarget) { $stateTarget = $statePath }
-        Stop-Chroma 3 (Get-ChromaIoMessage -ErrorRecord $_ -Path $stateTarget -Verb 'remove')
     }
     $keptThemes = 0
     if (-not $RemoveThemes) { $keptThemes = Get-ChromaImportedThemeCount }
