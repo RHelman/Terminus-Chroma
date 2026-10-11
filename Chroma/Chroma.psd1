@@ -33,6 +33,7 @@ Chroma 1.0.0 styles PowerShell inside Windows Terminal.
 Apply, preview, list, import, undo, and validate themes from the command line.
 PSReadLine colors require PSReadLine 2.0.0 or newer. Prediction colors require 2.2.0.
 PowerShell 7.2 and newer also receive PSStyle formatting colors that follow the active scheme.
+Windows Terminal 1.16 and newer also receive a global window theme for the tab row. `-NoWindowTheme` skips it.
 '@
         }
     }

@@ -208,6 +208,36 @@ function Remove-ChromaOwnedScheme {
     return $list
 }
 
+function Get-ChromaOwnedNamesFromList {
+    param($OwnedList, [string]$SettingsPath)
+    $names = @()
+    foreach ($entry in @($OwnedList)) {
+        if ($null -eq $entry) { continue }
+        $path = [string](Get-ChromaDictValue $entry 'settingsPath')
+        if ($path -cne $SettingsPath) { continue }
+        foreach ($name in @(Get-ChromaDictValue $entry 'names')) {
+            if ($name) { $names += [string]$name }
+        }
+    }
+    return $names
+}
+
+function Get-ChromaOwnedWindowThemeNames {
+    param($State, [string]$SettingsPath)
+    if ($null -eq $State) { return @() }
+    return @(Get-ChromaOwnedNamesFromList -OwnedList (Get-ChromaDictValue $State 'ownedWindowThemes') -SettingsPath $SettingsPath)
+}
+
+function Add-ChromaOwnedWindowTheme {
+    param($OwnedList, [string]$SettingsPath, [string]$ThemeName)
+    return (Add-ChromaOwnedScheme -OwnedList $OwnedList -SettingsPath $SettingsPath -SchemeName $ThemeName)
+}
+
+function Remove-ChromaOwnedWindowTheme {
+    param($OwnedList, [string]$SettingsPath, [string]$ThemeName)
+    return (Remove-ChromaOwnedScheme -OwnedList $OwnedList -SettingsPath $SettingsPath -SchemeName $ThemeName)
+}
+
 function Test-ChromaModuleOnPath {
     if (-not $env:PSModulePath) { return $false }
     $separator = [System.IO.Path]::PathSeparator
