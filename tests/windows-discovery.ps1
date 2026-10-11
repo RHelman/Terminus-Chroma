@@ -123,7 +123,9 @@ function Invoke-DiscoveryRun {
     if ($left.Count -gt 0) {
         throw ("CHROMA_* is still set: " + ($left -join ', '))
     }
-    $global:HOME = $env:USERPROFILE
+    # $HOME is a constant. The child is started with the HOME environment
+    # variable already set, and every discovered write path is checked
+    # against the temp root before apply.
 
     $documents = [Environment]::GetFolderPath('MyDocuments')
     if (-not (Test-PathUnderRoot $documents $Root)) {
