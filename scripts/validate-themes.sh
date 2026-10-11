@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Validate Chroma theme documents against schema/theme.schema.json.
-# Examples and tests/fixtures/valid must pass. tests/fixtures/invalid must fail.
+# Bundled themes, examples, and tests/fixtures/valid must pass.
+# tests/fixtures/invalid must fail.
+# Bundled themes and examples must also pass the contrast bars in tools/design/check.py.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,22 +39,34 @@ examples = sorted(root.glob("examples/*.tctheme.json"))
 if len(examples) < 2:
     errors.append("expected at least two examples/*.tctheme.json files")
 
-for path in examples:
+bundled = sorted(root.glob("themes/*/*.tctheme.json"))
+if len(bundled) < 7:
+    errors.append("expected at least seven themes/<slug>/<slug>.tctheme.json files")
+
+def check_theme(path: pathlib.Path, *, nested: bool) -> None:
     try:
         doc = load(path)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         errors.append(str(exc))
-        continue
+        return
     slug = doc.get("metadata", {}).get("slug")
     stem = path.name.removesuffix(".tctheme.json")
     if stem != slug:
         errors.append(f"{path} filename stem {stem!r} does not match metadata.slug {slug!r}")
+    if nested and path.parent.name != slug:
+        errors.append(f"{path} directory {path.parent.name!r} does not match metadata.slug {slug!r}")
     image = (doc.get("appearance") or {}).get("backgroundImage")
     if image:
         asset = (path.parent / image).resolve()
         root_resolved = path.parent.resolve()
         if not asset.is_file() or root_resolved not in asset.parents:
             errors.append(f"{path} backgroundImage {image!r} is not a file inside the theme directory")
+
+for path in examples:
+    check_theme(path, nested=False)
+
+for path in bundled:
+    check_theme(path, nested=True)
 
 valid = sorted((root / "tests" / "fixtures" / "valid").glob("*.json"))
 if not valid:
@@ -84,14 +98,15 @@ if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
 
-print(f"parsed {len(examples)} examples, {len(valid)} valid fixtures, {len(invalid)} invalid fixtures")
+print(f"parsed {len(bundled)} bundled themes, {len(examples)} examples, {len(valid)} valid fixtures, {len(invalid)} invalid fixtures")
 PY
 
 echo "Checking schema/theme.schema.json against the draft 2020-12 metaschema"
 python3 -m check_jsonschema --check-metaschema schema/theme.schema.json
 
-echo "Validating examples and valid fixtures"
+echo "Validating bundled themes, examples, and valid fixtures"
 python3 -m check_jsonschema --schemafile schema/theme.schema.json \
+  themes/*/*.tctheme.json \
   examples/*.tctheme.json \
   tests/fixtures/valid/*.json
 
@@ -159,3 +174,6 @@ for name in sorted(files):
 if failed:
     sys.exit(1)
 PY
+
+echo "Checking contrast bars for bundled themes and examples"
+python3 tools/design/check.py themes/*/*.tctheme.json examples/*.tctheme.json

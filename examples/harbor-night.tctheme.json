@@ -9,7 +9,10 @@
     "description": "Deep navy colors with a teal cursor and a soft glow.",
     "tone": "dark",
     "accentColor": "#7EE0C6",
-    "tags": ["dark", "nautical"]
+    "tags": [
+      "dark",
+      "nautical"
+    ]
   },
   "colors": {
     "background": "#0B1220",
@@ -18,19 +21,19 @@
     "selectionBackground": "#1E2A40",
     "black": "#0B1220",
     "red": "#F07178",
-    "green": "#A6E3A1",
-    "yellow": "#F5D08B",
+    "green": "#ADEC9A",
+    "yellow": "#F0C67C",
     "blue": "#82AAFF",
     "purple": "#C792EA",
-    "cyan": "#7EE0C6",
-    "white": "#D6E2F0",
+    "cyan": "#7CE0C6",
+    "white": "#CDDCEC",
     "brightBlack": "#5C6B82",
-    "brightRed": "#FF8B92",
+    "brightRed": "#EF8692",
     "brightGreen": "#C3F0B2",
     "brightYellow": "#FFE0A3",
     "brightBlue": "#A9C4FF",
     "brightPurple": "#DDB6F2",
-    "brightCyan": "#A6F0DE",
+    "brightCyan": "#AAF1E0",
     "brightWhite": "#F4F8FC"
   },
   "appearance": {
@@ -60,17 +63,17 @@
         "Default": "#D6E2F0",
         "Comment": "#5C6B82",
         "Keyword": "#C792EA",
-        "String": "#A6E3A1",
-        "Operator": "#F5D08B",
+        "String": "#ADEC9A",
+        "Operator": "#F0C67C",
         "Variable": "#F07178",
         "Command": "#82AAFF",
-        "Parameter": "#7EE0C6",
+        "Parameter": "#7CE0C6",
         "Type": "#DDB6F2",
-        "Number": "#F5D08B",
-        "Member": "#A6F0DE",
+        "Number": "#F0C67C",
+        "Member": "#AAF1E0",
         "InlinePrediction": "#5C6B82",
-        "ListPrediction": "#7EE0C6",
-        "ListPredictionSelected": "#82AAFF"
+        "ListPrediction": "#7CE0C6",
+        "ListPredictionSelected": "#1B2F37"
       }
     },
     "layout": {

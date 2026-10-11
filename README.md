@@ -6,15 +6,18 @@ The module is the product. A WinUI gallery may exist later as an optional compan
 
 ## What is in this repository
 
-This repository currently holds the theme format only, so the format can be reviewed before any module code.
+This repository holds the theme format and a starter pack of bundled themes. The module itself is not in this repository yet.
 
 | Path | Purpose |
 | --- | --- |
 | [`schema/theme.schema.json`](schema/theme.schema.json) | JSON Schema (draft 2020-12) for one theme |
 | [`docs/theme-format.md`](docs/theme-format.md) | Field reference, Windows Terminal and PowerShell mapping, security model |
+| [`themes/`](themes/) | Seven bundled starter themes. See [`themes/README.md`](themes/README.md) |
+| [`docs/previews/`](docs/previews/) | Rendered previews of the starter themes and the retuned examples |
 | [`examples/`](examples/) | A dark theme and a light theme that validate |
+| [`tools/design/check.py`](tools/design/check.py) | Contrast and color-distance checks for bundled themes and examples |
 | [`tests/fixtures/`](tests/fixtures/) | Extra valid and intentionally invalid documents |
-| [`.github/workflows/validate-themes.yml`](.github/workflows/validate-themes.yml) | CI check |
+| [`.github/workflows/validate-themes.yml`](.github/workflows/validate-themes.yml) | CI check for the schema and the contrast bars |
 
 A theme is one strict JSON file (no comments, no trailing commas) with the extension `.tctheme.json`. The command-line name is `metadata.slug`, for example `harbor-night`.
 
@@ -71,5 +74,7 @@ Errors are short and go to the error stream. With `-Json`, stdout is a single ob
 pip install "check-jsonschema==0.38.2"
 bash scripts/validate-themes.sh
 ```
+
+That command validates every file under `themes/` and `examples/` against the schema, and checks those same files against the contrast bars.
 
 The field-by-field contract is in [docs/theme-format.md](docs/theme-format.md).

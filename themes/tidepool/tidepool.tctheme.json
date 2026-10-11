@@ -1,0 +1,79 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Tidepool",
+    "slug": "tidepool",
+    "author": "Terminus-Chroma",
+    "version": "1.0.0",
+    "description": "Deep teal water with sea-glass greens and bright coral highlights.",
+    "tone": "dark",
+    "accentColor": "#45CCE0",
+    "tags": [
+      "dark",
+      "cool",
+      "ocean"
+    ]
+  },
+  "colors": {
+    "background": "#0A1E24",
+    "foreground": "#D3ECEC",
+    "cursorColor": "#45CCE0",
+    "selectionBackground": "#1D4752",
+    "black": "#12303A",
+    "red": "#E86A6A",
+    "green": "#7FE3B8",
+    "yellow": "#E8CF7A",
+    "blue": "#6CB4F0",
+    "purple": "#B9A0F2",
+    "cyan": "#45CCE0",
+    "white": "#BFD8DA",
+    "brightBlack": "#62899A",
+    "brightRed": "#FF9C96",
+    "brightGreen": "#B5F7D5",
+    "brightYellow": "#FAE8AE",
+    "brightBlue": "#A3D4FF",
+    "brightPurple": "#D8C7FF",
+    "brightCyan": "#8EEBF7",
+    "brightWhite": "#EEFBFB"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Mono",
+      "size": 12,
+      "weight": "normal"
+    },
+    "opacity": 94,
+    "useAcrylic": false,
+    "cursorShape": "bar",
+    "padding": "12, 8, 12, 8",
+    "intenseTextStyle": "bright"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#62899A",
+        "Emphasis": "#FAE8AE",
+        "Error": "#FF9C96",
+        "Selection": "#133840",
+        "Default": "#D3ECEC",
+        "Comment": "#62899A",
+        "Keyword": "#B9A0F2",
+        "String": "#7FE3B8",
+        "Operator": "#A3D4FF",
+        "Variable": "#D8C7FF",
+        "Command": "#6CB4F0",
+        "Parameter": "#45CCE0",
+        "Type": "#FAE8AE",
+        "Number": "#E8CF7A",
+        "Member": "#8EEBF7",
+        "InlinePrediction": "#62899A",
+        "ListPrediction": "#45CCE0",
+        "ListPredictionSelected": "#1C3949"
+      }
+    },
+    "layout": {
+      "preset": "twoLine"
+    }
+  }
+}

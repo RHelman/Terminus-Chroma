@@ -319,13 +319,14 @@ python3 -m check_jsonschema --schemafile schema/theme.schema.json harbor-night.t
 
 | Path | Expected result |
 | --- | --- |
-| `examples/*.tctheme.json` | Valid. Filename stem equals `metadata.slug`. A declared `backgroundImage` exists on disk |
-| `tests/fixtures/valid/*.json` | Valid, including a colors-only document with no `appearance` and no `prompt` |
+| `themes/<slug>/<slug>.tctheme.json` | Valid bundled themes. Directory name and filename stem equal `metadata.slug`. A declared `backgroundImage` exists on disk. Contrast bars in [`tools/design/check.py`](../tools/design/check.py) pass |
+| `examples/*.tctheme.json` | Valid. Filename stem equals `metadata.slug`. A declared `backgroundImage` exists on disk. The same contrast bars pass |
+| `tests/fixtures/valid/*.json` | Valid, including a colors-only document with no `appearance` and no `prompt`. Fixtures are schema-only; they are not contrast-checked |
 | `tests/fixtures/invalid/*.json` | Invalid. Each file is well-formed JSON and fails for the reason in [`expected-failures.json`](../tests/fixtures/expected-failures.json): a JSON path and a schema keyword |
 
 The invalid set covers a script property on `prompt`, an Oh My Posh config, a prompt format string, an ANSI PSReadLine color, a bad hex color, unknown keys, a remote background URL, a `..` background path, a slug that is not a command name, trailing and doubled hyphens, reserved device names (`con`, `nul`, `aux`, `com1`, `lpt9`, `assets/aux.png`), a trailing newline in a slug, a name, and a color, and description text containing ESC (`\u001b`), U+009B, a bidi override, and a zero-width space. `tests/fixtures/valid/uppercase-extension.json` accepts `assets/bg.PNG` and punctuation in the display name.
 
-CI runs [`.github/workflows/validate-themes.yml`](../.github/workflows/validate-themes.yml), which installs `check-jsonschema` 0.38.2 and runs `scripts/validate-themes.sh`. The script also checks this schema against the draft 2020-12 metaschema.
+CI runs [`.github/workflows/validate-themes.yml`](../.github/workflows/validate-themes.yml), which installs `check-jsonschema` 0.38.2 and runs `scripts/validate-themes.sh`. The script checks this schema against the draft 2020-12 metaschema, validates every bundled theme and example, and runs `tools/design/check.py` so those files also meet the contrast bars. Render previews are not part of CI.
 
 ## Deferred
 

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Moss",
+    "slug": "moss",
+    "author": "Terminus-Chroma",
+    "version": "1.0.0",
+    "description": "Muted forest greens and lichen tones for long, quiet sessions.",
+    "tone": "dark",
+    "accentColor": "#B5CC8E",
+    "tags": [
+      "dark",
+      "calm",
+      "minimal",
+      "nature"
+    ]
+  },
+  "colors": {
+    "background": "#171C17",
+    "foreground": "#D8DCCD",
+    "cursorColor": "#B5CC8E",
+    "selectionBackground": "#36432F",
+    "black": "#232A22",
+    "red": "#D27A68",
+    "green": "#A6D6AE",
+    "yellow": "#D0B670",
+    "blue": "#88A8C8",
+    "purple": "#B898B4",
+    "cyan": "#7DBDC0",
+    "white": "#C3C8B6",
+    "brightBlack": "#78836F",
+    "brightRed": "#E89A88",
+    "brightGreen": "#D0FACC",
+    "brightYellow": "#EEDCA6",
+    "brightBlue": "#B4CEE8",
+    "brightPurple": "#DCC2D8",
+    "brightCyan": "#B0E0E2",
+    "brightWhite": "#EEF0E6"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Mono",
+      "size": 12,
+      "weight": "normal"
+    },
+    "opacity": 100,
+    "useAcrylic": false,
+    "cursorShape": "underscore",
+    "padding": 10,
+    "intenseTextStyle": "bold"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#78836F",
+        "Emphasis": "#EEDCA6",
+        "Error": "#E89A88",
+        "Selection": "#2D3528",
+        "Default": "#D8DCCD",
+        "Comment": "#78836F",
+        "Keyword": "#B898B4",
+        "String": "#A6D6AE",
+        "Operator": "#B4CEE8",
+        "Variable": "#DCC2D8",
+        "Command": "#88A8C8",
+        "Parameter": "#7DBDC0",
+        "Type": "#EEDCA6",
+        "Number": "#D0B670",
+        "Member": "#B0E0E2",
+        "InlinePrediction": "#78836F",
+        "ListPrediction": "#7DBDC0",
+        "ListPredictionSelected": "#2D373A"
+      }
+    },
+    "layout": {
+      "preset": "classic"
+    }
+  }
+}
