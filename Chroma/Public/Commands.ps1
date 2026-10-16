@@ -996,9 +996,9 @@ function Get-ChromaUnknownCommandMessage {
         return ("chroma: Unknown command '" + $shown + "'. Run chroma help to see commands.")
     }
     if ($bestKind -eq 'theme') {
-        return ($base + ' Did you mean chroma apply ' + $bestName + '?')
+        return ('chroma: ' + $base + ' Did you mean chroma apply ' + $bestName + '?')
     }
-    return ($base + ' Did you mean chroma ' + $bestName + '?')
+    return ('chroma: ' + $base + ' Did you mean chroma ' + $bestName + '?')
 }
 
 function chroma {

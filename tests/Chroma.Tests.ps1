@@ -621,13 +621,14 @@ Describe 'exit codes and completion' {
             $savedAction = $ErrorActionPreference
             $captured = @(chroma dance 2>&1)
             @($captured).Count | Should -Be 1
+            [string]$captured[0] | Should -Match 'chroma:'
             [string]$captured[0] | Should -Match 'Unknown command'
             [string]$captured[0] | Should -Not -Match 'CategoryInfo'
             [string]$captured[0] | Should -Not -Match 'FullyQualifiedErrorId'
             [string]$captured[0] | Should -Not -Match 'Line \|'
             $silent = & { chroma dance 2>$null } 2>&1
             $silent | Should -BeNullOrEmpty
-            $LASTEXITCODE | Should -Be 1
+            $LASTEXITCODE | Should -Be 2
             $ErrorView | Should -Be $savedView
             $ErrorActionPreference | Should -Be $savedAction
         }
@@ -651,7 +652,7 @@ Describe 'exit codes and completion' {
             $proc.WaitForExit()
             [void]$outTask.Wait()
             [void]$errTask.Wait()
-            $proc.ExitCode | Should -Be 1
+            $proc.ExitCode | Should -Be 2
             $raw = [string]$errTask.Result
             $lines = @($raw -split '\r?\n' | Where-Object { $_ -ne '' })
             $lines.Count | Should -Be 1
@@ -671,10 +672,12 @@ Describe 'exit codes and completion' {
         $ErrorActionPreference | Should -Be $savedAction
         $LASTEXITCODE | Should -Be 1
         $manifest = Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1')
-        $command = 'Import-Module -Name ''' + $manifest.Replace("'", "''") + '''; $before = $ErrorView; chroma apply nope; Write-Output (''VIEW='' + $before + ''|'' + $ErrorView); exit $LASTEXITCODE'
+        $runner = Join-Path $script:Lab 'missing-theme.ps1'
+        $runnerText = "Import-Module -Name '" + $manifest.Replace("'", "''") + "' -Force`r`n`$before = `$ErrorView`r`nchroma apply nope`r`nWrite-Output ('VIEW=' + `$before + '|' + `$ErrorView)`r`nexit `$LASTEXITCODE`r`n"
+        [System.IO.File]::WriteAllText($runner, $runnerText)
         $start = New-Object System.Diagnostics.ProcessStartInfo
         $start.FileName = (Get-Process -Id $PID).Path
-        $start.Arguments = '-NoProfile -Command "' + $command + '"'
+        $start.Arguments = '-NoProfile -File "' + $runner + '"'
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
@@ -689,7 +692,10 @@ Describe 'exit codes and completion' {
         [void]$errTask.Wait()
         $proc.ExitCode | Should -Be 1
         $rendered = ([string]$errTask.Result) -replace "`r`n", "`n"
-        $rendered | Should -Be "chroma: Theme 'nope' was not found.`n"
+        $visible = $rendered -replace ([string]([char]27) + '\[[0-9;]*m'), ''
+        $visible | Should -Be "chroma: Theme 'nope' was not found.`n"
+        $rendered | Should -Not -Match 'Line \|'
+        $rendered | Should -Not -Match 'CategoryInfo'
         ([string]$outTask.Result) | Should -Match 'VIEW=ConciseView\|ConciseView'
         $ErrorView | Should -Be $savedView
     }
@@ -3884,10 +3890,12 @@ Describe 'indexed session colors and apply output' {
         (Read-ChromaLabText $env:CHROMA_PROFILE_DESKTOP) | Should -Not -Match '# chroma:active'
         $miss = chroma linne -Json | ConvertFrom-Json
         $miss.code | Should -Be 2
+        $miss.error | Should -Match '^chroma: '
         $miss.error | Should -Match 'Unknown command ''linne'''
         $miss.error | Should -Match 'Did you mean chroma apply linen\?'
         $typo = chroma aply -Json | ConvertFrom-Json
         $typo.code | Should -Be 2
+        $typo.error | Should -Match '^chroma: '
         $typo.error | Should -Match 'Did you mean chroma apply\?'
         $typo.error | Should -Not -Match 'chroma apply apply'
         $shell = (Get-Process -Id $PID).Path
@@ -3914,11 +3922,14 @@ Describe 'indexed session colors and apply output' {
         [void]$outTask.Wait()
         [void]$errTask.Wait()
         $proc.ExitCode | Should -Be 2
-        $errLines = @(([string]$errTask.Result).Trim() -split "`r?`n" | Where-Object { $_.Trim() })
+        $visibleErr = ([string]$errTask.Result) -replace ([string]([char]27) + '\[[0-9;]*m'), ''
+        $errLines = @($visibleErr.Trim() -split "`r?`n" | Where-Object { $_.Trim() })
         $errLines.Count | Should -Be 1
+        $errLines[0] | Should -Match '^chroma: '
         $errLines[0] | Should -Match 'Did you mean chroma apply linen\?'
         $errLines[0] | Should -Not -Match 'CategoryInfo'
         $errLines[0] | Should -Not -Match 'FullyQualifiedErrorId'
+        $errLines[0] | Should -Not -Match 'Line \|'
     }
 
     It 'prints the help line when an unknown command has no close match' {
@@ -3952,10 +3963,12 @@ Describe 'indexed session colors and apply output' {
         [void]$outTask.Wait()
         [void]$errTask.Wait()
         $proc.ExitCode | Should -Be 2
-        $errLines = @(([string]$errTask.Result).Trim() -split "`r?`n" | Where-Object { $_.Trim() })
+        $visibleErr = ([string]$errTask.Result) -replace ([string]([char]27) + '\[[0-9;]*m'), ''
+        $errLines = @($visibleErr.Trim() -split "`r?`n" | Where-Object { $_.Trim() })
         $errLines.Count | Should -Be 1
         $errLines[0] | Should -Be $exact
         $errLines[0] | Should -Not -Match 'Did you mean'
         $errLines[0] | Should -Not -Match 'CategoryInfo'
+        $errLines[0] | Should -Not -Match 'Line \|'
     }
 }

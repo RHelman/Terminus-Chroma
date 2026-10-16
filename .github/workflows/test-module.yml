@@ -15,9 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2022
             shell: powershell
-          - os: windows-latest
+          - os: windows-2022
             shell: pwsh
           - os: ubuntu-latest
             shell: pwsh

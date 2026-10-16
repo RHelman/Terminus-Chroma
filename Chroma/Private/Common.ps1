@@ -60,40 +60,47 @@ function Write-ChromaCliError {
         [Parameter(Mandatory = $true)][string]$Message,
         $Cmdlet
     )
-    # PowerShell 7 ConciseView prints "<command>: <message>". Written from the
-    # chroma command, a one-line call renders as "chroma: <message>" and nothing
-    # else. The record itself keeps the unprefixed message so the command name
-    # is not repeated. $ErrorView is never changed. 2>$null still silences the
-    # record and 2>&1 still captures it. ErrorActionPreference is set to
-    # Continue only for the write, then restored, so a Stop preference does not
-    # turn this into a terminating error.
-    if ($PSVersionTable.PSVersion.Major -ge 6 -and $Cmdlet) {
-        $body = $Message
-        if ($body.StartsWith('chroma:')) {
-            $body = $body.Substring(7)
-            if ($body.StartsWith(' ')) { $body = $body.Substring(1) }
-        }
-        $ex = New-Object System.Exception $body
+    $text = $Message
+    if ($text -notlike 'chroma:*') { $text = 'chroma: ' + $text }
+    # Unknown-command text is one sentence. A message that already contains a
+    # newline would become a second stderr line, so fold those into spaces.
+    $text = [string]($text -replace '(\r\n|\n|\r)+', ' ')
+    # PowerShell 7 ConciseView adds a script position when the record points at
+    # a .ps1 file. An id of exactly NativeCommandError skips that and prints
+    # only the message, from the console and from chroma -File. The flag keeps
+    # WriteError from appending the command name, which would change the id and
+    # bring the position block back. $ErrorView is never assigned. 2>$null
+    # silences the record and 2>&1 captures it. ErrorActionPreference is
+    # Continue only for the write, then restored, so Stop does not terminate.
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        $ex = New-Object System.Exception $text
         $record = New-Object System.Management.Automation.ErrorRecord(
             $ex,
-            'ChromaCli',
+            'NativeCommandError',
             ([System.Management.Automation.ErrorCategory]::NotSpecified),
             $null
         )
+        $flags = [System.Reflection.BindingFlags]'Instance,Public,NonPublic'
+        $preserve = [System.Management.Automation.ErrorRecord].GetProperty('PreserveInvocationInfoOnce', $flags)
+        if ($preserve) { $preserve.SetValue($record, $true) }
         $savedAction = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            $Cmdlet.WriteError($record)
+            if ($Cmdlet) {
+                $Cmdlet.WriteError($record)
+            }
+            else {
+                # install.ps1 has no $PSCmdlet. A nested advanced function does.
+                & {
+                    [CmdletBinding()]
+                    param($Record)
+                    $PSCmdlet.WriteError($Record)
+                } $record
+            }
         }
         finally {
             $ErrorActionPreference = $savedAction
         }
-        return
-    }
-    $text = $Message
-    if ($text -notlike 'chroma:*') { $text = 'chroma: ' + $text }
-    if ($PSVersionTable.PSVersion.Major -ge 6) {
-        Write-Error -Message $text -ErrorAction Continue
         return
     }
     # Windows PowerShell 5.1 formats every error-stream record with CategoryInfo
