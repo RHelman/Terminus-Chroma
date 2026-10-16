@@ -2525,6 +2525,7 @@ Describe 'user module install' {
     AfterAll {
         if ($null -ne $script:SavedModulePath) { $env:PSModulePath = $script:SavedModulePath }
         Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue
+        Remove-Item Env:CHROMA_INSTALL_FAULT -ErrorAction SilentlyContinue
         if ($script:InstallDocs -and (Test-Path -LiteralPath $script:InstallDocs)) {
             Remove-Item -LiteralPath $script:InstallDocs -Recurse -Force
         }
@@ -2561,6 +2562,70 @@ Describe 'user module install' {
         param([string]$Text)
         $Text | Should -Not -Match 'Run \.\\install\.ps1 -Uninstall from the Chroma folder to finish\.'
         $Text | Should -Not -Match 'Close every PowerShell window, then run \.\\install\.ps1 -Uninstall again to finish\.'
+    }
+
+    function script:Get-ChromaUninstallSnapshot {
+        $files = New-Object System.Collections.Generic.List[string]
+        foreach ($path in @($env:CHROMA_SETTINGS_PATH, $env:CHROMA_STATE_PATH, $env:CHROMA_PROFILE_DESKTOP, $env:CHROMA_PROFILE_CORE)) {
+            if ($path) { $files.Add($path) }
+        }
+        foreach ($modules in @($script:DesktopModules, $script:CoreModules)) {
+            $root = Join-Path $modules 'Chroma'
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -Force -File -ErrorAction SilentlyContinue)) {
+                $files.Add($file.FullName)
+            }
+        }
+        if ($env:CHROMA_HOME -and (Test-Path -LiteralPath $env:CHROMA_HOME)) {
+            foreach ($file in @(Get-ChildItem -LiteralPath $env:CHROMA_HOME -Recurse -Force -File -ErrorAction SilentlyContinue)) {
+                $files.Add($file.FullName)
+            }
+        }
+        $snap = @{}
+        foreach ($path in @($files)) {
+            if (-not $path) { continue }
+            if (Test-Path -LiteralPath $path) {
+                $snap[$path] = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($path))
+            }
+            else {
+                $snap[$path] = '<missing>'
+            }
+        }
+        return $snap
+    }
+
+    function script:Assert-ChromaSnapshotUnchanged {
+        param($Before, $After)
+        $beforeKeys = @($Before.Keys | Sort-Object)
+        $afterKeys = @($After.Keys | Sort-Object)
+        ($afterKeys -join "`n") | Should -Be ($beforeKeys -join "`n")
+        foreach ($key in $beforeKeys) {
+            $After[$key] | Should -Be $Before[$key]
+        }
+    }
+
+    function script:Lock-ChromaLabDirectory {
+        param([string]$Path)
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $Path /deny "${account}:(WD,AD,DC)" | Out-Null
+        }
+        else {
+            & chmod a-w $Path
+        }
+    }
+
+    function script:Unlock-ChromaLabDirectory {
+        param([string]$Path)
+        if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $Path /remove:d $account | Out-Null
+            & icacls.exe $Path /grant "${account}:(OI)(CI)M" | Out-Null
+        }
+        else {
+            & chmod u+w $Path
+        }
     }
 
     It 'does not change the module folders when install is -WhatIf' {
@@ -3182,6 +3247,7 @@ exit 0
         $failed.error | Should -Match 'could not be parsed'
         $failed.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
         $failed.error | Should -Match 'left in place'
+        Assert-ChromaUninstallHasNoFinishLine $failed.error
         @($uninstallWarnings | Where-Object { "$_" -eq 'Left settings.json could not be parsed unchanged' }).Count | Should -Be 1
         (@($uninstallWarnings) -join "`n") | Should -Not -Match 'Run chroma install first'
         [System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH) | Should -Be $bad
@@ -3221,6 +3287,7 @@ exit 0
             $failed.ok | Should -BeFalse
             $failed.code | Should -Be 3
             $failed.error | Should -Match 'left in place'
+            Assert-ChromaUninstallHasNoFinishLine $failed.error
             $failed.error | Should -Match ([regex]::Escape($settings))
             (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
             (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
@@ -3325,7 +3392,10 @@ exit 0
             $failed = chroma uninstall -Json | ConvertFrom-Json
             $failed.ok | Should -BeFalse
             $failed.code | Should -Be 3
-            $failed.error | Should -Match ([regex]::Escape($stateFile))
+            # A locked file is named directly. A read-only parent folder is named
+            # instead, because that is what the create probe could not use.
+            $namesState = ($failed.error.IndexOf($stateFile) -ge 0) -or ($failed.error.IndexOf($stateDir) -ge 0)
+            $namesState | Should -BeTrue
             $failed.error | Should -Not -Match 'No changes were written'
             # $home is $HOME. The message has to name Chroma's state file, not the profile folder.
             $profile = [Environment]::GetFolderPath('UserProfile')
@@ -3590,11 +3660,164 @@ exit 0
         }
     }
 
-    It 'tells install.ps1 to close PowerShell windows and run uninstall again' {
+    It 'stops before writing when a parent folder cannot accept a new file' {
+        $savedSettings = $env:CHROMA_SETTINGS_PATH
+        $savedState = $env:CHROMA_STATE_PATH
+        $savedDesktop = $env:CHROMA_PROFILE_DESKTOP
+        $savedCore = $env:CHROMA_PROFILE_CORE
+        $locked = New-Object System.Collections.Generic.List[string]
+        try {
+            foreach ($case in @('profile', 'state', 'settings', 'desktop-module', 'core-module')) {
+                foreach ($dir in @($locked)) { Unlock-ChromaLabDirectory $dir }
+                $locked.Clear()
+                $env:CHROMA_SETTINGS_PATH = $savedSettings
+                $env:CHROMA_STATE_PATH = $savedState
+                $env:CHROMA_PROFILE_DESKTOP = $savedDesktop
+                $env:CHROMA_PROFILE_CORE = $savedCore
+                Reset-ChromaLab
+                foreach ($modules in @($script:DesktopModules, $script:CoreModules)) {
+                    $installed = Join-Path $modules 'Chroma'
+                    if (Test-Path -LiteralPath $installed) {
+                        Remove-Item -LiteralPath $installed -Recurse -Force
+                    }
+                }
+                $lockDir = $null
+                $openFile = $null
+                if ($case -eq 'profile') {
+                    $profileDir = Join-Path $script:Lab 'profile-parent'
+                    New-Item -ItemType Directory -Path $profileDir -Force | Out-Null
+                    $env:CHROMA_PROFILE_DESKTOP = Join-Path $profileDir 'desktop.ps1'
+                    $env:CHROMA_PROFILE_CORE = Join-Path $profileDir 'core.ps1'
+                    [System.IO.File]::WriteAllText($env:CHROMA_PROFILE_DESKTOP, "# user desktop`n", $script:Utf8)
+                    [System.IO.File]::WriteAllText($env:CHROMA_PROFILE_CORE, "# user core`n", $script:Utf8)
+                    $lockDir = $profileDir
+                    $openFile = $env:CHROMA_PROFILE_DESKTOP
+                }
+                elseif ($case -eq 'state') {
+                    $stateDir = Join-Path $script:Lab 'state-parent'
+                    New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+                    $env:CHROMA_STATE_PATH = Join-Path $stateDir 'state.json'
+                    $lockDir = $stateDir
+                    $openFile = $env:CHROMA_STATE_PATH
+                }
+                elseif ($case -eq 'settings') {
+                    $settingsDir = Join-Path $script:Lab 'settings-parent'
+                    New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null
+                    $env:CHROMA_SETTINGS_PATH = Join-Path $settingsDir 'settings.json'
+                    [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $script:SettingsTemplate, $script:Utf8)
+                    $lockDir = $settingsDir
+                    $openFile = $env:CHROMA_SETTINGS_PATH
+                }
+                chroma install -Json | Out-Null
+                chroma apply ember -Json | Out-Null
+                if ($case -eq 'desktop-module') { $lockDir = Join-Path $script:DesktopModules 'Chroma' }
+                if ($case -eq 'core-module') { $lockDir = Join-Path $script:CoreModules 'Chroma' }
+                $before = Get-ChromaUninstallSnapshot
+                Lock-ChromaLabDirectory $lockDir
+                $locked.Add($lockDir)
+                if ($openFile) {
+                    $writable = $true
+                    try {
+                        $stream = [System.IO.File]::Open($openFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+                        $stream.Dispose()
+                    }
+                    catch { $writable = $false }
+                    $writable | Should -BeTrue
+                }
+                $createBlocked = $false
+                try {
+                    $sample = Join-Path $lockDir ('.expect-block-' + [guid]::NewGuid().ToString('n'))
+                    [System.IO.File]::WriteAllText($sample, 'x')
+                    Remove-Item -LiteralPath $sample -Force -ErrorAction SilentlyContinue
+                }
+                catch { $createBlocked = $true }
+                $createBlocked | Should -BeTrue
+                $failed = chroma uninstall -Json | ConvertFrom-Json
+                $failed.ok | Should -BeFalse
+                $failed.code | Should -Be 3
+                $failed.error | Should -Match 'cannot be written'
+                $failed.error | Should -Match ([regex]::Escape($lockDir))
+                $failed.error | Should -Not -Match 'Uninstall stopped'
+                Assert-ChromaUninstallHasNoFinishLine $failed.error
+                $after = Get-ChromaUninstallSnapshot
+                Assert-ChromaSnapshotUnchanged -Before $before -After $after
+                Unlock-ChromaLabDirectory $lockDir
+                $locked.Clear()
+            }
+        }
+        finally {
+            foreach ($dir in @($locked)) { Unlock-ChromaLabDirectory $dir }
+            $env:CHROMA_SETTINGS_PATH = $savedSettings
+            $env:CHROMA_STATE_PATH = $savedState
+            $env:CHROMA_PROFILE_DESKTOP = $savedDesktop
+            $env:CHROMA_PROFILE_CORE = $savedCore
+        }
+    }
+
+    It 'reports the leftover path when a parent probe file cannot be deleted' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        $before = Get-ChromaUninstallSnapshot
+        InModuleScope Chroma { $script:ChromaInstallFault = 'probe-delete' }
+        $failed = $null
+        try {
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+        }
+        finally {
+            InModuleScope Chroma { $script:ChromaInstallFault = '' }
+        }
+        $probes = @(Get-ChildItem -LiteralPath $script:Lab -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.chroma-probe-*' })
+        try {
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            $failed.error | Should -Match 'cannot be written'
+            $failed.error | Should -Not -Match 'Uninstall stopped'
+            Assert-ChromaUninstallHasNoFinishLine $failed.error
+            @($probes).Count | Should -Be 1
+            $failed.error | Should -Match ([regex]::Escape($probes[0].FullName))
+            Test-Path -LiteralPath $probes[0].FullName | Should -BeTrue
+            $after = Get-ChromaUninstallSnapshot
+            Assert-ChromaSnapshotUnchanged -Before $before -After $after
+        }
+        finally {
+            foreach ($probe in @($probes)) {
+                if ($probe -and (Test-Path -LiteralPath $probe.FullName)) {
+                    Remove-Item -LiteralPath $probe.FullName -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
+
+    It 'prints no closing line when undo fails and nothing changed' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        $before = Get-ChromaUninstallSnapshot
+        Mock Restore-ChromaTheme -ModuleName Chroma { $global:LASTEXITCODE = 3 }
+        $failed = chroma uninstall -Json | ConvertFrom-Json
+        $failed.ok | Should -BeFalse
+        $failed.code | Should -Be 3
+        $failed.error | Should -Match 'Could not undo the theme, so the installed module was left in place\.'
+        $failed.error | Should -Not -Match 'Already changed'
+        Assert-ChromaUninstallHasNoFinishLine $failed.error
+        $after = Get-ChromaUninstallSnapshot
+        Assert-ChromaSnapshotUnchanged -Before $before -After $after
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+    }
+
+    It 'ignores CHROMA_INSTALL_FAULT on a normal install' {
         chroma install -Json | Out-Null
         chroma apply ember -Json | Out-Null
         $env:CHROMA_INSTALL_FAULT = 'state'
         try {
+            $result = chroma uninstall -Json | ConvertFrom-Json
+            $result.ok | Should -BeTrue
+            $result.code | Should -Be 0
+            Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+            (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+            chroma install -Json | Out-Null
+            chroma apply ember -Json | Out-Null
             $start = New-Object System.Diagnostics.ProcessStartInfo
             $start.FileName = $script:InstallShell
             $start.Arguments = '-NoProfile -File "' + $script:InstallScript + '" -Uninstall'
@@ -3610,15 +3833,154 @@ exit 0
             $proc.WaitForExit()
             [void]$outTask.Wait()
             [void]$errTask.Wait()
+            $proc.ExitCode | Should -Be 0
+            ([string]$errTask.Result) | Should -Not -Match 'Simulated state removal'
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Not -Match 'Chroma - Ember'
+            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+            (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+        }
+        finally {
+            Remove-Item Env:CHROMA_INSTALL_FAULT -ErrorAction SilentlyContinue
+            InModuleScope Chroma { $script:ChromaInstallFault = '' }
+        }
+    }
+
+    It 'lists completed steps when leftover cleanup fails during uninstall' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        $desktopModule = Join-Path $script:DesktopModules 'Chroma'
+        $versionDir = @(Get-ChildItem -LiteralPath $desktopModule -Force -Directory | Where-Object { $_.Name -notlike '.*.removing-*' })[0]
+        $leftover = Join-Path $desktopModule ('.' + $versionDir.Name + '.removing-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Path $leftover | Out-Null
+        Set-Content -LiteralPath (Join-Path $leftover 'note.txt') -Value 'left' -Encoding utf8
+        InModuleScope Chroma { $script:ChromaInstallFault = 'cleanup' }
+        try {
+            $caught = @(chroma uninstall 2>&1)
+        }
+        finally {
+            InModuleScope Chroma { $script:ChromaInstallFault = '' }
+        }
+        $records = @($caught | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+        @($records).Count | Should -Be 1
+        $LASTEXITCODE | Should -Be 3
+        $shown = $records[0].Exception.Message
+        $lines = @($shown -split "`r?`n")
+        $lines[0] | Should -Be ("chroma: A partly removed copy is left at $leftover. It's safe to delete.")
+        $lines[1] | Should -Be 'Already done:'
+        $lines | Should -Contain 'restored settings.json'
+        $lines | Should -Contain 'removed the profile line'
+        $lines | Should -Contain 'removed the Chroma state file'
+        $lines[$lines.Count - 1] | Should -Be 'Run .\install.ps1 -Uninstall from the Chroma folder to finish.'
+        $shown | Should -Not -Match 'Close every PowerShell window'
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+        Test-Path -LiteralPath $leftover | Should -BeTrue
+        (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Not -Match 'Chroma - Ember'
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Not -Match '# chroma:active'
+    }
+
+    It 'removes leftover .removing folders from Install-ChromaModule -Uninstall' {
+        chroma install -Json | Out-Null
+        $desktopModule = Join-Path $script:DesktopModules 'Chroma'
+        $coreModule = Join-Path $script:CoreModules 'Chroma'
+        $desktopLeft = Join-Path $desktopModule ('.1.0.0.removing-' + [guid]::NewGuid().ToString('n'))
+        $coreLeft = Join-Path $coreModule ('.1.0.0.removing-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Path $desktopLeft | Out-Null
+        New-Item -ItemType Directory -Path $coreLeft | Out-Null
+        Set-Content -LiteralPath (Join-Path $desktopLeft 'note.txt') -Value 'left' -Encoding utf8
+        Install-ChromaModule -Uninstall | Out-Null
+        Test-Path -LiteralPath $desktopLeft | Should -BeFalse
+        Test-Path -LiteralPath $coreLeft | Should -BeFalse
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+    }
+
+    It 'names removed Chroma versions when cleanup fails after Install-ChromaModule -Uninstall' {
+        chroma install -Json | Out-Null
+        $desktopModule = Join-Path $script:DesktopModules 'Chroma'
+        $leftover = Join-Path $desktopModule ('.1.0.0.removing-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Path $leftover | Out-Null
+        Set-Content -LiteralPath (Join-Path $leftover 'note.txt') -Value 'left' -Encoding utf8
+        InModuleScope Chroma { $script:ChromaInstallFault = 'cleanup' }
+        $failed = $null
+        try {
+            Install-ChromaModule -Uninstall -Json | Out-Null
+        }
+        catch {
+            $failed = $_
+        }
+        finally {
+            InModuleScope Chroma { $script:ChromaInstallFault = '' }
+        }
+        $failed | Should -Not -BeNullOrEmpty
+        [int]$failed.Exception.Data['ChromaExitCode'] | Should -Be 3
+        $lines = @($failed.Exception.Message -split "`r?`n")
+        $lines[0] | Should -Be ("A partly removed copy is left at $leftover. It's safe to delete.")
+        $lines[1] | Should -Be 'Already done:'
+        $lines | Should -Contain 'removed Chroma 1.0.0'
+        $lines[$lines.Count - 1] | Should -Be 'Run .\install.ps1 -Uninstall from the Chroma folder to finish.'
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+        Test-Path -LiteralPath $leftover | Should -BeTrue
+    }
+
+    It 'tells install.ps1 to close PowerShell windows and run uninstall again' {
+        chroma install -Json | Out-Null
+        chroma apply ember -Json | Out-Null
+        $installText = [System.IO.File]::ReadAllText($script:InstallScript)
+        $installText | Should -Match 'Uninstall-ChromaModule -RemoveThemes:\$RemoveThemes -FromInstallScript'
+        # install.ps1 reloads the module, which clears a script-scoped hook.
+        # The child sets that hook after import, then makes the same call.
+        $manifest = Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1')
+        $runner = Join-Path $script:Lab 'install-close.ps1'
+        $runnerLines = @(
+            "Import-Module -Name '" + $manifest.Replace("'", "''") + "' -Force"
+            "& (Get-Module Chroma) { `$script:ChromaInstallFault = 'state' }"
+            'try {'
+            '    Uninstall-ChromaModule -FromInstallScript'
+            '}'
+            'catch {'
+            '    $code = 1'
+            '    $loaded = Get-Module Chroma'
+            '    if ($loaded) {'
+            '        $code = & $loaded { param($Record) Get-ChromaErrorCode $Record } $_'
+            '    }'
+            '    if ($code -le 0) { $code = 3 }'
+            '    $message = $_.Exception.Message'
+            '    if (-not $message) { $message = [string]$_ }'
+            '    if ($loaded) {'
+            '        & $loaded { param($Text) Write-ChromaCliError -Message $Text } $message'
+            '    }'
+            '    exit $code'
+            '}'
+            'exit 0'
+        )
+        [System.IO.File]::WriteAllText($runner, (($runnerLines -join "`r`n") + "`r`n"))
+        try {
+            $start = New-Object System.Diagnostics.ProcessStartInfo
+            $start.FileName = $script:InstallShell
+            $start.Arguments = '-NoProfile -File "' + $runner + '"'
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $start.CreateNoWindow = $true
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $start
+            [void]$proc.Start()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $proc.WaitForExit()
+            [void]$outTask.Wait()
+            [void]$errTask.Wait()
             $proc.ExitCode | Should -Be 3
             $errText = ([string]$errTask.Result) -replace '\r?\n', ''
+            $errText = $errText -replace ([string]([char]27) + '\[[0-9;]*m'), ''
             $errText | Should -Match 'Uninstall stopped'
             $errText | Should -Match 'Already changed: restored the theme'
             $errText.EndsWith('Close every PowerShell window, then run .\install.ps1 -Uninstall again to finish.') | Should -BeTrue
             $errText | Should -Not -Match 'from the Chroma folder'
         }
         finally {
-            Remove-Item Env:CHROMA_INSTALL_FAULT -ErrorAction SilentlyContinue
             InModuleScope Chroma { $script:ChromaInstallFault = '' }
         }
     }
@@ -3641,6 +4003,10 @@ exit 0
         $note = "A partly removed copy is left at $backup. It's safe to delete."
         $closing = 'Run .\install.ps1 -Uninstall from the Chroma folder to finish.'
         $failed.error.EndsWith($note + ' ' + $closing) | Should -BeTrue
+        $failed.error | Should -Not -Match 'Already changed'
+        $failed.error | Should -Not -Match 'A complete copy is at'
+        $failed.error | Should -Match ([regex]::Escape('module ' + (Join-Path $script:CoreModules 'Chroma')))
+        $failed.error | Should -Not -Match ([regex]::Escape('module ' + $desktopModule))
         $failed.error | Should -Not -Match 'Close every PowerShell window'
         Test-Path -LiteralPath (Join-Path $backup 'Chroma.psd1') | Should -BeFalse
         (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
@@ -3679,8 +4045,16 @@ exit 0
         Test-Path -LiteralPath (Join-Path $stuck 'Chroma.psd1') | Should -BeTrue
         (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
         (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+        $stuckLeaf = Split-Path -Leaf $stuck
+        $stuckVersion = ''
+        if ($stuckLeaf -match '^\.(.+)\.removing-') { $stuckVersion = $Matches[1] }
         $failed.error | Should -Match ([regex]::Escape("A partly removed copy is left at $half. It's safe to delete."))
-        $failed.error | Should -Match ([regex]::Escape("A partly removed copy is left at $stuck. It's safe to delete."))
+        $failed.error | Should -Match ([regex]::Escape("A complete copy is at $stuck. Rename it to $stuckVersion to use it again."))
+        $failed.error | Should -Not -Match ([regex]::Escape("A partly removed copy is left at $stuck"))
+        $failed.error | Should -Not -Match ([regex]::Escape("A complete copy is at $half"))
+        $failed.error | Should -Not -Match 'Already changed'
+        $failed.error | Should -Not -Match ([regex]::Escape('module ' + $desktopModule))
+        $failed.error | Should -Not -Match ([regex]::Escape('module ' + $coreModule))
         $failed.error.EndsWith('Run .\install.ps1 -Uninstall from the Chroma folder to finish.') | Should -BeTrue
         $failed.error | Should -Not -Match 'Close every PowerShell window'
         chroma install -Json | Out-Null
