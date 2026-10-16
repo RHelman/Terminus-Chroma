@@ -612,6 +612,12 @@ function Restore-ChromaStagedVersionDirs {
         $original = Join-Path $parent $leaf
         if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $original)) {
             try {
+                # Test-only. A failed rename-back is added to $failed below and
+                # the caller names the .removing- path. The catch is not empty.
+                if ($script:ChromaInstallFault -eq 'rename-back') {
+                    $script:ChromaInstallFault = ''
+                    throw 'Could not rename the backup back.'
+                }
                 Rename-Item -LiteralPath $backup -NewName $leaf -ErrorAction Stop
             }
             catch {
@@ -660,8 +666,13 @@ function Remove-ChromaStagedVersionDirs {
         $record = $records[$index]
         $backup = [string]$record.backup
         $deleteFailed = $false
-        if ($script:ChromaInstallFault -eq 'partial-delete') {
-            $script:ChromaInstallFault = ''
+        if ($script:ChromaInstallFault -eq 'partial-delete' -or $script:ChromaInstallFault -eq 'partial-then-rename-back') {
+            if ($script:ChromaInstallFault -eq 'partial-then-rename-back') {
+                $script:ChromaInstallFault = 'rename-back'
+            }
+            else {
+                $script:ChromaInstallFault = ''
+            }
             $manifest = Join-Path $backup 'Chroma.psd1'
             if (Test-Path -LiteralPath $manifest) {
                 Remove-Item -LiteralPath $manifest -Force -ErrorAction SilentlyContinue

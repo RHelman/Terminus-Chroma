@@ -3565,6 +3565,31 @@ exit 0
         $LASTEXITCODE | Should -Be 0
     }
 
+    It 'stops uninstall before writing when a file in the module tree cannot be removed' {
+        chroma install -Json | Out-Null
+        $desktopManifest = Get-ChromaInstalledManifest $script:DesktopModules
+        $coreManifest = Get-ChromaInstalledManifest $script:CoreModules
+        $themeFile = Join-Path (Split-Path -Parent $coreManifest) (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))
+        $item = Get-Item -LiteralPath $themeFile -Force
+        $item.IsReadOnly = $true
+        try {
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            $failed.error | Should -Match 'cannot be written'
+            $failed.error | Should -Match ([regex]::Escape($themeFile))
+            $failed.error | Should -Match 'left in place'
+            Assert-ChromaUninstallHasNoFinishLine $failed.error
+            (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Be $desktopManifest
+            (Get-ChromaInstalledManifest $script:CoreModules) | Should -Be $coreManifest
+            Test-Path -LiteralPath $themeFile | Should -BeTrue
+        }
+        finally {
+            $item = Get-Item -LiteralPath $themeFile -Force
+            $item.IsReadOnly = $false
+        }
+    }
+
     It 'tells install.ps1 to close PowerShell windows and run uninstall again' {
         chroma install -Json | Out-Null
         chroma apply ember -Json | Out-Null
@@ -3629,6 +3654,40 @@ exit 0
         @($still).Count | Should -Be 0
         (Get-ChromaInstalledManifest $script:DesktopModules) | Should -Not -BeNullOrEmpty
         (Get-ChromaInstalledManifest $script:CoreModules) | Should -Not -BeNullOrEmpty
+    }
+
+    It 'reports a failed rename-back and leaves that copy under .removing-' {
+        chroma install -Json | Out-Null
+        InModuleScope Chroma { $script:ChromaInstallFault = 'partial-then-rename-back' }
+        try {
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+        }
+        finally {
+            InModuleScope Chroma { $script:ChromaInstallFault = '' }
+        }
+        $failed.ok | Should -BeFalse
+        $failed.code | Should -Be 3
+        $desktopModule = Join-Path $script:DesktopModules 'Chroma'
+        $coreModule = Join-Path $script:CoreModules 'Chroma'
+        $desktopLeft = @(Get-ChildItem -LiteralPath $desktopModule -Force -Directory | Where-Object { $_.Name -like '.*.removing-*' })
+        $coreLeft = @(Get-ChildItem -LiteralPath $coreModule -Force -Directory | Where-Object { $_.Name -like '.*.removing-*' })
+        @($desktopLeft).Count | Should -Be 1
+        @($coreLeft).Count | Should -Be 1
+        $half = $desktopLeft[0].FullName
+        $stuck = $coreLeft[0].FullName
+        Test-Path -LiteralPath (Join-Path $half 'Chroma.psd1') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $stuck 'Chroma.psd1') | Should -BeTrue
+        (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
+        (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
+        $failed.error | Should -Match ([regex]::Escape("A partly removed copy is left at $half. It's safe to delete."))
+        $failed.error | Should -Match ([regex]::Escape("A partly removed copy is left at $stuck. It's safe to delete."))
+        $failed.error.EndsWith('Run .\install.ps1 -Uninstall from the Chroma folder to finish.') | Should -BeTrue
+        $failed.error | Should -Not -Match 'Close every PowerShell window'
+        chroma install -Json | Out-Null
+        $desktopGone = @(Get-ChildItem -LiteralPath $desktopModule -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.*.removing-*' })
+        $coreGone = @(Get-ChildItem -LiteralPath $coreModule -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.*.removing-*' })
+        @($desktopGone).Count | Should -Be 0
+        @($coreGone).Count | Should -Be 0
     }
 
     It 'deletes a leftover removing folder on the next uninstall' {
