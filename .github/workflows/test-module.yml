@@ -2,25 +2,100 @@ name: Test module
 
 on:
   push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      pester: ${{ steps.scope.outputs.pester }}
+      windows: ${{ steps.scope.outputs.windows }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Windows Pester and Windows Discovery are the expensive jobs. Skip both
+      # when every changed path is under themes/ or tools/design/. The Ubuntu
+      # Pester job still runs. An unknown base runs the Windows jobs.
+      - name: Decide whether Windows Pester is needed
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$BASE_SHA"
+          else
+            base="$BEFORE_SHA"
+          fi
+          windows=true
+          if [ -n "${base}" ] && [ "$base" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              if [ -n "${BASE_REF}" ]; then
+                git fetch --no-tags origin "$BASE_REF" || true
+              fi
+              git fetch --no-tags origin "$base" || true
+            fi
+            if git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              diff_base=""
+              if diff_base="$(git merge-base "$base" HEAD 2>/dev/null)"; then
+                mapfile -t paths < <(git diff --name-only "$diff_base" HEAD)
+                if [ "${#paths[@]}" -gt 0 ]; then
+                  windows=false
+                  for path in "${paths[@]}"; do
+                    [ -z "$path" ] && continue
+                    case "$path" in
+                      themes/*|tools/design/*) ;;
+                      *) windows=true ;;
+                    esac
+                  done
+                fi
+              fi
+            fi
+          fi
+          echo "Windows Pester: $windows"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          if [ "$windows" = "true" ]; then
+            include='[{"os":"windows-2022","shell":"powershell"},{"os":"windows-2022","shell":"pwsh"},{"os":"ubuntu-latest","shell":"pwsh"}]'
+          else
+            include='[{"os":"ubuntu-latest","shell":"pwsh"}]'
+          fi
+          {
+            echo "pester<<EOF"
+            echo "{\"include\":${include}}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
   pester:
     name: Pester (${{ matrix.os }} / ${{ matrix.shell }})
+    needs: changes
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            shell: powershell
-          - os: windows-latest
-            shell: pwsh
-          - os: ubuntu-latest
-            shell: pwsh
+      matrix: ${{ fromJson(needs.changes.outputs.pester) }}
     defaults:
       run:
         shell: ${{ matrix.shell }}
@@ -73,6 +148,8 @@ jobs:
 
   windows-discovery:
     name: Discovery (${{ matrix.shell }})
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     strategy:
       fail-fast: false

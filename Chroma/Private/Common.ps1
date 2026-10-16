@@ -55,15 +55,118 @@ function Stop-Chroma {
     throw $record
 }
 
+function Clear-ChromaCaughtErrorSpill {
+    param(
+        $Cmdlet,
+        [int]$ErrorCount,
+        [string]$VariableName,
+        [int]$VariableCount
+    )
+    # Stop-Chroma throws, and the catch still leaves that record, a
+    # RuntimeException, and duplicates on $Error and -ErrorVariable. Drop those
+    # before the one chroma: record is written. Re-read the variable: the engine
+    # may have replaced $null with a new list.
+    if ($VariableName -and $Cmdlet) {
+        $variable = $Cmdlet.SessionState.PSVariable.Get($VariableName)
+        if ($variable -and $null -ne $variable.Value -and $variable.Value -is [System.Collections.IList]) {
+            $list = $variable.Value
+            while ($list.Count -gt $VariableCount) {
+                $list.RemoveAt($list.Count - 1)
+            }
+        }
+    }
+    while ($global:Error.Count -gt $ErrorCount) {
+        $global:Error.RemoveAt(0)
+    }
+}
+
+function Get-ChromaEffectiveErrorAction {
+    param(
+        $Cmdlet,
+        [string]$LocalAction
+    )
+    # -ErrorAction is copied into chroma's own preference. A preference assigned
+    # in the caller's function is not, but the session state still has it.
+    # SilentlyContinue is enum 0, so compare the text.
+    $action = $LocalAction
+    $bound = $false
+    if ($Cmdlet) {
+        $bound = [bool]$Cmdlet.MyInvocation.BoundParameters.ContainsKey('ErrorAction')
+    }
+    if (-not $bound -and $Cmdlet) {
+        $callerPref = $Cmdlet.SessionState.PSVariable.Get('ErrorActionPreference')
+        if ($callerPref -and $null -ne $callerPref.Value) {
+            $callerText = [string]$callerPref.Value
+            if ($callerText) { $action = $callerText }
+        }
+    }
+    if (-not $action) { $action = 'Continue' }
+    return $action
+}
+
 function Write-ChromaCliError {
-    param([Parameter(Mandatory = $true)][string]$Message)
-    # Write-Error on Windows PowerShell 5.1 appends CategoryInfo and
-    # FullyQualifiedErrorId. The CLI should print one line, as pwsh 7 does.
-    if ($Host -and $Host.UI) {
-        $Host.UI.WriteErrorLine($Message)
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        $Cmdlet,
+        [string]$Action
+    )
+    $text = $Message
+    if ($text -notlike 'chroma:*') { $text = 'chroma: ' + $text }
+    # Unknown-command text is one sentence. A cleanup failure is the exception:
+    # its steps stay on their own lines. Every other message is folded.
+    if ($text -notlike '*Already done:*') {
+        $text = [string]($text -replace '(\r\n|\n|\r)+', ' ')
+    }
+    # SilentlyContinue is 0, so a boolean test treats it as missing and would
+    # keep showing the line. Stop would terminate chroma, which returns and
+    # sets $LASTEXITCODE instead. The caller passes the action because this
+    # function's own preference is the module default.
+    $action = $Action
+    if (-not $action) { $action = [string]$ErrorActionPreference }
+    if (-not $action) { $action = 'Continue' }
+    if ($action -eq 'Stop' -or $action -eq 'Suspend') { $action = 'Continue' }
+    $ex = New-Object System.Exception $text
+    $record = New-Object System.Management.Automation.ErrorRecord(
+        $ex,
+        'NativeCommandError',
+        ([System.Management.Automation.ErrorCategory]::NotSpecified),
+        $null
+    )
+    $record.ErrorDetails = New-Object System.Management.Automation.ErrorDetails $text
+    # PowerShell 7 ConciseView adds a script position when the record points at
+    # a .ps1 file. An id of exactly NativeCommandError skips that and prints
+    # only the message. $PSCmdlet.WriteError from chroma would append the
+    # command name and change the id. A scriptblock with no file keeps the id
+    # exact, using only public ErrorRecord members. $ErrorView is never assigned.
+    $writer = [scriptblock]::Create(@'
+[CmdletBinding()]
+param($Record)
+$PSCmdlet.WriteError($Record)
+'@)
+    # $PSCmdlet.WriteError ignores SilentlyContinue and still writes the error
+    # stream. Discard that stream so the record stays on -ErrorVariable and
+    # $Error. Ignore adds nothing. Continue and Inquire stay visible.
+    if ($action -eq 'Ignore') { return }
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        if ($action -eq 'SilentlyContinue') {
+            $null = & $writer $record -ErrorAction SilentlyContinue 2>$null
+            return
+        }
+        & $writer $record -ErrorAction $action
         return
     }
-    [Console]::Error.WriteLine($Message)
+    # Windows PowerShell 5.1 formats every error-stream record with CategoryInfo
+    # and FullyQualifiedErrorId. The visible line goes to the host error output.
+    # A redirected WriteError still fills -ErrorVariable without that suffix.
+    if ($action -eq 'Continue' -or $action -eq 'Inquire') {
+        if ($Host -and $Host.UI) {
+            $Host.UI.WriteErrorLine($text)
+        }
+        else {
+            [Console]::Error.WriteLine($text)
+        }
+    }
+    $null = & $writer $record -ErrorAction SilentlyContinue 2>$null
 }
 
 function Get-ChromaErrorCode {

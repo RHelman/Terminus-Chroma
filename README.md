@@ -108,7 +108,7 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 
 `Set-ChromaTheme`, `Import-ChromaTheme`, `Install-ChromaModule`, `Uninstall-ChromaModule`, and `Restore-ChromaTheme` support `-WhatIf`. A dry run writes nothing and returns exit code 0.
 
-`-Json` prints one JSON document and no ANSI color. Errors are short and go to the error stream. With `-Json`, stdout is a single object such as `{ "ok": false, "code": 2, "error": "..." }`. Exit codes and the success documents are listed in [docs/cli.md](docs/cli.md).
+`-Json` prints one JSON document and no ANSI color. Without `-Json`, a failure is one `chroma:` line on the error stream. On PowerShell 7, `2>$null` silences that line and `2>&1` captures it, and Chroma leaves `$ErrorView` unchanged. With `-Json`, stdout is a single object such as `{ "ok": false, "code": 2, "error": "..." }` and the error stream is left empty. Exit codes and the success documents are listed in [docs/cli.md](docs/cli.md).
 
 | Exit code | Meaning |
 | --- | --- |

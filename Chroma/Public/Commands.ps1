@@ -596,6 +596,28 @@ function Set-ChromaTheme {
     if ($clearTip) { Write-ChromaHostMessage -Message $clearTip }
 }
 
+function Update-ChromaRecordedFileHash {
+    param($State, [string]$Path, [AllowEmptyString()][string]$Text, [bool]$Bom)
+    if (-not $State -or -not $Path) { return }
+    $hash = Get-ChromaSha256Text -Text $Text -Bom $Bom
+    $updated = $false
+    foreach ($file in @(Get-ChromaDictValue $State 'files')) {
+        if ($null -eq $file) { continue }
+        $filePath = [string](Get-ChromaDictValue $file 'path')
+        # Windows paths compare case-insensitively. Other platforms keep the
+        # recorded casing, so a case-only change still refreshes the hash there.
+        if ($env:OS -eq 'Windows_NT') {
+            if ($filePath -ne $Path) { continue }
+        }
+        elseif ($filePath -cne $Path) { continue }
+        if ($file -is [System.Collections.IDictionary]) {
+            $file['hash'] = $hash
+            $updated = $true
+        }
+    }
+    if ($updated) { Write-ChromaState $State }
+}
+
 function Restore-ChromaTheme {
     <#
     .SYNOPSIS
@@ -724,6 +746,10 @@ function Restore-ChromaTheme {
                     Write-ChromaUtf8File -Path $path -Text $removed.Text -Bom $current.Bom
                 }
                 $reverted.Add($path)
+                if (Test-Path -LiteralPath $path) {
+                    $writtenFile = Read-ChromaUtf8File $path
+                    Update-ChromaRecordedFileHash -State $state -Path $path -Text $writtenFile.Text -Bom $writtenFile.Bom
+                }
             }
             continue
         }
@@ -775,6 +801,8 @@ function Restore-ChromaTheme {
         if ($changed) {
             $null = Backup-ChromaFile $path
             Write-ChromaUtf8File -Path $path -Text $text -Bom $current.Bom
+            $writtenFile = Read-ChromaUtf8File $path
+            Update-ChromaRecordedFileHash -State $state -Path $path -Text $writtenFile.Text -Bom $writtenFile.Bom
         }
     }
     if ($parseFailed) {
@@ -968,9 +996,9 @@ function Get-ChromaUnknownCommandMessage {
         return ("chroma: Unknown command '" + $shown + "'. Run chroma help to see commands.")
     }
     if ($bestKind -eq 'theme') {
-        return ($base + ' Did you mean chroma apply ' + $bestName + '?')
+        return ('chroma: ' + $base + ' Did you mean chroma apply ' + $bestName + '?')
     }
-    return ($base + ' Did you mean chroma ' + $bestName + '?')
+    return ('chroma: ' + $base + ' Did you mean chroma ' + $bestName + '?')
 }
 
 function chroma {
@@ -996,6 +1024,7 @@ function chroma {
     )
     $name = ''
     if ($Command) { $name = $Command.ToLowerInvariant() }
+    $cliAction = Get-ChromaEffectiveErrorAction -Cmdlet $PSCmdlet -LocalAction ([string]$ErrorActionPreference)
     if (-not $name -or $name -eq 'help') {
         $help = @(
             'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-WhatIf]',
@@ -1017,12 +1046,24 @@ function chroma {
                 return
             }
             $help | ForEach-Object { Write-Output $_ }
-            Write-ChromaCliError -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.'
+            Write-ChromaCliError -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Cmdlet $PSCmdlet -Action $cliAction
             return
         }
         $global:LASTEXITCODE = 0
         $help | ForEach-Object { Write-Output $_ }
         return
+    }
+    $errorVariableName = ''
+    if ($PSBoundParameters.ContainsKey('ErrorVariable')) {
+        $errorVariableName = ([string]$PSBoundParameters['ErrorVariable']).TrimStart('+')
+    }
+    $savedErrorCount = $global:Error.Count
+    $savedErrorVariableCount = 0
+    if ($errorVariableName) {
+        $savedVariable = $PSCmdlet.SessionState.PSVariable.Get($errorVariableName)
+        if ($savedVariable -and $null -ne $savedVariable.Value) {
+            $savedErrorVariableCount = @($savedVariable.Value).Count
+        }
     }
     try {
         $known = @{
@@ -1097,12 +1138,14 @@ function chroma {
     catch {
         $code = Get-ChromaErrorCode $_
         $details = Get-ChromaErrorDetails $_
+        $message = $_.Exception.Message
         $global:LASTEXITCODE = $code
+        Clear-ChromaCaughtErrorSpill -Cmdlet $PSCmdlet -ErrorCount $savedErrorCount -VariableName $errorVariableName -VariableCount $savedErrorVariableCount
         if ($Json) {
-            Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json
+            Write-ChromaFailure -Code $code -Message $message -Errors $details -Json
             return
         }
-        Write-ChromaCliError -Message $_.Exception.Message
+        Write-ChromaCliError -Message $message -Cmdlet $PSCmdlet -Action $cliAction
     }
 }
 

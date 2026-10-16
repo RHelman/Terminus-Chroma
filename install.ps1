@@ -21,7 +21,7 @@ Import-Module -Name $manifest -Force
 $moduleRoot = Join-Path $PSScriptRoot 'Chroma'
 try {
     if ($Uninstall) {
-        Uninstall-ChromaModule -RemoveThemes:$RemoveThemes
+        Uninstall-ChromaModule -RemoveThemes:$RemoveThemes -FromInstallScript
     }
     else {
         Install-ChromaModule -SourceRoot $moduleRoot -ContentRoot $PSScriptRoot
@@ -36,6 +36,17 @@ catch {
     if ($code -le 0) { $code = 3 }
     $message = $_.Exception.Message
     if (-not $message) { $message = [string]$_ }
-    Write-Error -Message $message -ErrorAction Continue
+    if ($loaded) {
+        & $loaded { param($Text) Write-ChromaCliError -Message $Text } $message
+    }
+    elseif ($PSVersionTable.PSVersion.Major -ge 6) {
+        Write-Error -Message ('chroma: ' + $message) -ErrorAction Continue
+    }
+    elseif ($Host -and $Host.UI) {
+        $Host.UI.WriteErrorLine('chroma: ' + $message)
+    }
+    else {
+        [Console]::Error.WriteLine('chroma: ' + $message)
+    }
     exit $code
 }
