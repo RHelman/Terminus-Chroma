@@ -23,7 +23,9 @@ Approved cmdlets do the same work. `chroma` is the short form.
 | `chroma undo` | `Restore-ChromaTheme` |
 | `chroma validate <file>` | `Test-ChromaTheme` |
 
-`chroma` with no command, and `chroma help`, print usage. A missing command exits 1. `help` exits 0.
+`chroma` with no command, and `chroma help`, print usage. A missing command is a usage error and exits 2. `help` exits 0.
+
+A theme slug in place of a command applies that theme. `chroma linen` is `chroma apply linen`. `-Json`, `-WhatIf`, `-Force`, `-CurrentOnly`, and `-NoWindowTheme` pass through. An argument that is neither a command nor a theme exits 2. A name within two edits of a command or theme keeps the unknown-command text and names that match, for example `Did you mean chroma apply linen?` When nothing is that close, the line is `chroma: Unknown command 'xyzzy'. Run chroma help to see commands.` with the typed name in place of `xyzzy`, and there is no suggestion. On Windows PowerShell 5.1 that error is one line, with no CategoryInfo or FullyQualifiedErrorId trailer. A missing required argument and an extra argument are the same usage error and also exit 2. `$LASTEXITCODE` stays 2, the code in the table below. An unknown slug, such as `chroma apply missing-theme`, stays 1.
 
 ## Switches
 
@@ -34,21 +36,21 @@ Approved cmdlets do the same work. `chroma` is the short form.
 | `-Uninstall` | install | Deprecated. `chroma install -Uninstall` warns and runs `chroma uninstall`. `install.ps1 -Uninstall` is the supported script form. |
 | `-Confirm` | apply, import, install, uninstall, undo | Prompt before writing. |
 | `-Force` | import, apply | Import: replace an installed slug. Without it, a collision exits 1. Apply: write the scheme even when `settings.json` has no PowerShell profile. |
-| `-CurrentOnly` | apply | Update only the Windows Terminal profile and `$PROFILE` for the edition that is running. It does not limit the window theme. |
+| `-CurrentOnly` | apply | Update only the Windows Terminal profile and `$PROFILE` for the edition that is running. The tab row color still applies to every profile. |
 | `-NoWindowTheme` | apply | Skip the Windows Terminal window theme. The color scheme is still written. |
 | `-RemoveThemes` | uninstall | Also delete imported themes under the Chroma home `themes` folder. Without it, uninstall keeps that folder. |
 
 `-WhatIf` on an unknown slug, a schema failure, or a scheme name Chroma does not own still returns that error code. It does not turn a bad request into success.
 
-Direct cmdlets (`Set-ChromaTheme`, `Import-ChromaTheme`, `Restore-ChromaTheme`, `Test-ChromaTheme`) throw a terminating error on failure. `chroma` catches that error, sets `$LASTEXITCODE`, and writes a non-terminating error. With `-Json`, `chroma` writes the error document and does not write to the error stream.
+Direct cmdlets (`Set-ChromaTheme`, `Import-ChromaTheme`, `Restore-ChromaTheme`, `Test-ChromaTheme`) throw a terminating error on failure. `chroma` catches that error, sets `$LASTEXITCODE`, and writes one line. On Windows PowerShell 5.1 that line does not include CategoryInfo or FullyQualifiedErrorId. With `-Json`, `chroma` writes the error document and does not write to the error stream.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success, including a valid `-WhatIf` |
-| 1 | Unknown command, unknown slug, extra argument, slug already installed, the generated scheme name belongs to someone else, or `settings.json` has no PowerShell profile (unless `-Force`) |
-| 2 | The theme file failed validation, including duplicate keys, a BOM, or an asset that will not stay inside `assets/` |
+| 1 | Unknown slug, slug already installed, the generated scheme name belongs to someone else, or `settings.json` has no PowerShell profile (unless `-Force`) |
+| 2 | Unknown command, missing command, missing required argument, extra argument, or the theme file failed validation, including duplicate keys, a BOM, or an asset that will not stay inside `assets/` |
 | 3 | `settings.json`, the profile, the theme library, or a module install folder could not be read or written. UTF-16 `settings.json` is refused. `install.ps1` exits 3 on the same I/O errors. |
 
 ## Where themes come from
@@ -173,9 +175,9 @@ Chroma creates or replaces only schemes it owns. Built-in schemes stay untouched
 
 PowerShell profiles are the inbox profile named `Windows PowerShell` (or its well-known guid) and the profile whose source is `Windows.Terminal.PowershellCore`, when those entries already exist. Apply does not create a profile entry and does not change Command Prompt or WSL. If neither PowerShell profile is present, apply writes nothing and exits 1. `-Force` still writes the color scheme and adds a warning.
 
-`-CurrentOnly` uses Windows PowerShell when the session is desktop (`PSEdition Desktop`, Windows PowerShell 5.1, or `CHROMA_EDITION=Desktop`). Otherwise it uses PowerShell 7. It does not limit the window theme.
+`-CurrentOnly` uses Windows PowerShell when the session is desktop (`PSEdition Desktop`, Windows PowerShell 5.1, or `CHROMA_EDITION=Desktop`). Otherwise it uses PowerShell 7. The tab row color still applies to every profile.
 
-On Windows Terminal 1.16 or newer, apply also writes a window theme named `Chroma - <metadata.name>` and sets the global `theme` key to it. The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. `-CurrentOnly` does not limit it. `-NoWindowTheme` skips that write and is not a warning.
+On Windows Terminal 1.16 or newer, apply also writes a window theme named `Chroma - <metadata.name>` and sets the global `theme` key to it. The tab row color applies to every Windows Terminal profile. Use `-NoWindowTheme` to leave it unchanged. That skip is not a warning.
 
 `settings.json` does not record the Windows Terminal version. Chroma reads the install that owns the settings file. Stable (`Microsoft.WindowsTerminal`) and Preview (`Microsoft.WindowsTerminalPreview`) are detected separately, so one install's version is never used for the other.
 
@@ -216,9 +218,13 @@ Switching themes does not forget the original terminal. Apply restores the previ
 
 Appearance keys that the theme sets are written onto those profiles. Omitted keys are left alone. A background image is copied next to the terminal state. Packaged installs get `ms-appdata:///Local/chroma/<slug>/<file>`. Unpackaged installs get an absolute path under the settings directory. Remote URLs are never written.
 
-PSReadLine `#RRGGBB` needs version 2.0.0. Prediction colors need 2.2.0. `chroma apply` warns, skips the keys that version cannot set, and tells you to run `Install-Module PSReadLine -Scope CurrentUser -Force`. `Import-ChromaSession` skips those keys without a warning, so a new tab stays quiet. `Selection` and `ListPredictionSelected` are sent as background sequences (`e[48;2;R;G;Bm`). The Windows Terminal scheme is still applied.
+PSReadLine `#RRGGBB` needs version 2.0.0. Prediction colors need 2.2.0. `chroma apply` warns, skips the keys that version cannot set, and tells you to run `Install-Module PSReadLine -Scope CurrentUser -Force`. `Import-ChromaSession` skips those keys without a warning, so a new tab stays quiet. When a token hex matches one of the theme's 16 palette colors, the match is case-insensitive and `#RGB` is expanded to `#RRGGBB`, and the sequence is an indexed SGR code: `30`–`37` or `90`–`97` for foreground, and `40`–`47` or `100`–`107` for a background token that hits a slot. A slot wins over the default colors. A text color that is not one of those 16 but equals `colors.foreground` is `ESC[39m`. A fill that is not one of those 16 but equals `colors.background` is `ESC[49m`. A text color that equals the background stays 24-bit `38;2`, and a fill that equals the foreground stays 24-bit `48;2`. `Selection` and `ListPredictionSelected` are fills, so they follow the fill rule. Any other hex stays 24-bit, including an imported theme whose tokens are not palette colors. Previews and swatches stay 24-bit so they show the file's exact hex. The same sequences are used on Windows PowerShell 5.1 and on pwsh. The Windows Terminal scheme is still applied.
 
-Prompt presets are `classic`, `twoLine`, and `pathAndBranch`. The templates live in the module. `pathAndBranch` reads the branch with a fixed `git rev-parse`. If `$LASTEXITCODE` was unset, it is removed again; otherwise the previous value is restored. If the themed prompt throws, the function returns `PS <location>> ` with no color instead of letting PowerShell replace it with bare `PS>`.
+Prompt presets are `classic`, `twoLine`, and `pathAndBranch`. The templates live in the module. `pathAndBranch` reads the branch with a fixed `git rev-parse`. If `$LASTEXITCODE` was unset, it is removed again; otherwise the previous value is restored. If the themed prompt throws, the function returns `PS <location>> ` with no color instead of letting PowerShell replace it with bare `PS>`. The prompt path and the `>` both use the foreground sequence, and the branch color (`cyan`) is text and uses the same rule: an indexed code when the hex is a palette slot, `ESC[39m` when it equals `colors.foreground` and is not a slot, and 24-bit otherwise. A prompt color that equals `colors.background` stays `38;2`.
+
+Human-readable messages and warnings from apply, undo, install, and uninstall wrap on word boundaries to the host's window width. A backticked span stays whole, and so does a command such as `Install-Module PSReadLine -Scope CurrentUser -Force`. A token longer than the width is placed on its own line. When the host does not report a width, the text is not wrapped. `-Json` is not wrapped.
+
+When apply changes `metadata.tone` from the theme recorded in state (`activeSlug`), it prints `Tip: run cls to clear text drawn in the previous theme's colors.` `-Json` adds `clearTip` with that sentence and does not print the line. The tip is omitted when the tone stays the same, and on the first apply.
 
 On PowerShell 7.2 and newer, apply also sets PSStyle formatting colors in the current session. `Import-ChromaSession` sets them again when a new session loads the profile line. The sequences are indexed ANSI colors, built in the module with `[char]27`, so they track the Windows Terminal scheme that apply just selected. The theme file has no PSStyle keys. `FileInfo.Extension` is left as it is.
 
@@ -230,7 +236,7 @@ On PowerShell 7.2 and newer, apply also sets PSStyle formatting colors in the cu
 | `Formatting.TableHeader` | `ESC[1;39m` | Table headers. Bold scheme foreground |
 | `Formatting.FormatAccent` | `ESC[1;34m` | Format accents. Bold blue |
 | `Formatting.Warning` | `ESC[33m` | Warning messages. Yellow |
-| `Formatting.Error`, `Formatting.ErrorAccent` | `ESC[38;2;R;G;Bm` | The theme's PSReadLine `Error` color as truecolor. Bright red `ESC[91m` when the theme has no `Error` color |
+| `Formatting.Error`, `Formatting.ErrorAccent` | indexed or `ESC[39m` | The theme's PSReadLine `Error` color. Error is text, so a palette slot is an indexed code and a match on `colors.foreground` is `ESC[39m`. A match on `colors.background` stays `ESC[38;2;R;G;Bm`. Bright red `ESC[91m` when that color is absent or not hex |
 | `Formatting.Verbose` | `ESC[36m` | Verbose messages. Cyan |
 | `Formatting.Debug` | `ESC[90m` | Debug messages. Bright black |
 
@@ -254,7 +260,7 @@ A timestamped backup is written under the Chroma home `backups` directory before
   "profiles": ["C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1"],
   "backups": ["C:\\Users\\me\\AppData\\Local\\Chroma\\backups\\20261011T120000000Z-settings.json"],
   "windowTheme": {
-    "scope": "The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. -CurrentOnly does not limit it.",
+    "scope": "The tab row color applies to every Windows Terminal profile. Use -NoWindowTheme to leave it unchanged.",
     "results": [
       { "settings": "C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows Terminal\\settings.json", "written": true, "name": "Chroma - Ember", "version": "1.21.3231.0", "source": "registry" }
     ]
@@ -268,8 +274,8 @@ A timestamped backup is written under the Chroma home `backups` directory before
       { "name": "Formatting.TableHeader", "sgr": "1;39" },
       { "name": "Formatting.FormatAccent", "sgr": "1;34" },
       { "name": "Formatting.Warning", "sgr": "33" },
-      { "name": "Formatting.Error", "sgr": "38;2;255;138;120" },
-      { "name": "Formatting.ErrorAccent", "sgr": "38;2;255;138;120" },
+      { "name": "Formatting.Error", "sgr": "91" },
+      { "name": "Formatting.ErrorAccent", "sgr": "91" },
       { "name": "Formatting.Verbose", "sgr": "36" },
       { "name": "Formatting.Debug", "sgr": "90" }
     ],

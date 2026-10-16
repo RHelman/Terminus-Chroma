@@ -70,34 +70,50 @@ function ConvertTo-ChromaThemeRecord {
 
 function Get-ChromaThemeRecords {
     param([switch]$Quiet)
+    # A skipped file calls Stop-Chroma before the catch. That must not leak
+    # into the command that is only looking up a tone or a suggestion.
+    $exitVariable = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
+    $hadExit = $null -ne $exitVariable
+    $savedExit = $null
+    if ($hadExit) { $savedExit = $exitVariable.Value }
     $map = New-Object System.Collections.Specialized.OrderedDictionary
-    foreach ($file in @(Get-ChromaDiscoverableFiles)) {
-        try {
-            $doc = Read-ChromaThemeDocument -Path $file.Path -RequireAsset
-        }
-        catch {
-            if (-not $Quiet) {
-                Write-Warning ("Skipped theme file " + $file.Path + ": " + $_.Exception.Message)
+    try {
+        foreach ($file in @(Get-ChromaDiscoverableFiles)) {
+            try {
+                $doc = Read-ChromaThemeDocument -Path $file.Path -RequireAsset
             }
-            continue
+            catch {
+                if (-not $Quiet) {
+                    Write-Warning ("Skipped theme file " + $file.Path + ": " + $_.Exception.Message)
+                }
+                continue
+            }
+            $record = ConvertTo-ChromaThemeRecord -Document $doc -Source $file.Source -Path $file.Path -Directory $file.Directory
+            if ($map.Contains($record.Slug)) {
+                $map[$record.Slug] = $record
+            }
+            else {
+                $map.Add($record.Slug, $record)
+            }
         }
-        $record = ConvertTo-ChromaThemeRecord -Document $doc -Source $file.Source -Path $file.Path -Directory $file.Directory
-        if ($map.Contains($record.Slug)) {
-            $map[$record.Slug] = $record
+        $records = @($map.Values)
+        return @(
+            $records | Sort-Object @{ Expression = {
+                    if ($_.Tone -ceq 'dark') { 0 }
+                    elseif ($_.Tone -ceq 'light') { 1 }
+                    else { 2 }
+                }
+            }, @{ Expression = { $_.Slug } }
+        )
+    }
+    finally {
+        if ($hadExit) {
+            $global:LASTEXITCODE = $savedExit
         }
-        else {
-            $map.Add($record.Slug, $record)
+        elseif (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore) {
+            Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
         }
     }
-    $records = @($map.Values)
-    return @(
-        $records | Sort-Object @{ Expression = {
-                if ($_.Tone -ceq 'dark') { 0 }
-                elseif ($_.Tone -ceq 'light') { 1 }
-                else { 2 }
-            }
-        }, @{ Expression = { $_.Slug } }
-    )
 }
 
 function Resolve-ChromaThemeRecord {
@@ -278,6 +294,17 @@ function Test-ChromaModuleOnPath {
 function Get-ChromaCheckoutTip {
     if (Test-ChromaModuleOnPath) { return '' }
     return 'Chroma is running from a path that is not on PSModulePath. Run .\install.ps1 or chroma install so new tabs can find chroma.'
+}
+
+function Get-ChromaClearTip {
+    param([AllowNull()][string]$PreviousSlug, [AllowNull()][string]$NextTone)
+    if (-not $PreviousSlug -or -not $NextTone) { return '' }
+    $previous = Resolve-ChromaThemeRecord -Slug $PreviousSlug
+    if (-not $previous) { return '' }
+    $previousTone = [string]$previous.Tone
+    if (-not $previousTone) { return '' }
+    if ($previousTone -ceq [string]$NextTone) { return '' }
+    return 'Tip: run cls to clear text drawn in the previous theme''s colors.'
 }
 
 function Get-ChromaUndoModuleWarning {

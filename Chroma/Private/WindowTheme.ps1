@@ -5,7 +5,7 @@
 $script:ChromaWindowThemeMinimum = [version]'1.16.0.0'
 $script:ChromaAppxTimeoutMs = 8000
 $script:ChromaTerminalVersionCacheDays = 7
-$script:ChromaWindowThemeScope = 'The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. -CurrentOnly does not limit it.'
+$script:ChromaWindowThemeScope = 'The tab row color applies to every Windows Terminal profile. Use -NoWindowTheme to leave it unchanged.'
 $script:ChromaWindowThemeUnknown = 'Skipped the window theme because the Windows Terminal version could not be confirmed. Themes were not written. Windows Terminal 1.16 or newer is required. Pass -NoWindowTheme to skip this check without a warning.'
 # Per-user package registrations. Subkey names are package full names
 # (Name_Version_Architecture_ResourceId_PublisherId). Get-AppxPackage reads this key.

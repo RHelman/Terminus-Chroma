@@ -53,11 +53,14 @@ Windows PowerShell 5.1 and PowerShell 7 share the theme library at `$env:LOCALAP
 chroma list
 chroma preview ember
 chroma apply ember
+chroma linen
 chroma import .\my-theme.tctheme.json
 chroma undo
 chroma uninstall
 chroma validate .\my-theme.tctheme.json
 ```
+
+`chroma linen` applies that theme. A bare slug is `chroma apply` when the name is a theme, and the same switches pass through. A name within two edits of a command or theme exits 2 and suggests that match, for example `Did you mean chroma apply linen?` When nothing is that close, the line is `chroma: Unknown command 'xyzzy'. Run chroma help to see commands.` On Windows PowerShell 5.1 that error is one line, without the CategoryInfo trailer.
 
 `chroma apply ember -WhatIf` prints the plan and writes nothing. `chroma apply ember -Json` prints one JSON document and no ANSI color. `chroma` sets `$LASTEXITCODE` and returns. It does not call `exit`, because that would close the terminal.
 
@@ -76,7 +79,7 @@ A theme is one strict JSON file (no comments, no trailing commas) with the exten
 
 Chroma is a PowerShell script module (`CompatiblePSEditions` Desktop and Core, `PowerShellVersion` 5.1). Both editions share one theme library at `$env:LOCALAPPDATA\Chroma\themes\<slug>`. Theme files are data. Import validates them against the schema and never runs their contents. Import fails when the slug is already installed, unless `-Force` is passed.
 
-Apply writes Windows Terminal `settings.json` in place, so JSONC comments and user edits survive, and writes every PowerShell profile (5.1 and 7). `-CurrentOnly` limits that write to the edition that ran the command. The scheme name is `Chroma - <metadata.name>`. On Windows Terminal 1.16 or newer it also writes a window theme of that name and selects it with the global `theme` key. The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. `-CurrentOnly` does not limit it. `-NoWindowTheme` skips it. If the terminal version cannot be confirmed, the window theme is skipped and is not guessed. That warning tells you to pass `-NoWindowTheme` to silence it. Chroma only replaces schemes and window themes it created. It never overwrites built-ins such as Campbell, or a scheme the user created. Windows Terminal reloads `settings.json` on its own when the file changes. Chroma also updates PSReadLine colors and the prompt function in the session that ran the command, so the theme shows up without opening a new tab. On PowerShell 7.2 and newer, apply sets PSStyle formatting colors to indexed ANSI sequences that follow the active Windows Terminal scheme. Directories are bold blue with no background. Table headers are bold in the scheme foreground. Error formatting uses the theme's PSReadLine `Error` color. Apply changes a PSStyle property only while that property still holds PowerShell's default value. `chroma undo` restores the recorded originals, including after a theme switch. Windows PowerShell 5.1 has no PSStyle variable, so apply skips that step. Theme strings are never interpolated into script.
+Apply writes Windows Terminal `settings.json` in place, so JSONC comments and user edits survive, and writes every PowerShell profile (5.1 and 7). `-CurrentOnly` limits that write to the edition that ran the command. The scheme name is `Chroma - <metadata.name>`. On Windows Terminal 1.16 or newer it also writes a window theme of that name and selects it with the global `theme` key. The tab row color applies to every Windows Terminal profile. Use `-NoWindowTheme` to leave it unchanged. If the terminal version cannot be confirmed, the window theme is skipped and is not guessed. That warning tells you to pass `-NoWindowTheme` to silence it. Chroma only replaces schemes and window themes it created. It never overwrites built-ins such as Campbell, or a scheme the user created. Windows Terminal reloads `settings.json` on its own when the file changes. Chroma also updates PSReadLine colors and the prompt function in the session that ran the command, so the theme shows up without opening a new tab. On PowerShell 7.2 and newer, apply sets PSStyle formatting colors to indexed ANSI sequences that follow the active Windows Terminal scheme. Directories are bold blue with no background. Table headers are bold in the scheme foreground. Error formatting uses the theme's PSReadLine `Error` color. Apply changes a PSStyle property only while that property still holds PowerShell's default value. `chroma undo` restores the recorded originals, including after a theme switch. Windows PowerShell 5.1 has no PSStyle variable, so apply skips that step. Theme strings are never interpolated into script.
 
 `chroma undo` (`Restore-ChromaTheme`) reverts only the keys Chroma wrote. If `settings.json` has changed since apply, a hash check warns and Undo leaves the user's edits in place instead of restoring a whole-file backup.
 
@@ -96,7 +99,7 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 | --- | --- | --- |
 | `chroma list` | `Get-ChromaTheme` | Prints each theme on one line (slug, name, tone, 16-color swatch) with the description underneath. Dark themes come first |
 | `chroma preview <slug>` | `Show-ChromaTheme` | Renders a tokenized sample session on the theme background, then a 16-color swatch. Does not apply |
-| `chroma apply <slug>` | `Set-ChromaTheme` | Writes the scheme, a global window theme on Windows Terminal 1.16 or newer, and every PowerShell profile. `-CurrentOnly` writes only the current edition's profile and does not limit the window theme. `-NoWindowTheme` skips the tab row. Updates PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt in this session |
+| `chroma apply <slug>` | `Set-ChromaTheme` | Writes the scheme, a global window theme on Windows Terminal 1.16 or newer, and every PowerShell profile. `-CurrentOnly` writes only the current edition's profile. The tab row color applies to every profile. Use `-NoWindowTheme` to leave it unchanged. `chroma <slug>` does the same when the slug is a theme. Updates PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt in this session |
 | `chroma import <file>` | `Import-ChromaTheme` | Validates a `.tctheme.json` and copies it, plus any `assets/` directory, into the theme library. `-Force` replaces an existing slug |
 | `chroma install` | `Install-ChromaModule` | Copies Chroma into the user module folders for Windows PowerShell 5.1 and PowerShell 7. Names only the editions it wrote |
 | `chroma uninstall` | `Uninstall-ChromaModule` | Undoes the theme, then removes both installed copies and Chroma's state. Keeps imported themes unless `-RemoveThemes` is set. `install.ps1 -Uninstall` does the same. Does not delete the repository |
@@ -110,8 +113,8 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success, including `-WhatIf` |
-| 1 | Unknown command, unknown slug, bad arguments, or no PowerShell profile in Windows Terminal |
-| 2 | The theme failed schema validation |
+| 1 | Unknown slug, or no PowerShell profile in Windows Terminal |
+| 2 | Unknown command, usage error, or the theme failed schema validation |
 | 3 | Could not read or write `settings.json`, the PowerShell profile, or the theme library |
 
 ## Check the schema locally

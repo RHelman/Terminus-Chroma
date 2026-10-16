@@ -98,17 +98,20 @@ function Get-ChromaThemedPromptText {
     $path = (Get-Location).Path
     $fg = [string]$state.Fg
     $reset = [string]$state.Reset
+    # The path and the chevron are both drawn in the theme foreground.
+    # The space before ">" stays next to the character so the visible prompt
+    # is still " > " with no escape between those three characters.
     if ($state.Preset -ceq 'twoLine') {
-        return ($fg + $path + $reset + "`n> ")
+        return ($fg + $path + "`n> " + $reset)
     }
     if ($state.Preset -ceq 'pathAndBranch') {
         $branch = Get-ChromaGitBranch
         if ($branch) {
-            return ($fg + $path + ' ' + [string]$state.Branch + $branch + $reset + ' > ')
+            return ($fg + $path + ' ' + [string]$state.Branch + $branch + $reset + $fg + ' > ' + $reset)
         }
-        return ($fg + $path + $reset + ' > ')
+        return ($fg + $path + ' > ' + $reset)
     }
-    return ($fg + $path + $reset + ' > ')
+    return ($fg + $path + ' > ' + $reset)
 }
 
 function Invoke-ChromaPrompt {
@@ -133,8 +136,8 @@ function Set-ChromaPromptFromDocument {
     if ($chosen) { $preset = [string]$chosen }
     $script:ChromaPromptState = @{
         Preset = $preset
-        Fg     = (Format-ChromaForeground $foreground)
-        Branch = (Format-ChromaForeground ([string]$branchHex))
+        Fg     = (Format-ChromaPaletteColor -Palette $colors -Hex $foreground)
+        Branch = (Format-ChromaPaletteColor -Palette $colors -Hex ([string]$branchHex))
         Reset  = ([string][char]27 + '[0m')
     }
     if (-not $script:ChromaPromptCaptured) {
@@ -222,6 +225,42 @@ function Get-ChromaPsReadLineSnapshot {
     return ,$copy
 }
 
+function Get-ChromaPsReadLineAppliedColors {
+    param(
+        $Document,
+        [version]$Version,
+        [version]$PredictionVersion
+    )
+    $prompt = Get-ChromaDictValue $Document 'prompt'
+    $ps = Get-ChromaDictValue $prompt 'psReadLine'
+    $colors = Get-ChromaDictValue $ps 'colors'
+    if (-not $colors -or $colors.Count -eq 0) { return $null }
+    $palette = Get-ChromaDictValue $Document 'colors'
+    $map = New-Object System.Collections.Specialized.OrderedDictionary
+    $skipped = New-Object System.Collections.Generic.List[string]
+    foreach ($key in @(Get-ChromaDictKeys $colors)) {
+        $name = [string]$key
+        $predictionKey = ($name -ceq 'InlinePrediction' -or $name -ceq 'ListPrediction' -or $name -ceq 'ListPredictionSelected')
+        if ($Version -and $PredictionVersion -and ($Version -lt $PredictionVersion) -and $predictionKey) {
+            $skipped.Add($name)
+            continue
+        }
+        $hex = [string](Get-ChromaDictValue $colors $name)
+        $background = $false
+        if ($name -ceq 'Selection' -or $name -ceq 'ListPredictionSelected') { $background = $true }
+        # Selection and ListPredictionSelected are fills. A palette slot uses a
+        # background index. A fill equal to colors.background uses ESC[49m].
+        # Any other fill, including one equal to colors.foreground, stays
+        # 24-bit. Bundled themes keep these selection washes off the palette
+        # on purpose, so they are not replaced by a text color.
+        $map.Add($name, (Format-ChromaPaletteColor -Palette $palette -Hex $hex -Background:$background))
+    }
+    return [pscustomobject]@{
+        Map     = $map
+        Skipped = @($skipped.ToArray())
+    }
+}
+
 function Set-ChromaPsReadLineColors {
     param(
         $Document,
@@ -233,33 +272,25 @@ function Set-ChromaPsReadLineColors {
     if (-not $colors -or $colors.Count -eq 0) { return }
     $module = Get-ChromaPsReadLineModule
     if (-not $module -or $module.Version -lt $script:ChromaPsReadLineMinimum) {
-        Write-Warning 'PSReadLine 2.0.0 or newer is required for #RRGGBB colors. Token colors were not changed.'
+        Write-ChromaHostMessage -Warning -Message 'PSReadLine 2.0.0 or newer is required for #RRGGBB colors. Token colors were not changed.'
         return
     }
-    $map = @{}
-    $skipped = $false
-    foreach ($key in @(Get-ChromaDictKeys $colors)) {
-        if ($module.Version -lt $script:ChromaPsReadLinePrediction -and ($key -ceq 'InlinePrediction' -or $key -ceq 'ListPrediction' -or $key -ceq 'ListPredictionSelected')) {
-            $skipped = $true
-            continue
-        }
-        $hex = [string]$colors[$key]
-        if ($key -ceq 'Selection' -or $key -ceq 'ListPredictionSelected') {
-            $map[$key] = Format-ChromaBackground $hex
-        }
-        else {
-            $map[$key] = $hex
-        }
+    $applied = Get-ChromaPsReadLineAppliedColors -Document $Document -Version $module.Version -PredictionVersion $script:ChromaPsReadLinePrediction
+    if (-not $applied) { return }
+    if (@($applied.Skipped).Count -gt 0 -and -not $Quiet) {
+        Write-ChromaHostMessage -Warning -Message 'PSReadLine 2.2.0 or newer is required for prediction colors. Those keys were skipped. Install-Module PSReadLine -Scope CurrentUser -Force'
     }
-    if ($skipped -and -not $Quiet) {
-        Write-Warning 'PSReadLine 2.2.0 or newer is required for prediction colors. Those keys were skipped. Install-Module PSReadLine -Scope CurrentUser -Force'
+    if ($applied.Map.Count -eq 0) { return }
+    $map = @{}
+    foreach ($key in @(Get-ChromaDictKeys $applied.Map)) {
+        $map[$key] = [string]$applied.Map[$key]
     }
     if ($map.Count -eq 0) { return }
     try {
         Set-PSReadLineOption -Colors $map
     }
     catch {
-        Write-Warning ('Could not apply PSReadLine colors: ' + $_.Exception.Message)
+        Write-ChromaHostMessage -Warning -Message ('Could not apply PSReadLine colors: ' + $_.Exception.Message)
     }
 }
 
@@ -277,7 +308,7 @@ function Restore-ChromaPsReadLineColors {
         Set-PSReadLineOption -Colors $map
     }
     catch {
-        Write-Warning ('Could not restore PSReadLine colors: ' + $_.Exception.Message)
+        Write-ChromaHostMessage -Warning -Message ('Could not restore PSReadLine colors: ' + $_.Exception.Message)
     }
 }
 
@@ -289,6 +320,6 @@ function Set-ChromaSessionFromDocument {
         $null = Invoke-ChromaPsStyleApply -Document $Document -State $State -Apply
     }
     catch {
-        Write-Warning ('Could not apply PSStyle formatting colors: ' + $_.Exception.Message)
+        Write-ChromaHostMessage -Warning -Message ('Could not apply PSStyle formatting colors: ' + $_.Exception.Message)
     }
 }

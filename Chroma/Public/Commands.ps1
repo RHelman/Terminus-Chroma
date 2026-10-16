@@ -408,7 +408,7 @@ function Set-ChromaTheme {
             Write-Output (ConvertTo-ChromaResultJson $payload)
         }
         else {
-            foreach ($planLine in $planLines) { Write-Output ("What if: " + $planLine) }
+            foreach ($planLine in $planLines) { Write-ChromaHostMessage -Message ("What if: " + $planLine) }
         }
         return
     }
@@ -554,12 +554,15 @@ function Set-ChromaTheme {
         Set-ChromaSessionFromDocument -Document $record.Document -State $state
     }
     catch {
-        Write-Warning ("The theme was written, but the current session could not be updated: " + $_.Exception.Message)
+        Write-ChromaHostMessage -Warning -Message ("The theme was written, but the current session could not be updated: " + $_.Exception.Message)
     }
-    foreach ($warning in @($warnings)) { Write-Warning $warning }
-    $global:LASTEXITCODE = 0
+    foreach ($warning in @($warnings)) { Write-ChromaHostMessage -Warning -Message $warning }
     $checkoutTip = Get-ChromaCheckoutTip
-    if ($checkoutTip) { Write-Host $checkoutTip }
+    $clearTip = Get-ChromaClearTip -PreviousSlug ([string]$previousSlug) -NextTone ([string]$record.Tone)
+    # The tip lookup can skip a broken library theme. The success code is set
+    # after that lookup so a skipped file cannot replace it.
+    $global:LASTEXITCODE = 0
+    if ($checkoutTip) { Write-ChromaHostMessage -HostOnly -Message $checkoutTip }
     if ($Json) {
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
         $payload.Add('ok', $true)
@@ -575,20 +578,22 @@ function Set-ChromaTheme {
         $payload.Add('psStyle', (ConvertTo-ChromaPsStyleJson $stylePlan))
         $payload.Add('warnings', @($warnings.ToArray()))
         if ($checkoutTip) { $payload.Add('tip', $checkoutTip) }
+        if ($clearTip) { $payload.Add('clearTip', $clearTip) }
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
-    Write-Output ("Applied " + $record.Slug + " (" + $record.Scheme + ")")
+    Write-ChromaHostMessage -Message ("Applied " + $record.Slug + " (" + $record.Scheme + ")")
     $wroteWindowTheme = $false
     foreach ($plan in $plans) {
         if ($plan.WindowThemeWritten) { $wroteWindowTheme = $true }
     }
-    if ($wroteWindowTheme) { Write-Output $script:ChromaWindowThemeScope }
+    if ($wroteWindowTheme) { Write-ChromaHostMessage -Message $script:ChromaWindowThemeScope }
     foreach ($plan in $plans) {
         if (-not $plan.WindowThemeWritten -and $plan.WindowThemeReason -and -not $plan.WindowThemeWarn) {
-            Write-Output $plan.WindowThemeReason
+            Write-ChromaHostMessage -Message $plan.WindowThemeReason
         }
     }
+    if ($clearTip) { Write-ChromaHostMessage -Message $clearTip }
 }
 
 function Restore-ChromaTheme {
@@ -636,7 +641,7 @@ function Restore-ChromaTheme {
             Write-Output (ConvertTo-ChromaResultJson $payload)
         }
         else {
-            foreach ($planLine in $planLines) { Write-Output ("What if: " + $planLine) }
+            foreach ($planLine in $planLines) { Write-ChromaHostMessage -Message ("What if: " + $planLine) }
         }
         return
     }
@@ -659,7 +664,7 @@ function Restore-ChromaTheme {
         if ($probeKind -ne 'settings') { continue }
         try { $null = Read-ChromaJsonCDocument $probe.Text }
         catch {
-            Write-Warning 'Left settings.json could not be parsed unchanged'
+            Write-ChromaHostMessage -Warning -Message 'Left settings.json could not be parsed unchanged'
             Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because it could not be parsed. The installed module was left in place.") -Json:$Json
             return
         }
@@ -667,7 +672,7 @@ function Restore-ChromaTheme {
     $warnings = New-Object System.Collections.Generic.List[string]
     $moduleWarning = ''
     if (-not $SuppressModuleWarning) { $moduleWarning = Get-ChromaUndoModuleWarning }
-    if ($moduleWarning) { Write-Warning $moduleWarning }
+    if ($moduleWarning) { Write-ChromaHostMessage -Warning -Message $moduleWarning }
     $parseFailed = $false
     $parseWarned = $false
     $unparsedPath = ''
@@ -773,7 +778,7 @@ function Restore-ChromaTheme {
         }
     }
     if ($parseFailed) {
-        foreach ($warning in @($warnings)) { Write-Warning $warning }
+        foreach ($warning in @($warnings)) { Write-ChromaHostMessage -Warning -Message $warning }
         if (-not $unparsedPath) { $unparsedPath = 'settings.json' }
         Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $unparsedPath + "' because it could not be parsed. The installed module was left in place.") -Json:$Json
         return
@@ -796,9 +801,9 @@ function Restore-ChromaTheme {
         $styleUndoPlan = Restore-ChromaPsStyle -State $state -Apply
     }
     catch {
-        Write-Warning ('Could not restore PSStyle formatting colors: ' + $_.Exception.Message)
+        Write-ChromaHostMessage -Warning -Message ('Could not restore PSStyle formatting colors: ' + $_.Exception.Message)
     }
-    foreach ($warning in @($warnings)) { Write-Warning $warning }
+    foreach ($warning in @($warnings)) { Write-ChromaHostMessage -Warning -Message $warning }
     $global:LASTEXITCODE = 0
     if ($Json) {
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
@@ -819,10 +824,10 @@ function Restore-ChromaTheme {
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
-    if ($conflicts.Count -eq 0) { Write-Output 'Restored the previous Chroma settings.' }
-    else { Write-Output 'Restored unchanged Chroma settings and left edited keys in place.' }
+    if ($conflicts.Count -eq 0) { Write-ChromaHostMessage -Message 'Restored the previous Chroma settings.' }
+    else { Write-ChromaHostMessage -Message 'Restored unchanged Chroma settings and left edited keys in place.' }
     if (Test-ChromaModuleOnPath) {
-        Write-Output 'The theme is removed and chroma is still available in new tabs.'
+        Write-ChromaHostMessage -Message 'The theme is removed and chroma is still available in new tabs.'
     }
 }
 
@@ -877,7 +882,7 @@ function Import-ChromaSession {
     if (Test-Path -LiteralPath (Get-ChromaStatePath)) {
         try { $state = Read-ChromaState }
         catch {
-            Write-Warning $_.Exception.Message
+            Write-ChromaHostMessage -Warning -Message $_.Exception.Message
             return
         }
     }
@@ -886,7 +891,7 @@ function Import-ChromaSession {
     if (-not $slug) { return }
     $record = Resolve-ChromaThemeRecord -Slug ([string]$slug)
     if (-not $record) {
-        Write-Warning "Chroma theme '$slug' is not available."
+        Write-ChromaHostMessage -Warning -Message "Chroma theme '$slug' is not available."
         return
     }
     Set-ChromaPromptFromDocument $record.Document
@@ -897,8 +902,75 @@ function Import-ChromaSession {
         Save-ChromaPsStyleOwnership -State $state -Plan $stylePlan
     }
     catch {
-        Write-Warning ('Could not apply PSStyle formatting colors: ' + $_.Exception.Message)
+        Write-ChromaHostMessage -Warning -Message ('Could not apply PSStyle formatting colors: ' + $_.Exception.Message)
     }
+}
+
+function Get-ChromaEditDistance {
+    param([AllowNull()][string]$Left, [AllowNull()][string]$Right)
+    if ($null -eq $Left) { $Left = '' }
+    if ($null -eq $Right) { $Right = '' }
+    $Left = $Left.ToLowerInvariant()
+    $Right = $Right.ToLowerInvariant()
+    $a = $Left.Length
+    $b = $Right.Length
+    if ($a -eq 0) { return $b }
+    if ($b -eq 0) { return $a }
+    $prev = New-Object int[] ($b + 1)
+    $curr = New-Object int[] ($b + 1)
+    for ($j = 0; $j -le $b; $j++) { $prev[$j] = $j }
+    for ($i = 1; $i -le $a; $i++) {
+        $curr[0] = $i
+        for ($j = 1; $j -le $b; $j++) {
+            $cost = 1
+            if ($Left[$i - 1] -eq $Right[$j - 1]) { $cost = 0 }
+            $del = $prev[$j] + 1
+            $ins = $curr[$j - 1] + 1
+            $sub = $prev[$j - 1] + $cost
+            $best = $del
+            if ($ins -lt $best) { $best = $ins }
+            if ($sub -lt $best) { $best = $sub }
+            $curr[$j] = $best
+        }
+        $swap = $prev
+        $prev = $curr
+        $curr = $swap
+    }
+    return [int]$prev[$b]
+}
+
+function Get-ChromaUnknownCommandMessage {
+    param([AllowNull()][string]$Command)
+    $shown = [string]$Command
+    $base = "Unknown command '$shown'. Use list, preview, apply, import, install, uninstall, undo, or validate."
+    $bestDistance = [int]::MaxValue
+    $bestKind = ''
+    $bestName = ''
+    foreach ($candidate in @('list', 'preview', 'apply', 'import', 'install', 'uninstall', 'undo', 'validate')) {
+        $distance = Get-ChromaEditDistance -Left $shown -Right $candidate
+        if ($distance -lt $bestDistance) {
+            $bestDistance = $distance
+            $bestKind = 'command'
+            $bestName = $candidate
+        }
+    }
+    foreach ($record in @(Get-ChromaThemeRecords -Quiet)) {
+        $distance = Get-ChromaEditDistance -Left $shown -Right ([string]$record.Slug)
+        if ($distance -lt $bestDistance) {
+            $bestDistance = $distance
+            $bestKind = 'theme'
+            $bestName = [string]$record.Slug
+        }
+    }
+    # One or two edits is a close match. Anything farther stays silent, so a
+    # word like xyzzy never becomes "Did you mean chroma apply?".
+    if (-not $bestName -or $bestDistance -eq 0 -or $bestDistance -gt 2) {
+        return ("chroma: Unknown command '" + $shown + "'. Run chroma help to see commands.")
+    }
+    if ($bestKind -eq 'theme') {
+        return ($base + ' Did you mean chroma apply ' + $bestName + '?')
+    }
+    return ($base + ' Did you mean chroma ' + $bestName + '?')
 }
 
 function chroma {
@@ -930,21 +1002,22 @@ function chroma {
             '  list                     List themes, dark then light, with a 16-color swatch',
             '  preview <slug>           Render a sample session and a 16-color swatch',
             '  apply <slug>             Apply a theme (-CurrentOnly for this edition, -NoWindowTheme to skip the tab row)',
+            '  <slug>                   Apply that theme. chroma linen is chroma apply linen',
             '  import <file>            Validate and install a theme (-Force to replace)',
             '  install                  Copy Chroma into the user module folders',
             '  uninstall                Undo the theme and remove the installed module (-RemoveThemes also deletes imported themes)',
             '  undo                     Revert keys Chroma wrote. Chroma stays installed',
             '  validate <file>          Check a theme file',
-            'Exit codes: 0 success, 1 bad arguments or unknown slug, 2 invalid theme, 3 file could not be read or written.'
+            'Exit codes: 0 success, 1 unknown slug, 2 unknown command or usage error or invalid theme, 3 file could not be read or written.'
         )
         if (-not $name) {
-            $global:LASTEXITCODE = 1
+            $global:LASTEXITCODE = 2
             if ($Json) {
-                Write-ChromaFailure -Code 1 -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Json
+                Write-ChromaFailure -Code 2 -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Json
                 return
             }
             $help | ForEach-Object { Write-Output $_ }
-            Write-Error -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -ErrorAction Continue
+            Write-ChromaCliError -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.'
             return
         }
         $global:LASTEXITCODE = 0
@@ -952,9 +1025,27 @@ function chroma {
         return
     }
     try {
+        $known = @{
+            list      = $true
+            preview   = $true
+            apply     = $true
+            import    = $true
+            install   = $true
+            uninstall = $true
+            undo      = $true
+            validate  = $true
+        }
+        if (-not $known.ContainsKey($name)) {
+            $theme = Resolve-ChromaThemeRecord -Slug $name
+            if ($theme) {
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
+                $Target = [string]$theme.Slug
+                $name = 'apply'
+            }
+        }
         switch ($name) {
             'list' {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 if ($Json) {
                     Get-ChromaTheme -Json
                     break
@@ -965,42 +1056,42 @@ function chroma {
                 finally { $script:ChromaForcePlain = $savedPlain }
             }
             'preview' {
-                if (-not $Target) { Stop-Chroma 1 'preview requires a theme slug.' }
+                if (-not $Target) { Stop-Chroma 2 'preview requires a theme slug.' }
                 $savedPlain = $script:ChromaForcePlain
                 if (Test-ChromaHostPlain -Cmdlet $PSCmdlet) { $script:ChromaForcePlain = $true }
                 try { Show-ChromaTheme -Slug $Target -Json:$Json }
                 finally { $script:ChromaForcePlain = $savedPlain }
             }
             'apply' {
-                if (-not $Target) { Stop-Chroma 1 'apply requires a theme slug.' }
+                if (-not $Target) { Stop-Chroma 2 'apply requires a theme slug.' }
                 Set-ChromaTheme -Slug $Target -CurrentOnly:$CurrentOnly -Force:$Force -NoWindowTheme:$NoWindowTheme -Json:$Json
             }
             'import' {
-                if (-not $Target) { Stop-Chroma 1 'import requires a theme file.' }
+                if (-not $Target) { Stop-Chroma 2 'import requires a theme file.' }
                 Import-ChromaTheme -Path $Target -Force:$Force -Json:$Json
             }
             'install' {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 if ($Uninstall) {
-                    Write-Warning 'chroma install -Uninstall is deprecated. Use chroma uninstall.'
+                    Write-ChromaHostMessage -Warning -Message 'chroma install -Uninstall is deprecated. Use chroma uninstall.'
                     Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes
                     break
                 }
                 Install-ChromaModule -Json:$Json
             }
             'uninstall' {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes
             }
             'undo' {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 Restore-ChromaTheme -Json:$Json
             }
             'validate' {
-                if (-not $Target) { Stop-Chroma 1 'validate requires a theme file.' }
+                if (-not $Target) { Stop-Chroma 2 'validate requires a theme file.' }
                 Test-ChromaTheme -Path $Target -Json:$Json
             }
-            default { Stop-Chroma 1 "Unknown command '$Command'. Use list, preview, apply, import, install, uninstall, undo, or validate." }
+            default { Stop-Chroma 2 (Get-ChromaUnknownCommandMessage -Command $Command) }
         }
     }
     catch {
@@ -1011,7 +1102,7 @@ function chroma {
             Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json
             return
         }
-        Write-Error -Message $_.Exception.Message -ErrorId ("Chroma" + $code) -ErrorAction Continue
+        Write-ChromaCliError -Message $_.Exception.Message
     }
 }
 
