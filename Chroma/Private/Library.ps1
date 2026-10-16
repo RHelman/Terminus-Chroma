@@ -280,6 +280,17 @@ function Get-ChromaCheckoutTip {
     return 'Chroma is running from a path that is not on PSModulePath. Run .\install.ps1 or chroma install so new tabs can find chroma.'
 }
 
+function Get-ChromaClearTip {
+    param([AllowNull()][string]$PreviousSlug, [AllowNull()][string]$NextTone)
+    if (-not $PreviousSlug -or -not $NextTone) { return '' }
+    $previous = Resolve-ChromaThemeRecord -Slug $PreviousSlug
+    if (-not $previous) { return '' }
+    $previousTone = [string]$previous.Tone
+    if (-not $previousTone) { return '' }
+    if ($previousTone -ceq [string]$NextTone) { return '' }
+    return 'Tip: run cls to clear text drawn in the previous theme''s colors.'
+}
+
 function Get-ChromaUndoModuleWarning {
     if (Test-ChromaModuleOnPath) { return '' }
     $manifest = Get-ChromaModuleManifestPath

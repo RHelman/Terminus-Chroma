@@ -1432,8 +1432,8 @@ Describe 'PSStyle formatting colors' {
         }
         (Get-ChromaPsStyleSgr $doc 'FileInfo.Directory') | Should -Be '1;34'
         (Get-ChromaPsStyleSgr $doc 'Formatting.TableHeader') | Should -Be '1;39'
-        (Get-ChromaPsStyleSgr $doc 'Formatting.Error') | Should -Be '38;2;255;138;120'
-        (Get-ChromaPsStyleSgr $doc 'Formatting.ErrorAccent') | Should -Be '38;2;255;138;120'
+        (Get-ChromaPsStyleSgr $doc 'Formatting.Error') | Should -Be '91'
+        (Get-ChromaPsStyleSgr $doc 'Formatting.ErrorAccent') | Should -Be '91'
         (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
         (Get-ChromaLabStyle 'FileInfo' 'SymbolicLink') | Should -Be ($esc + '[36m')
         (Get-ChromaLabStyle 'FileInfo' 'Executable') | Should -Be ($esc + '[32m')
@@ -1442,8 +1442,8 @@ Describe 'PSStyle formatting colors' {
         (Get-ChromaLabStyle 'Formatting' 'Warning') | Should -Be ($esc + '[33m')
         (Get-ChromaLabStyle 'Formatting' 'Verbose') | Should -Be ($esc + '[36m')
         (Get-ChromaLabStyle 'Formatting' 'Debug') | Should -Be ($esc + '[90m')
-        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[38;2;255;138;120m')
-        (Get-ChromaLabStyle 'Formatting' 'ErrorAccent') | Should -Be ($esc + '[38;2;255;138;120m')
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[91m')
+        (Get-ChromaLabStyle 'Formatting' 'ErrorAccent') | Should -Be ($esc + '[91m')
         (Get-ChromaLabExtension '.zip') | Should -Be $zipBefore
         (Get-ChromaLabExtension '.ps1') | Should -Be $ps1Before
         (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Not -Match 'PSStyle'
@@ -1504,9 +1504,9 @@ Describe 'PSStyle formatting colors' {
         $errBefore = Get-ChromaLabStyle 'Formatting' 'Error'
         $headerBefore = Get-ChromaLabStyle 'Formatting' 'TableHeader'
         chroma apply ember -Json | Out-Null
-        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[38;2;255;138;120m')
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[91m')
         chroma apply cyberpunk -Json | Out-Null
-        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[38;2;255;138;143m')
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[91m')
         (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
         $saved = InModuleScope Chroma {
             $previous = Get-ChromaDictValue (Read-ChromaState) 'psStylePrevious'
@@ -1538,7 +1538,7 @@ Describe 'PSStyle formatting colors' {
         $doc.psStyle.supported | Should -BeTrue
         (Get-ChromaPsStyleSgr $doc 'FileInfo.Directory') | Should -Be '1;34'
         (Get-ChromaPsStyleSgr $doc 'Formatting.TableHeader') | Should -Be '1;39'
-        (Get-ChromaPsStyleSgr $doc 'Formatting.Error') | Should -Be '38;2;255;138;120'
+        (Get-ChromaPsStyleSgr $doc 'Formatting.Error') | Should -Be '91'
         (@($doc.plan) -join "`n") | Should -Match 'PSStyle FileInfo.Directory -> 1;34'
         (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be $dir
         Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
@@ -1565,7 +1565,7 @@ Describe 'PSStyle formatting colors' {
         Reset-ChromaPsStyle
         Import-ChromaSession
         (Get-ChromaLabStyle 'FileInfo' 'Directory') | Should -Be ($esc + '[1;34m')
-        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[38;2;255;138;120m')
+        (Get-ChromaLabStyle 'Formatting' 'Error') | Should -Be ($esc + '[91m')
         InModuleScope Chroma {
             $state = Read-ChromaState
             $state['psStylePrevious'] = $null
@@ -1613,10 +1613,23 @@ Describe 'PSStyle formatting colors' {
             $errorEntry.Target | Should -Not -Match '#'
             $colors['Error'] = '#ABC'
             $short = @(Get-ChromaPsStyleEntries -Document $doc | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
-            $short.Sgr | Should -Be '91'
+            $short.Sgr | Should -Be '38;2;170;187;204'
+            $colors['Error'] = 'not-a-color'
+            $invalid = @(Get-ChromaPsStyleEntries -Document $doc | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
+            $invalid.Sgr | Should -Be '91'
             $ember = Resolve-ChromaThemeRecord -Slug 'ember'
             $emberError = @(Get-ChromaPsStyleEntries -Document $ember.Document | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
-            $emberError.Sgr | Should -Be '38;2;255;138;120'
+            $emberError.Sgr | Should -Be '91'
+            $palette = New-Object System.Collections.Specialized.OrderedDictionary
+            $palette.Add('foreground', '#00FF80')
+            $palette.Add('background', '#010203')
+            $doc.Add('colors', $palette)
+            $colors['Error'] = '#00ff80'
+            $matchedFg = @(Get-ChromaPsStyleEntries -Document $doc | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
+            $matchedFg.Sgr | Should -Be '39'
+            $colors['Error'] = '#010203'
+            $matchedBg = @(Get-ChromaPsStyleEntries -Document $doc | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
+            $matchedBg.Sgr | Should -Be '49'
         }
         if ($PSVersionTable.PSVersion -ge [version]'7.2') {
             $esc = [string][char]27
@@ -1672,7 +1685,7 @@ Describe 'PSStyle formatting colors' {
 
 Describe 'window theme' {
     BeforeAll {
-        $script:WindowScope = 'The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. -CurrentOnly does not limit it.'
+        $script:WindowScope = 'The tab row color applies to every Windows Terminal profile. Use -NoWindowTheme to leave it unchanged.'
         $script:WindowVersion = '1.21.3231.0'
     }
 
@@ -1856,7 +1869,8 @@ Describe 'window theme' {
         $text | Should -Match '"opacity": 100'
 
         $lines = @(chroma apply linen)
-        ($lines -join "`n") | Should -Match ([regex]::Escape($script:WindowScope))
+        $flat = ((@($lines) | ForEach-Object { [string]$_ }) -join ' ') -replace '\s+', ' '
+        $flat | Should -Match ([regex]::Escape($script:WindowScope))
         $linen = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
         $linen | Should -Match '"applicationTheme": "light"'
         $linen | Should -Match '"theme": "Chroma - Linen"'
@@ -2471,8 +2485,8 @@ Describe 'user module install' {
         ($undoInstalled.warnings -join "`n") | Should -Not -Match 'new tabs'
         $undoInstalled.notice | Should -Match 'still available'
         chroma apply ember -Json | Out-Null
-        $textUndo = @(chroma undo) -join "`n"
-        $textUndo | Should -Match 'The theme is removed and chroma is still available in new tabs.'
+        $textUndo = (@(chroma undo) | ForEach-Object { [string]$_ }) -join ' '
+        ($textUndo -replace '\s+', ' ') | Should -Match 'The theme is removed and chroma is still available in new tabs.'
 
         $freshHome = Join-Path $script:Lab 'fresh-home'
         $command = "`$env:PSModulePath = '" + $modules.Replace("'", "''") + "'; `$env:CHROMA_HOME = '" + $freshHome.Replace("'", "''") + "'; Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue; Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue; Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue; chroma list; exit `$LASTEXITCODE"
@@ -3128,5 +3142,253 @@ exit 0
         (@($removed.messages) -join "`n") | Should -Be 'Chroma and its theme are gone. Your terminal is back to how it was.'
         Test-Path -LiteralPath $library | Should -BeFalse
         Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+    }
+}
+
+Describe 'indexed session colors and apply output' {
+    BeforeEach {
+        Reset-ChromaLab
+    }
+
+    It 'emits indexed session colors on Windows PowerShell 5.1 and on pwsh' {
+        # Both CI shells run this test. The sequences are built in the module
+        # with [char]27, so 5.1 and pwsh emit the same codes.
+        $PSVersionTable.PSVersion.Major | Should -BeGreaterOrEqual 5
+        $esc = [string][char]27
+        InModuleScope Chroma {
+            $esc = [string][char]27
+            $palette = New-Object System.Collections.Specialized.OrderedDictionary
+            $palette.Add('black', '#112233')
+            $palette.Add('red', '#ABC')
+            $palette.Add('blue', '#1F4B8E')
+            $palette.Add('brightBlack', '#796c5d')
+            (ConvertTo-ChromaCanonicalHex '#abc') | Should -Be '#AABBCC'
+            (ConvertTo-ChromaCanonicalHex '#AbC') | Should -Be '#AABBCC'
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#aabbcc') | Should -Be ($esc + '[31m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#1f4b8e' -Background) | Should -Be ($esc + '[44m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#796C5D' -Background) | Should -Be ($esc + '[100m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#010203') | Should -Be ($esc + '[38;2;1;2;3m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#010203' -Background) | Should -Be ($esc + '[48;2;1;2;3m')
+            $palette.Add('foreground', '#F1E3D3')
+            $palette.Add('background', '#1a1311')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#f1e3d3') | Should -Be ($esc + '[39m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#1A1311' -Background) | Should -Be ($esc + '[49m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#1A1311') | Should -Be ($esc + '[49m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#1A1311' -Background -Fill) | Should -Be ($esc + '[48;2;26;19;17m')
+
+            $ember = Resolve-ChromaThemeRecord -Slug 'ember'
+            $applied = Get-ChromaPsReadLineAppliedColors -Document $ember.Document
+            $applied.Map['Command'] | Should -Be ($esc + '[34m')
+            $applied.Map['Error'] | Should -Be ($esc + '[91m')
+            $applied.Map['Default'] | Should -Be ($esc + '[39m')
+            $applied.Map['Selection'] | Should -Be ($esc + '[48;2;63;42;30m')
+            $applied.Map['ListPredictionSelected'] | Should -Be ($esc + '[48;2;56;48;44m')
+
+            $linen = Resolve-ChromaThemeRecord -Slug 'linen'
+            Set-ChromaPromptFromDocument $linen.Document
+            $script:ChromaPromptState.Fg | Should -Be ($esc + '[30m')
+            $script:ChromaPromptState.Branch | Should -Be ($esc + '[36m')
+            $linenPrompt = Get-ChromaThemedPromptText
+            $linenPrompt | Should -Match "`n> "
+            $linenPrompt | Should -Match ([regex]::Escape($esc + '[30m') + '[^\x1b]*' + [regex]::Escape("`n> "))
+            $emberPrompt = Resolve-ChromaThemeRecord -Slug 'ember'
+            Set-ChromaPromptFromDocument $emberPrompt.Document
+            $script:ChromaPromptState.Fg | Should -Be ($esc + '[39m')
+            $script:ChromaPromptState.Branch | Should -Be ($esc + '[36m')
+            $emberText = Get-ChromaThemedPromptText
+            $emberText | Should -Match ' > '
+            $emberText | Should -Match ([regex]::Escape($esc + '[39m') + '[^\x1b]* > ')
+            $emberText | Should -Not -Match '38;2;241;227;211'
+        }
+        $session = Get-Content -LiteralPath (Join-Path $script:Repo 'Chroma/Private/Session.ps1') -Raw
+        $session | Should -Match 'Get-ChromaPsReadLineAppliedColors'
+        $session | Should -Match 'Format-ChromaPaletteColor'
+        $session | Should -Match 'selection washes'
+        $display = Get-Content -LiteralPath (Join-Path $script:Repo 'Chroma/Private/Display.ps1') -Raw
+        $display | Should -Match 'Previews stay 24-bit on purpose'
+        $common = Get-Content -LiteralPath (Join-Path $script:Repo 'Chroma/Private/Common.ps1') -Raw
+        $common | Should -Match 'Swatches stay 24-bit on purpose'
+        $esc | Should -Not -BeNullOrEmpty
+    }
+
+    It 'keeps truecolor for an imported theme whose tokens miss the palette' {
+        $path = Join-Path $script:Lab 'arbitrary.tctheme.json'
+        $json = @'
+{
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Arbitrary",
+    "slug": "arbitrary",
+    "author": "Chroma",
+    "version": "1.0.0",
+    "description": "Imported theme with off-palette tokens.",
+    "tone": "dark"
+  },
+  "colors": {
+    "background": "#111111",
+    "foreground": "#EEEEEE",
+    "black": "#222222",
+    "red": "#CC3333",
+    "green": "#33AA55",
+    "yellow": "#CCAA33",
+    "blue": "#3377CC",
+    "purple": "#AA55CC",
+    "cyan": "#33AAAA",
+    "white": "#DDDDDD",
+    "brightBlack": "#555555",
+    "brightRed": "#FF6666",
+    "brightGreen": "#66CC88",
+    "brightYellow": "#EED077",
+    "brightBlue": "#77AAEE",
+    "brightPurple": "#CC88EE",
+    "brightCyan": "#77DDDD",
+    "brightWhite": "#FFFFFF"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "Command": "#010203",
+        "Default": "#EEEEEE",
+        "Error": "#0A0B0C",
+        "Selection": "#445566",
+        "ListPredictionSelected": "#778899"
+      }
+    },
+    "layout": { "preset": "classic" }
+  }
+}
+'@
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($path, $json, $utf8)
+        $imported = chroma import $path -Json | ConvertFrom-Json
+        $imported.ok | Should -BeTrue
+        InModuleScope Chroma {
+            $esc = [string][char]27
+            $record = Resolve-ChromaThemeRecord -Slug 'arbitrary'
+            $applied = Get-ChromaPsReadLineAppliedColors -Document $record.Document
+            $applied.Map['Command'] | Should -Be ($esc + '[38;2;1;2;3m')
+            $applied.Map['Default'] | Should -Be ($esc + '[39m')
+            $applied.Map['Error'] | Should -Be ($esc + '[38;2;10;11;12m')
+            $applied.Map['Selection'] | Should -Be ($esc + '[48;2;68;85;102m')
+            $applied.Map['ListPredictionSelected'] | Should -Be ($esc + '[48;2;119;136;153m')
+            $entries = @(Get-ChromaPsStyleEntries -Document $record.Document | Where-Object { $_.Id -eq 'Formatting.Error' -or $_.Id -eq 'Formatting.ErrorAccent' })
+            @($entries).Count | Should -Be 2
+            foreach ($entry in $entries) {
+                $entry.Sgr | Should -Be '38;2;10;11;12'
+            }
+            Set-ChromaPromptFromDocument $record.Document
+            $script:ChromaPromptState.Fg | Should -Be ($esc + '[39m')
+            $promptText = Get-ChromaThemedPromptText
+            $promptText | Should -Match ' > '
+            $promptText | Should -Match ([regex]::Escape($esc + '[39m') + '[^\x1b]* > ')
+        }
+    }
+
+    It 'suggests cls when apply switches tone and keeps the line out of -Json stdout' {
+        $env:CHROMA_WT_VERSION = '1.21.3231.0'
+        $tip = 'Tip: run cls to clear text drawn in the previous theme''s colors.'
+        $first = @(chroma apply ember)
+        (($first | ForEach-Object { [string]$_ }) -join ' ' -replace '\s+', ' ') | Should -Not -Match 'run cls'
+        $same = chroma apply cyberpunk -Json | ConvertFrom-Json
+        $same.ok | Should -BeTrue
+        $same.PSObject.Properties.Name | Should -Not -Contain 'clearTip'
+        $items = @(chroma apply linen -Json)
+        $items.Count | Should -Be 1
+        $doc = $items[0] | ConvertFrom-Json
+        $doc.clearTip | Should -Be $tip
+        $doc.slug | Should -Be 'linen'
+        $still = @(chroma apply glacier)
+        (($still | ForEach-Object { [string]$_ }) -join ' ' -replace '\s+', ' ') | Should -Not -Match 'run cls'
+        $back = @(chroma apply ember)
+        (($back | ForEach-Object { [string]$_ }) -join ' ' -replace '\s+', ' ') | Should -Match ([regex]::Escape($tip))
+    }
+
+    It 'wraps host messages on words and keeps a command token whole' {
+        InModuleScope Chroma {
+            $warning = 'PSReadLine 2.2.0 or newer is required for prediction colors. Those keys were skipped. Install-Module PSReadLine -Scope CurrentUser -Force'
+            $command = 'Install-Module PSReadLine -Scope CurrentUser -Force'
+            $wrapped = Format-ChromaWordWrap -Text $warning -Width 40 -AtomicTokens
+            $lines = @($wrapped -split "`n")
+            $lines.Count | Should -BeGreaterThan 1
+            @($lines | Where-Object { $_ -eq $command }).Count | Should -Be 1
+            foreach ($line in $lines) {
+                if ($line -eq $command) { continue }
+                $line.Length | Should -BeLessOrEqual 40
+            }
+            $quoted = 'Run `Install-Module PSReadLine -Scope CurrentUser -Force` now'
+            $quotedToken = '`Install-Module PSReadLine -Scope CurrentUser -Force`'
+            $quotedLines = @( (Format-ChromaWordWrap -Text $quoted -Width 24 -AtomicTokens) -split "`n" )
+            @($quotedLines | Where-Object { $_ -eq $quotedToken }).Count | Should -Be 1
+            foreach ($line in $quotedLines) {
+                if ($line -eq $quotedToken) { continue }
+                $line.Length | Should -BeLessOrEqual 24
+            }
+            $moduleLine = "After this, new tabs won't know chroma. Run chroma install first, or Import-Module 'C:\Users\me\Documents\Chroma.psd1' to get it back."
+            $moduleToken = "Import-Module 'C:\Users\me\Documents\Chroma.psd1'"
+            $moduleLines = @((Format-ChromaWordWrap -Text $moduleLine -Width 40 -AtomicTokens) -split "`n")
+            @($moduleLines | Where-Object { $_ -eq $moduleToken }).Count | Should -Be 1
+            (Format-ChromaHostMessage -Text $warning -Width 0) | Should -Be $warning
+            (Format-ChromaHostMessage -Text $warning -Width 49 -Prefix 9) | Should -Be $wrapped
+            (Get-ChromaAnsiSlotCode -Slot 'blue') | Should -Be '34'
+            (Get-ChromaAnsiSlotCode -Slot 'brightBlack' -Background) | Should -Be '100'
+        }
+    }
+
+    It 'treats a bare theme slug as apply and suggests a close miss' {
+        $env:CHROMA_WT_VERSION = '1.21.3231.0'
+        $before = Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH
+        $dry = chroma linen -WhatIf -Json | ConvertFrom-Json
+        $dry.whatIf | Should -BeTrue
+        $dry.slug | Should -Be 'linen'
+        (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $before.Hash
+        $opt = chroma linen -NoWindowTheme -Json | ConvertFrom-Json
+        $opt.ok | Should -BeTrue
+        $opt.slug | Should -Be 'linen'
+        $opt.windowTheme.results.written | Should -BeFalse
+        $env:CHROMA_EDITION = 'Core'
+        Reset-ChromaLab
+        $env:CHROMA_WT_VERSION = '1.21.3231.0'
+        $current = chroma LINEN -CurrentOnly -Force -Json | ConvertFrom-Json
+        $current.ok | Should -BeTrue
+        $current.slug | Should -Be 'linen'
+        (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Match '# chroma:active'
+        (Read-ChromaLabText $env:CHROMA_PROFILE_DESKTOP) | Should -Not -Match '# chroma:active'
+        $miss = chroma linne -Json | ConvertFrom-Json
+        $miss.code | Should -Be 1
+        $miss.error | Should -Match 'Unknown command ''linne'''
+        $miss.error | Should -Match 'Did you mean chroma apply linen\?'
+        $typo = chroma aply -Json | ConvertFrom-Json
+        $typo.code | Should -Be 1
+        $typo.error | Should -Match 'Did you mean chroma apply\?'
+        $typo.error | Should -Not -Match 'chroma apply apply'
+        $shell = (Get-Process -Id $PID).Path
+        $manifest = (Join-Path $script:Repo 'Chroma/Chroma.psd1').Replace("'", "''")
+        $scriptFile = Join-Path $script:Lab ('usage-' + [guid]::NewGuid().ToString('n') + '.ps1')
+        $body = "Import-Module -Name '$manifest' -Force`r`nchroma linne`r`nexit `$LASTEXITCODE`r`n"
+        [System.IO.File]::WriteAllText($scriptFile, $body)
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = $shell
+        $start.Arguments = '-NoProfile -File "' + $scriptFile + '"'
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.CreateNoWindow = $true
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $start
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(60000)) {
+            try { $proc.Kill() } catch { }
+            throw 'usage error process timed out'
+        }
+        [void]$outTask.Wait()
+        [void]$errTask.Wait()
+        $proc.ExitCode | Should -Be 1
+        $errLines = @(([string]$errTask.Result).Trim() -split "`r?`n" | Where-Object { $_.Trim() })
+        $errLines.Count | Should -Be 1
+        $errLines[0] | Should -Match 'Did you mean chroma apply linen\?'
+        $errLines[0] | Should -Not -Match 'CategoryInfo'
+        $errLines[0] | Should -Not -Match 'FullyQualifiedErrorId'
     }
 }

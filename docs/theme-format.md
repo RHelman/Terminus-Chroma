@@ -217,7 +217,7 @@ The theme file has no window-theme field. On apply, when Windows Terminal is 1.1
 
 Each channel is `(from * (100 - percent) + toward * percent + 50) / 100`, using integer division. Ember background `#1A1311` and foreground `#F1E3D3` mix to `#2B2421` at 8% (tab row and inactive tabs) and `#201917` at 3% (tab row of an unfocused window).
 
-The window theme is global. It recolors the tab row for every Windows Terminal profile, including Command Prompt and WSL. `-CurrentOnly` does not limit it. `-NoWindowTheme` skips it.
+The tab row color applies to every Windows Terminal profile. Use `-NoWindowTheme` to leave it unchanged.
 
 Chroma may set `theme` when the key is missing or names a built-in theme: `system`, `light`, `dark`, `legacySystem`, `legacyLight`, or `legacyDark`. A theme the user defined, including a light/dark pair instead of a name, is left unchanged and apply warns. The color scheme is still written. If `themes` already has `Chroma - <metadata.name>` and Chroma did not create that entry, the window theme is skipped with a warning. That does not fail the apply the way a scheme-name collision does. Chroma never replaces a `themes` entry it does not own.
 
@@ -256,7 +256,9 @@ Allowed keys, matching `Set-PSReadLineOption` in PSReadLine 2.2:
 | `ListPrediction` | The list-prediction marker and source name |
 | `ListPredictionSelected` | The selected list-prediction row. Stored as `#RRGGBB`. The module applies it as a background color. |
 
-Every token value in the file is `#RRGGBB`. `Selection` and `ListPredictionSelected` are background colors. The module turns those two hex values into background sequences when it calls `Set-PSReadLineOption`. The other tokens are foreground colors. The theme file never contains an escape sequence.
+Every token value in the file is `#RRGGBB`. `Selection` and `ListPredictionSelected` are background colors. The module turns those hex values into escape sequences when it calls `Set-PSReadLineOption`. The other tokens are foreground colors. The theme file never contains an escape sequence.
+
+When the hex equals one of the 16 palette colors, the comparison is case-insensitive and `#RGB` is expanded to `#RRGGBB`. The sequence is then an indexed SGR code, `30`–`37` or `90`–`97` for foreground and `40`–`47` or `100`–`107` for a background token that hits a slot. A palette slot wins over the default colors. When the hex is not one of those 16 but equals `colors.foreground`, the sequence is `ESC[39m`. When it equals `colors.background`, the sequence is `ESC[49m`. The prompt path and the `>` both use that foreground sequence. `Selection` and `ListPredictionSelected` are fills: a palette hit uses a background index, and a miss stays 24-bit so the wash is not replaced by the terminal background. Any other hex stays 24-bit, including an imported theme whose tokens are not palette colors. Previews and swatches stay 24-bit so they show the file's exact hex. Both Windows PowerShell 5.1 and pwsh emit these sequences. The same map is used for PSStyle `Formatting.Error` and `Formatting.ErrorAccent`.
 
 A foreground token should reuse one of that theme's sixteen ANSI palette colors, or `colors.foreground`, with the same hex (letter case does not matter). The module can then emit a numbered SGR code for the matching slot, so text already on screen follows the new palette when the user switches themes instead of staying on a one-off hex from the previous theme. `Selection` and `ListPredictionSelected` are backgrounds and may stay off the palette. A foreground token that cannot reach 4.5:1 against the terminal background on any palette color or the foreground is an exception, listed in [`tools/design/check.py`](../tools/design/check.py).
 
@@ -295,7 +297,7 @@ The sequences are indexed ANSI colors from fixed module code, built with `[char]
 | `Formatting.Warning` | Yellow `ESC[33m` |
 | `Formatting.Verbose` | Cyan `ESC[36m` |
 | `Formatting.Debug` | Bright black `ESC[90m` |
-| `Formatting.Error` and `Formatting.ErrorAccent` | `prompt.psReadLine.colors.Error` as `ESC[38;2;R;G;Bm`. Bright red `ESC[91m` when that color is absent |
+| `Formatting.Error` and `Formatting.ErrorAccent` | `prompt.psReadLine.colors.Error` through the same palette rule as other tokens (indexed, `ESC[39m`, or `ESC[49m`). Bright red `ESC[91m` when that color is absent or not hex. A hex that matches none of those stays `ESC[38;2;R;G;Bm` |
 
 Apply writes a property only while its current value is still PowerShell's default, or still a sequence Chroma wrote. The originals are stored in Chroma's state and survive a later theme switch. `chroma undo` writes those originals back when the live value is still the one Chroma set. The error sequence is built from the validated `#RRGGBB` digits. Theme text is not interpolated into script.
 
@@ -315,7 +317,7 @@ A later apply replaces that line. It does not add a second one. `chroma undo` (`
 | --- | --- | --- |
 | `chroma list` | `slug`, `name`, `tone`, and the 16 ANSI colors for the swatch | Nothing |
 | `chroma preview <slug>` | `colors`, and `prompt` when choosing sample colors | Nothing |
-| `chroma apply <slug>` | The whole document | `settings.json` (scheme, profile keys, and a global window theme on Windows Terminal 1.16 or newer), `$PROFILE` for every PowerShell edition unless `-CurrentOnly`, current-session PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt. `-CurrentOnly` does not limit the window theme |
+| `chroma apply <slug>` | The whole document | `settings.json` (scheme, profile keys, and a global window theme on Windows Terminal 1.16 or newer), `$PROFILE` for every PowerShell edition unless `-CurrentOnly`, current-session PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt. The tab row color applies to every profile. Use `-NoWindowTheme` to leave it unchanged |
 | `chroma import <file>` | The whole document and `assets/` | The theme library, after validation. Fails when the slug exists unless `-Force` |
 | `chroma undo` | The record of keys Chroma wrote, and the post-apply hash | Reverts only those keys, the profile region, the previous session colors, and the recorded PSStyle values |
 | `Test-ChromaTheme` | The document | Nothing |

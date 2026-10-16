@@ -395,7 +395,7 @@ function Install-ChromaModule {
             Write-Output (ConvertTo-ChromaResultJson $payload)
             return
         }
-        if ($changed.Count -gt 0) { Write-Output 'Chroma was removed from the user module folders.' }
+        if ($changed.Count -gt 0) { Write-ChromaHostMessage -Message 'Chroma was removed from the user module folders.' }
         return
     }
     $skipped = New-Object System.Collections.Generic.List[string]
@@ -466,7 +466,7 @@ function Install-ChromaModule {
         return
     }
     foreach ($line in @($lines)) {
-        if ($line) { Write-Output $line }
+        if ($line) { Write-ChromaHostMessage -Message $line }
     }
 }
 
@@ -641,7 +641,7 @@ function Uninstall-ChromaModule {
             return
         }
         foreach ($planLine in @($plan)) {
-            if ($planLine) { Write-Output ('What if: ' + $planLine) }
+            if ($planLine) { Write-ChromaHostMessage -Message ('What if: ' + $planLine) }
         }
         return
     }
@@ -707,6 +707,6 @@ function Uninstall-ChromaModule {
         return
     }
     foreach ($line in @($lines)) {
-        if ($line) { Write-Output $line }
+        if ($line) { Write-ChromaHostMessage -Message $line }
     }
 }

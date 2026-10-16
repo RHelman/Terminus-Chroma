@@ -55,6 +55,17 @@ function Stop-Chroma {
     throw $record
 }
 
+function Write-ChromaCliError {
+    param([Parameter(Mandatory = $true)][string]$Message)
+    # Write-Error on Windows PowerShell 5.1 appends CategoryInfo and
+    # FullyQualifiedErrorId. The CLI should print one line, as pwsh 7 does.
+    if ($Host -and $Host.UI) {
+        $Host.UI.WriteErrorLine($Message)
+        return
+    }
+    [Console]::Error.WriteLine($Message)
+}
+
 function Get-ChromaErrorCode {
     param($ErrorRecord)
     $ex = $ErrorRecord.Exception
@@ -215,6 +226,96 @@ function Format-ChromaBackground {
     return ([string][char]27) + '[48;2;' + $c.R + ';' + $c.G + ';' + $c.B + 'm'
 }
 
+function ConvertTo-ChromaCanonicalHex {
+    param([AllowNull()][string]$Hex)
+    if ([string]::IsNullOrWhiteSpace($Hex)) { return '' }
+    $h = $Hex.Trim()
+    if ($h -notmatch '^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$') { return '' }
+    if ($h.Length -eq 4) {
+        $chars = $h.Substring(1).ToCharArray()
+        $h = '#' + $chars[0] + $chars[0] + $chars[1] + $chars[1] + $chars[2] + $chars[2]
+    }
+    return $h.ToUpperInvariant()
+}
+
+function Get-ChromaAnsiSlotCode {
+    param(
+        [Parameter(Mandatory = $true)][string]$Slot,
+        [switch]$Background
+    )
+    # Same 16-color order PSStyle uses: 30-37 / 90-97, and 40-47 / 100-107.
+    $index = 0
+    foreach ($name in $script:ChromaAnsiKeys) {
+        if ($name -ceq $Slot) {
+            if ($Background) {
+                if ($index -lt 8) { return [string](40 + $index) }
+                return [string](100 + $index - 8)
+            }
+            if ($index -lt 8) { return [string](30 + $index) }
+            return [string](90 + $index - 8)
+        }
+        $index++
+    }
+    return ''
+}
+
+function Get-ChromaTrueColorBody {
+    param(
+        [string]$Hex,
+        [switch]$Background
+    )
+    $c = ConvertTo-ChromaRgb $Hex
+    $channel = '38'
+    if ($Background) { $channel = '48' }
+    return ($channel + ';2;' + $c.R + ';' + $c.G + ';' + $c.B)
+}
+
+function Get-ChromaPaletteSgr {
+    param(
+        $Palette,
+        [string]$Hex,
+        [switch]$Background,
+        [switch]$Fill
+    )
+    # A 16-color slot wins, so a foreground that is also black stays 30 rather than 39.
+    $wanted = ConvertTo-ChromaCanonicalHex $Hex
+    if ($wanted -and $Palette) {
+        foreach ($name in $script:ChromaAnsiKeys) {
+            $slotHex = ConvertTo-ChromaCanonicalHex ([string](Get-ChromaDictValue $Palette $name))
+            if ($slotHex -and ($slotHex -ceq $wanted)) {
+                $code = Get-ChromaAnsiSlotCode -Slot $name -Background:$Background
+                if ($code) { return $code }
+            }
+        }
+        # Fills skip 39 and 49. See Get-ChromaPsReadLineAppliedColors.
+        if (-not $Fill) {
+            $fgHex = ConvertTo-ChromaCanonicalHex ([string](Get-ChromaDictValue $Palette 'foreground'))
+            $bgHex = ConvertTo-ChromaCanonicalHex ([string](Get-ChromaDictValue $Palette 'background'))
+            $isForeground = [bool]($fgHex -and ($fgHex -ceq $wanted))
+            $isBackground = [bool]($bgHex -and ($bgHex -ceq $wanted))
+            if ($Background) {
+                if ($isBackground) { return '49' }
+                if ($isForeground) { return '39' }
+            }
+            else {
+                if ($isForeground) { return '39' }
+                if ($isBackground) { return '49' }
+            }
+        }
+    }
+    return (Get-ChromaTrueColorBody -Hex $Hex -Background:$Background)
+}
+
+function Format-ChromaPaletteColor {
+    param(
+        $Palette,
+        [string]$Hex,
+        [switch]$Background,
+        [switch]$Fill
+    )
+    return (Get-ChromaAnsiSequence (Get-ChromaPaletteSgr -Palette $Palette -Hex $Hex -Background:$Background -Fill:$Fill))
+}
+
 function Get-ChromaRelativeLuminance {
     param($Rgb)
     $weights = @(0.2126, 0.7152, 0.0722)
@@ -264,6 +365,8 @@ function Format-ChromaSwatch {
         [switch]$Plain,
         [string]$RestoreBackground
     )
+    # Swatches stay 24-bit on purpose. A chip shows the theme file's exact hex,
+    # not the terminal's current palette slot.
     $esc = [string][char]27
     $tickChar = [string][char]0x258C
     $sb = New-Object System.Text.StringBuilder

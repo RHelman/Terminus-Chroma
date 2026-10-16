@@ -27,6 +27,83 @@ function Get-ChromaWindowWidth {
     return 80
 }
 
+function Get-ChromaHostWidth {
+    # Zero means the host did not report a width. Callers then leave text unwrapped.
+    try {
+        $size = $Host.UI.RawUI.WindowSize
+        if ($null -eq $size) { return 0 }
+        $width = [int]$size.Width
+        if ($width -gt 0) { return $width }
+    }
+    catch { }
+    return 0
+}
+
+function Test-ChromaCommandHead {
+    param([string]$Word)
+    if (-not $Word) { return $false }
+    return $Word -match '^[A-Za-z][A-Za-z0-9]*-[A-Za-z][A-Za-z0-9]*$'
+}
+
+function Get-ChromaMessageTokens {
+    param([AllowNull()][string]$Text)
+    $tokens = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrEmpty($Text)) { return @() }
+    $tick = [char]96
+    $raw = New-Object System.Collections.Generic.List[string]
+    $i = 0
+    $n = $Text.Length
+    while ($i -lt $n) {
+        if ($Text[$i] -eq ' ') { $i++; continue }
+        if ($Text[$i] -eq $tick) {
+            $end = $Text.IndexOf($tick, $i + 1)
+            if ($end -lt 0) { $end = $n - 1 }
+            $raw.Add($Text.Substring($i, $end - $i + 1))
+            $i = $end + 1
+            continue
+        }
+        $start = $i
+        while ($i -lt $n -and $Text[$i] -ne ' ' -and $Text[$i] -ne $tick) { $i++ }
+        $raw.Add($Text.Substring($start, $i - $start))
+    }
+    $index = 0
+    while ($index -lt $raw.Count) {
+        $word = [string]$raw[$index]
+        $quoted = ($word.Length -gt 0 -and $word[0] -eq $tick)
+        if ($quoted -or -not (Test-ChromaCommandHead $word)) {
+            $tokens.Add($word)
+            $index++
+            continue
+        }
+        $parts = New-Object System.Collections.Generic.List[string]
+        $parts.Add($word)
+        $index++
+        $expectValue = $false
+        while ($index -lt $raw.Count) {
+            $next = [string]$raw[$index]
+            if ($next.Length -gt 0 -and $next[0] -eq $tick) { break }
+            if ($next.StartsWith('-')) {
+                $parts.Add($next)
+                $expectValue = $true
+                $index++
+                continue
+            }
+            $keep = $false
+            if ($expectValue) { $keep = $true }
+            elseif ($next -cmatch '^[A-Z]') { $keep = $true }
+            elseif ($next -match '^(\.[\\/]|[A-Za-z]:\\)') { $keep = $true }
+            elseif ($next.StartsWith("'") -or $next.StartsWith('"')) { $keep = $true }
+            if (-not $keep) { break }
+            if ($next -match '[.!?]$' -and $next -notmatch '\.(ps1|psd1|psm1|exe)$') { break }
+            $parts.Add($next)
+            $expectValue = $false
+            $index++
+        }
+        $tokens.Add([string]::Join(' ', $parts.ToArray()))
+    }
+    return @($tokens.ToArray())
+}
+
 function Get-ChromaActiveSlug {
     $path = Get-ChromaStatePath
     if (-not (Test-Path -LiteralPath $path)) { return '' }
@@ -133,6 +210,8 @@ function Format-ChromaPaintedLine {
         [int]$Width = 80
     )
     if ($Width -lt 2) { $Width = 2 }
+    # Previews stay 24-bit on purpose, same as the swatch. The sample shows the
+    # theme file's exact hex, so it does not follow the terminal's palette slots.
     # Keep each piece narrower than the window so erase-in-line stays on that row.
     $limit = $Width - 1
     $cells = New-Object System.Collections.Generic.List[object]
@@ -214,7 +293,7 @@ function Get-ChromaColoredSwatchCells {
 }
 
 function Format-ChromaWordWrap {
-    param([string]$Text, [int]$Width, [int]$Indent = 0)
+    param([string]$Text, [int]$Width, [int]$Indent = 0, [switch]$AtomicTokens)
     if ($Width -lt 1) { $Width = 80 }
     if ($Indent -lt 0) { $Indent = 0 }
     if ($Indent -ge $Width) { $Indent = 0 }
@@ -224,7 +303,9 @@ function Format-ChromaWordWrap {
     if ($room -lt 1) { $room = $Width }
     $lines = New-Object System.Collections.Generic.List[string]
     $current = $pad
-    foreach ($word in @($Text -split ' ')) {
+    $words = @($Text -split ' ')
+    if ($AtomicTokens) { $words = @(Get-ChromaMessageTokens $Text) }
+    foreach ($word in $words) {
         if (-not $word) { continue }
         $candidate = $current
         if ($current.Length -gt $Indent) { $candidate = $current + ' ' + $word }
@@ -237,6 +318,16 @@ function Format-ChromaWordWrap {
             [void]$lines.Add($current)
             $current = $pad
         }
+        if ($AtomicTokens) {
+            # A command or backticked token longer than the width stays whole, on its own line.
+            if ($word.Length -gt $room) {
+                [void]$lines.Add($pad + $word)
+                $current = $pad
+                continue
+            }
+            $current = $pad + $word
+            continue
+        }
         $rest = $word
         while ($rest.Length -gt $room) {
             [void]$lines.Add($pad + $rest.Substring(0, $room))
@@ -246,6 +337,43 @@ function Format-ChromaWordWrap {
     }
     if ($current.Length -gt $Indent -or $lines.Count -eq 0) { [void]$lines.Add($current) }
     return ([string]::Join("`n", $lines.ToArray()))
+}
+
+function Format-ChromaHostMessage {
+    param(
+        [AllowNull()][string]$Text,
+        [int]$Width = -1,
+        [int]$Prefix = 0
+    )
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    if ($Width -lt 0) { $Width = Get-ChromaHostWidth }
+    if ($Width -lt 1) { return $Text }
+    if ($Prefix -lt 0) { $Prefix = 0 }
+    $room = $Width - $Prefix
+    if ($room -lt 1) { return $Text }
+    return (Format-ChromaWordWrap -Text $Text -Width $room -AtomicTokens)
+}
+
+function Write-ChromaHostMessage {
+    param(
+        [AllowNull()][string]$Message,
+        [switch]$Warning,
+        [switch]$HostOnly
+    )
+    if ([string]::IsNullOrEmpty($Message)) { return }
+    # Write-Warning prints "WARNING: " before the text. Leave room for that prefix.
+    $prefix = 0
+    if ($Warning) { $prefix = 9 }
+    $text = Format-ChromaHostMessage -Text $Message -Prefix $prefix
+    if ($Warning) {
+        Write-Warning $text
+        return
+    }
+    if ($HostOnly) {
+        Write-Host $text
+        return
+    }
+    Write-Output $text
 }
 
 function Format-ChromaThemeLine {

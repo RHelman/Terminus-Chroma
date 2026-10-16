@@ -29,16 +29,10 @@ function Get-ChromaPsStyleErrorSgr {
     $hex = Get-ChromaDictValue $colors 'Error'
     if (-not $hex) { return $fallback }
     $text = [string]$hex
-    # Six-digit hex only. The digits become integers; the theme string is not concatenated into the sequence.
-    if ($text -notmatch '^#[0-9A-Fa-f]{6}$') { return $fallback }
-    try {
-        $rgb = ConvertTo-ChromaRgb $text
-    }
-    catch {
-        return $fallback
-    }
-    $culture = [Globalization.CultureInfo]::InvariantCulture
-    return ('38;2;' + $rgb.R.ToString($culture) + ';' + $rgb.G.ToString($culture) + ';' + $rgb.B.ToString($culture))
+    # #RGB and #RRGGBB only. The digits become integers; the theme string is not concatenated into the sequence.
+    if ($text -notmatch '^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$') { return $fallback }
+    $palette = Get-ChromaDictValue $Document 'colors'
+    return (Get-ChromaPaletteSgr -Palette $palette -Hex $text)
 }
 
 function Get-ChromaPsStyleEntries {
@@ -46,17 +40,23 @@ function Get-ChromaPsStyleEntries {
     $errorSgr = Get-ChromaPsStyleErrorSgr $Document
     # FileInfo.Extension is intentionally absent. v1 leaves extension colors alone.
     # Defaults are the sequences PowerShell 7.2+ stores on these properties.
+    # Indexed slots come from Get-ChromaAnsiSlotCode, shared with session colors.
+    $blue = Get-ChromaAnsiSlotCode -Slot 'blue'
+    $green = Get-ChromaAnsiSlotCode -Slot 'green'
+    $yellow = Get-ChromaAnsiSlotCode -Slot 'yellow'
+    $cyan = Get-ChromaAnsiSlotCode -Slot 'cyan'
+    $brightBlack = Get-ChromaAnsiSlotCode -Slot 'brightBlack'
     $rows = @(
-        @{ Id = 'FileInfo.Directory'; Group = 'FileInfo'; Name = 'Directory'; Default = '44;1'; Sgr = '1;34' },
-        @{ Id = 'FileInfo.SymbolicLink'; Group = 'FileInfo'; Name = 'SymbolicLink'; Default = '36;1'; Sgr = '36' },
-        @{ Id = 'FileInfo.Executable'; Group = 'FileInfo'; Name = 'Executable'; Default = '32;1'; Sgr = '32' },
+        @{ Id = 'FileInfo.Directory'; Group = 'FileInfo'; Name = 'Directory'; Default = '44;1'; Sgr = ('1;' + $blue) },
+        @{ Id = 'FileInfo.SymbolicLink'; Group = 'FileInfo'; Name = 'SymbolicLink'; Default = '36;1'; Sgr = $cyan },
+        @{ Id = 'FileInfo.Executable'; Group = 'FileInfo'; Name = 'Executable'; Default = '32;1'; Sgr = $green },
         @{ Id = 'Formatting.TableHeader'; Group = 'Formatting'; Name = 'TableHeader'; Default = '32;1'; Sgr = '1;39' },
-        @{ Id = 'Formatting.FormatAccent'; Group = 'Formatting'; Name = 'FormatAccent'; Default = '32;1'; Sgr = '1;34' },
-        @{ Id = 'Formatting.Warning'; Group = 'Formatting'; Name = 'Warning'; Default = '33;1'; Sgr = '33' },
+        @{ Id = 'Formatting.FormatAccent'; Group = 'Formatting'; Name = 'FormatAccent'; Default = '32;1'; Sgr = ('1;' + $blue) },
+        @{ Id = 'Formatting.Warning'; Group = 'Formatting'; Name = 'Warning'; Default = '33;1'; Sgr = $yellow },
         @{ Id = 'Formatting.Error'; Group = 'Formatting'; Name = 'Error'; Default = '31;1'; Sgr = $errorSgr },
         @{ Id = 'Formatting.ErrorAccent'; Group = 'Formatting'; Name = 'ErrorAccent'; Default = '36;1'; Sgr = $errorSgr },
-        @{ Id = 'Formatting.Verbose'; Group = 'Formatting'; Name = 'Verbose'; Default = '33;1'; Sgr = '36' },
-        @{ Id = 'Formatting.Debug'; Group = 'Formatting'; Name = 'Debug'; Default = '33;1'; Sgr = '90' }
+        @{ Id = 'Formatting.Verbose'; Group = 'Formatting'; Name = 'Verbose'; Default = '33;1'; Sgr = $cyan },
+        @{ Id = 'Formatting.Debug'; Group = 'Formatting'; Name = 'Debug'; Default = '33;1'; Sgr = $brightBlack }
     )
     foreach ($row in $rows) {
         $sgr = [string]$row.Sgr
