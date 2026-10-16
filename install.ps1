@@ -21,7 +21,7 @@ Import-Module -Name $manifest -Force
 $moduleRoot = Join-Path $PSScriptRoot 'Chroma'
 try {
     if ($Uninstall) {
-        Uninstall-ChromaModule -RemoveThemes:$RemoveThemes
+        Uninstall-ChromaModule -RemoveThemes:$RemoveThemes -FromInstallScript
     }
     else {
         Install-ChromaModule -SourceRoot $moduleRoot -ContentRoot $PSScriptRoot

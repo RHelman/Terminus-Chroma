@@ -107,33 +107,6 @@ if (-not $skipXaml) {
     }
 }
 
-function Stop-ChromaPinnedTerminalProcesses {
-    # 0x80073D02: the package is in use. -ForceApplicationShutdown is not enough
-    # when Windows Terminal 1.23 is already running on the runner.
-    Write-Host 'Stopping Windows Terminal processes so the 1.24 package can replace the one in use.'
-    foreach ($name in @('WindowsTerminal', 'OpenConsole')) {
-        foreach ($proc in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
-            try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop } catch { }
-        }
-    }
-    $packages = @()
-    try { $packages = @(Get-AppxPackage -Name 'Microsoft.WindowsTerminal' -ErrorAction SilentlyContinue) } catch { $packages = @() }
-    foreach ($package in @($packages)) {
-        if (-not $package) { continue }
-        $root = [string]$package.InstallLocation
-        if (-not $root) { continue }
-        foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
-            $procPath = ''
-            try { $procPath = [string]$proc.Path } catch { $procPath = '' }
-            if (-not $procPath) { continue }
-            $under = $false
-            try { $under = $procPath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) } catch { $under = $false }
-            if (-not $under) { continue }
-            try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop } catch { }
-        }
-    }
-}
-
 function Add-ChromaPinnedTerminalBundle {
     param(
         [string]$BundlePath,
@@ -172,7 +145,6 @@ try {
     }
     if (-not $skipVclibs) { Add-AppxPackage -Path $vclibs }
     if (-not $skipXaml) { Add-AppxPackage -Path $xaml }
-    Stop-ChromaPinnedTerminalProcesses
     $attempt = 0
     while ($attempt -lt 3) {
         $attempt++
@@ -185,8 +157,7 @@ try {
             $installError = [string]$_.Exception.Message
             $inUse = $installError -match '80073[Dd]02'
             if (-not $inUse -or $attempt -ge 3) { break }
-            Write-Host 'Add-AppxPackage failed because the package is in use. Stopping Windows Terminal and retrying.'
-            Stop-ChromaPinnedTerminalProcesses
+            Write-Host 'Add-AppxPackage failed because the package is in use. Retrying with -ForceApplicationShutdown.'
             Start-Sleep -Seconds 2
         }
     }
@@ -209,6 +180,8 @@ Write-Host "Installed $($package.PackageFullName)"
 $moduleRoot = Split-Path -Parent $PSScriptRoot
 Import-Module (Join-Path $moduleRoot 'Chroma/Chroma.psd1') -Force
 $module = Get-Module Chroma
+# This path only selects stable, preview, or unpackaged. It does not need to
+# exist. Registry detection reads the package version, not this file.
 $settings = 'C:\Users\Public\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
 $detected = & $module { param($SettingsPath) Get-ChromaWindowsTerminalVersion -SettingsPath $SettingsPath } $settings
 $detectedVersion = ''
@@ -222,7 +195,9 @@ if ($detected) {
 if ($detectedStatus -ne 'supported' -or $detectedSource -ne 'registry' -or $detectedVersion -notlike '1.24*') {
     $detail = "Detection reported status '$detectedStatus' source '$detectedSource' version '$detectedVersion'. Expected registry version 1.24."
     if ($installError) { $detail = $detail + ' Install failed: ' + $installError }
-    throw $detail
+    Write-Host $detail
+    Write-Host 'Windows Terminal 1.24 is not installed. The registered package was left as-is.'
+    exit 1
 }
 Write-Host "PASS detection $detectedVersion"
 exit 0

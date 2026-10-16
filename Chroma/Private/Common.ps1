@@ -56,12 +56,42 @@ function Stop-Chroma {
 }
 
 function Write-ChromaCliError {
-    param([Parameter(Mandatory = $true)][string]$Message)
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        $Cmdlet
+    )
+    # PowerShell 7 ConciseView prints "<command>: <message>". Written from the
+    # chroma command, a one-line call renders as "chroma: <message>" and nothing
+    # else. The record itself keeps the unprefixed message so the command name
+    # is not repeated. $ErrorView is never changed. 2>$null still silences the
+    # record and 2>&1 still captures it. ErrorActionPreference is set to
+    # Continue only for the write, then restored, so a Stop preference does not
+    # turn this into a terminating error.
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and $Cmdlet) {
+        $body = $Message
+        if ($body.StartsWith('chroma:')) {
+            $body = $body.Substring(7)
+            if ($body.StartsWith(' ')) { $body = $body.Substring(1) }
+        }
+        $ex = New-Object System.Exception $body
+        $record = New-Object System.Management.Automation.ErrorRecord(
+            $ex,
+            'ChromaCli',
+            ([System.Management.Automation.ErrorCategory]::NotSpecified),
+            $null
+        )
+        $savedAction = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $Cmdlet.WriteError($record)
+        }
+        finally {
+            $ErrorActionPreference = $savedAction
+        }
+        return
+    }
     $text = $Message
     if ($text -notlike 'chroma:*') { $text = 'chroma: ' + $text }
-    # PowerShell 7 writes a non-terminating error, so 2>$null silences it and
-    # 2>&1 captures it. -ErrorAction Continue keeps that true when the caller
-    # set ErrorActionPreference to Stop.
     if ($PSVersionTable.PSVersion.Major -ge 6) {
         Write-Error -Message $text -ErrorAction Continue
         return

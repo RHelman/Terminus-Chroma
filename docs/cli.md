@@ -42,7 +42,7 @@ A theme slug in place of a command applies that theme. `chroma linen` is `chroma
 
 `-WhatIf` on an unknown slug, a schema failure, or a scheme name Chroma does not own still returns that error code. It does not turn a bad request into success.
 
-Direct cmdlets (`Set-ChromaTheme`, `Import-ChromaTheme`, `Restore-ChromaTheme`, `Test-ChromaTheme`) throw a terminating error on failure. `chroma` catches that error, sets `$LASTEXITCODE`, and writes a non-terminating error prefixed with `chroma:`. On PowerShell 7 that error is `Write-Error`, so `2>$null` silences it and `2>&1` captures it. On Windows PowerShell 5.1, `Write-Error` appends `CategoryInfo` and `FullyQualifiedErrorId`, so Chroma writes one line to the host error output instead. Exit codes are unchanged. With `-Json`, `chroma` writes the error document and does not write to the error stream.
+Direct cmdlets (`Set-ChromaTheme`, `Import-ChromaTheme`, `Restore-ChromaTheme`, `Test-ChromaTheme`) throw a terminating error on failure. `chroma` catches that error, sets `$LASTEXITCODE`, and writes a non-terminating error. On PowerShell 7 the error is written from the `chroma` command, so the default ConciseView renders one line, `chroma: <message>`, for a command typed on one line. `$ErrorView` is left as the session set it. `2>$null` silences that error and `2>&1` captures the error record. On Windows PowerShell 5.1, an error-stream record appends `CategoryInfo` and `FullyQualifiedErrorId`, so Chroma writes one `chroma: <message>` line to the host error output instead. Exit codes are unchanged. With `-Json`, `chroma` writes the error document and does not write to the error stream.
 
 ## Exit codes
 

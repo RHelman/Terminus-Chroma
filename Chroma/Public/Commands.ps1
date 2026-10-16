@@ -604,7 +604,12 @@ function Update-ChromaRecordedFileHash {
     foreach ($file in @(Get-ChromaDictValue $State 'files')) {
         if ($null -eq $file) { continue }
         $filePath = [string](Get-ChromaDictValue $file 'path')
-        if ($filePath -cne $Path) { continue }
+        # Windows paths compare case-insensitively. Other platforms keep the
+        # recorded casing, so a case-only change still refreshes the hash there.
+        if ($env:OS -eq 'Windows_NT') {
+            if ($filePath -ne $Path) { continue }
+        }
+        elseif ($filePath -cne $Path) { continue }
         if ($file -is [System.Collections.IDictionary]) {
             $file['hash'] = $hash
             $updated = $true
@@ -1040,7 +1045,7 @@ function chroma {
                 return
             }
             $help | ForEach-Object { Write-Output $_ }
-            Write-ChromaCliError -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.'
+            Write-ChromaCliError -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Cmdlet $PSCmdlet
             return
         }
         $global:LASTEXITCODE = 0
@@ -1125,7 +1130,7 @@ function chroma {
             Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json
             return
         }
-        Write-ChromaCliError -Message $_.Exception.Message
+        Write-ChromaCliError -Message $_.Exception.Message -Cmdlet $PSCmdlet
     }
 }
 
