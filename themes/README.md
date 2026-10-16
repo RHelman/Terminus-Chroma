@@ -8,6 +8,7 @@ Every theme passes `check-jsonschema` 0.38.2 against [`schema/theme.schema.json`
 
 - foreground >= 7:1; red, green, yellow, blue, purple, cyan and bright variants >= 4.5:1 (plus `white` on dark, `black` on light). `black` on dark themes and `white` on light themes stay exempt; they are background slots
 - brightBlack >= 4.5:1. Comment, InlinePrediction, and ContinuationPrompt also require 4.5:1 against the terminal background, the same bar as every other PSReadLine text token
+- each PSReadLine foreground token equals one of the 16 ANSI palette colors or `colors.foreground`, so a numbered SGR can recolor text already on screen. `Selection` and `ListPredictionSelected` may stay off the palette. A token that cannot clear 4.5:1 on any of those colors is listed in `PALETTE_TOKEN_EXCEPTIONS` in [`tools/design/check.py`](../tools/design/check.py)
 - PSReadLine `Selection` and `ListPredictionSelected` are BACKGROUND colors: >= 1.3:1 from the terminal background, with the foreground and every main token >= 4.5:1 on them. Muted tokens on those backgrounds are advisory at 3:1
 - terminal `selectionBackground` keeps the foreground >= 4.5:1; cursor >= 3:1
 - window tab row: the active tab (terminal background) against the row mixed 8% toward the foreground is >= 1.15:1, and that same 8% mix is the inactive-tab color, so an active tab against an inactive tab is also >= 1.15:1. Tab text on the row is >= 4.5:1. Tab text is `#000000` when `metadata.tone` is light and `#FFFFFF` when it is dark, matching Windows Terminal `Tab.cpp`
@@ -20,8 +21,8 @@ Every theme passes `check-jsonschema` 0.38.2 against [`schema/theme.schema.json`
 | Moss | `moss` | dark | `#171C17` | `#D8DCCD` | 12.38 | 5.53 (red) | 4.51 | `#2D3528` 1.36 / 9.11 / 4.96 | `#2D373A` 1.42 / 8.75 / 4.76 |
 | Neon Arcade | `neon-arcade` | dark | `#0E0B1A` | `#F0EAFF` | 16.57 | 5.97 (red) | 4.53 | `#431A44` 1.36 / 12.19 / 5.01 | `#1D2D4C` 1.42 / 11.70 / 4.81 |
 | Cyberpunk | `cyberpunk` | dark | `#0A0C13` | `#D9E0EA` | 14.70 | 5.97 (red) | 4.52 | `#421D38` 1.36 / 10.79 / 4.58 | `#102F36` 1.38 / 10.66 / 4.52 |
-| Linen | `linen` | light | `#F6F0E6` | `#2E2620` | 13.10 | 4.71 (brightYellow) | 4.50 | `#E7CBBA` 1.36 / 9.65 / 4.66 | `#DCCCAC` 1.40 / 9.39 / 4.53 |
-| Glacier | `glacier` | light | `#F2F7FA` | `#1A2733` | 14.08 | 4.70 (brightCyan) | 4.52 | `#C1D8ED` 1.36 / 10.36 / 4.64 | `#C1D5E6` 1.40 / 10.08 / 4.51 |
+| Linen | `linen` | light | `#F6F0E6` | `#2E2620` | 13.10 | 4.71 (brightYellow) | 4.50 | `#E7CBBA` 1.36 / 9.65 / 5.54 | `#DCCCAC` 1.40 / 9.39 / 5.39 |
+| Glacier | `glacier` | light | `#F2F7FA` | `#1A2733` | 14.08 | 4.70 (brightCyan) | 4.52 | `#C1D8ED` 1.36 / 10.36 / 5.52 | `#C1D5E6` 1.40 / 10.08 / 5.37 |
 
 ## Ember (`ember`)
 
@@ -137,6 +138,6 @@ Crisp, cool near-white with slate ink and clear ice-blue accents.
 
 ## Notes
 
-- Dark themes use `brightRed` for the PSReadLine `Error` token (plain `red` is too close to 4.5:1 to survive a 1.3:1 selection background). Light themes use darker cuts of the bright hues for Variable, Type, Operator, Member and Emphasis.
+- Dark themes use `brightRed` for the PSReadLine `Error` token (plain `red` is too close to 4.5:1 to survive a 1.3:1 selection background). On Linen and Glacier, Emphasis, Operator, Variable, Type, and Member use the normal hue slot (`yellow`, `blue`, `red`, `purple`, `cyan`). The bright slots of those hues stay above 4.5:1 on the terminal background, but they fall under 4.5:1 on the selection backgrounds, so they cannot be main-token colors.
 - Harbor Night keeps its original `Selection` background `#1E2A40` (exactly 1.30:1). brightBlack comments are 3.48:1 on that selection and 3.37:1 on `ListPredictionSelected`. The 3:1 figure for muted tokens on a selection background is advisory.
 - No background images on the starter themes. Harbor Night still ships `examples/assets/harbor-glow.png`. Contrast checks live in [`tools/design/check.py`](../tools/design/check.py). CI runs that checker on every bundled theme and example. Preview rendering is not part of CI.

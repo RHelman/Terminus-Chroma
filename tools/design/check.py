@@ -3,6 +3,8 @@
 The bars are WCAG 2.x contrast against the terminal background, plus CIELAB
 distance so neighboring ANSI colors stay separable. Deuteranopia and
 protanopia distances use the Machado 2009 matrices at severity 1.0.
+Foreground PSReadLine colors must equal a palette slot or colors.foreground,
+unless the token is listed in PALETTE_TOKEN_EXCEPTIONS.
 """
 
 from __future__ import annotations
@@ -36,6 +38,33 @@ HUES = ["red", "green", "yellow", "blue", "purple", "cyan"]
 # The module emits these two as background escapes, not as foreground text.
 BG_TOKENS = ("Selection", "ListPredictionSelected")
 
+# Foreground tokens must equal one of these slots, or colors.foreground, so a
+# numbered SGR can recolor text that is already on screen when the theme changes.
+PALETTE_SLOTS = (
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "purple",
+    "cyan",
+    "white",
+    "brightBlack",
+    "brightRed",
+    "brightGreen",
+    "brightYellow",
+    "brightBlue",
+    "brightPurple",
+    "brightCyan",
+    "brightWhite",
+)
+
+# (slug, token) pairs that cannot reach 4.5:1 against the terminal background
+# on any palette slot or on colors.foreground. Those tokens keep a one-off hex.
+# Background tokens are not listed. The set is empty: every checked foreground
+# token already lands on a palette color or the foreground.
+PALETTE_TOKEN_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset()
+
 # Usually painted with brightBlack. They must clear the same 4.5:1 bar as
 # that slot, or a theme could hide a low-contrast comment color in the token.
 MUTED_TOKENS = ("Comment", "InlinePrediction", "ContinuationPrompt")
@@ -60,11 +89,17 @@ MAIN_TOKENS = (
 WARN: list[str] = []
 
 
-def rgb(hex_color: str) -> tuple[float, float, float]:
-    """Expand #RGB or #RRGGBB into sRGB channels in 0..1."""
+def canonical_hex(hex_color: str) -> str:
+    """#RGB or #RRGGBB as uppercase #RRGGBB. Letter case does not matter."""
     text = hex_color.lstrip("#")
     if len(text) == 3:
         text = "".join(character * 2 for character in text)
+    return "#" + text.upper()
+
+
+def rgb(hex_color: str) -> tuple[float, float, float]:
+    """Expand #RGB or #RRGGBB into sRGB channels in 0..1."""
+    text = canonical_hex(hex_color).lstrip("#")
     return tuple(int(text[index : index + 2], 16) / 255 for index in (0, 2, 4))
 
 
@@ -183,6 +218,9 @@ def check(doc: dict) -> tuple[list[str], dict]:
     tokens = doc.get("prompt", {}).get("psReadLine", {}).get("colors", {})
     numbers["tok"] = {}
     numbers["bgtok"] = {}
+    slug = doc["metadata"]["slug"]
+    allowed = {canonical_hex(colors[slot]) for slot in PALETTE_SLOTS}
+    allowed.add(canonical_hex(foreground))
     foreground_tokens = {name: color for name, color in tokens.items() if name not in BG_TOKENS}
     for name, color in foreground_tokens.items():
         ratio = contrast(color, background)
@@ -190,6 +228,16 @@ def check(doc: dict) -> tuple[list[str], dict]:
         # Muted tokens use the same 4.5:1 bar as every other text token.
         if ratio < 4.5:
             fails.append(f"token {name} {ratio:.2f}<4.5")
+        on_palette = canonical_hex(color) in allowed
+        excepted = (slug, name) in PALETTE_TOKEN_EXCEPTIONS
+        if not on_palette and not excepted:
+            fails.append(
+                f"token {name} {canonical_hex(color)} is not a palette color or foreground"
+            )
+        if excepted and on_palette:
+            fails.append(
+                f"token {name} matches a palette color and should leave PALETTE_TOKEN_EXCEPTIONS"
+            )
 
     for name in BG_TOKENS:
         if name not in tokens:

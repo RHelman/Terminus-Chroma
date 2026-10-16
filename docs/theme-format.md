@@ -258,6 +258,8 @@ Allowed keys, matching `Set-PSReadLineOption` in PSReadLine 2.2:
 
 Every token value in the file is `#RRGGBB`. `Selection` and `ListPredictionSelected` are background colors. The module turns those two hex values into background sequences when it calls `Set-PSReadLineOption`. The other tokens are foreground colors. The theme file never contains an escape sequence.
 
+A foreground token should reuse one of that theme's sixteen ANSI palette colors, or `colors.foreground`, with the same hex (letter case does not matter). The module can then emit a numbered SGR code for the matching slot, so text already on screen follows the new palette when the user switches themes instead of staying on a one-off hex from the previous theme. `Selection` and `ListPredictionSelected` are backgrounds and may stay off the palette. A foreground token that cannot reach 4.5:1 against the terminal background on any palette color or the foreground is an exception, listed in [`tools/design/check.py`](../tools/design/check.py).
+
 The module writes those colors two ways:
 
 - Into the current session, by calling `Set-PSReadLineOption` directly, so the change is immediate.
