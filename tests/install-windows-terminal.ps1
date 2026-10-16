@@ -1,7 +1,8 @@
 # Install a pinned Windows Terminal build so CI can test registry version detection.
-# Add-AppxPackage fails on some hosted images (Windows Server). That case skips with
-# exit 0 and a log line. A download or hash mismatch fails, because the pins are wrong.
-# A package that is already equal to or newer than its pin is left in place.
+# A download or hash mismatch fails, because the pins are wrong. A package that is
+# already equal to or newer than its pin is left in place. If a package is registered
+# after the install attempt, detection must report 1.24. Exit 0 without that check
+# only when this user has no Windows Terminal package at all (some Windows Server images).
 $ErrorActionPreference = 'Stop'
 
 $arch = [string]$env:PROCESSOR_ARCHITECTURE
@@ -106,6 +107,56 @@ if (-not $skipXaml) {
     }
 }
 
+function Stop-ChromaPinnedTerminalProcesses {
+    # 0x80073D02: the package is in use. -ForceApplicationShutdown is not enough
+    # when Windows Terminal 1.23 is already running on the runner.
+    Write-Host 'Stopping Windows Terminal processes so the 1.24 package can replace the one in use.'
+    foreach ($name in @('WindowsTerminal', 'OpenConsole')) {
+        foreach ($proc in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+            try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop } catch { }
+        }
+    }
+    $packages = @()
+    try { $packages = @(Get-AppxPackage -Name 'Microsoft.WindowsTerminal' -ErrorAction SilentlyContinue) } catch { $packages = @() }
+    foreach ($package in @($packages)) {
+        if (-not $package) { continue }
+        $root = [string]$package.InstallLocation
+        if (-not $root) { continue }
+        foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
+            $procPath = ''
+            try { $procPath = [string]$proc.Path } catch { $procPath = '' }
+            if (-not $procPath) { continue }
+            $under = $false
+            try { $under = $procPath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) } catch { $under = $false }
+            if (-not $under) { continue }
+            try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop } catch { }
+        }
+    }
+}
+
+function Add-ChromaPinnedTerminalBundle {
+    param(
+        [string]$BundlePath,
+        [string]$VclibsPath,
+        [string]$XamlPath,
+        [bool]$SkipVclibs,
+        [bool]$SkipXaml
+    )
+    if ($SkipVclibs -and $SkipXaml) {
+        Add-AppxPackage -Path $BundlePath -ForceApplicationShutdown
+    }
+    elseif ($SkipVclibs) {
+        Add-AppxPackage -Path $BundlePath -DependencyPath @($XamlPath) -ForceApplicationShutdown
+    }
+    elseif ($SkipXaml) {
+        Add-AppxPackage -Path $BundlePath -DependencyPath @($VclibsPath) -ForceApplicationShutdown
+    }
+    else {
+        Add-AppxPackage -Path $BundlePath -DependencyPath @($VclibsPath, $XamlPath) -ForceApplicationShutdown
+    }
+}
+
+$installError = ''
 try {
     if ($skipVclibs -and $skipXaml) {
         Write-Host "Installing Windows Terminal $tag"
@@ -121,29 +172,36 @@ try {
     }
     if (-not $skipVclibs) { Add-AppxPackage -Path $vclibs }
     if (-not $skipXaml) { Add-AppxPackage -Path $xaml }
-    # 0x80073D02: the package is in use. Shut Windows Terminal down so the 1.24 upgrade can replace it.
-    if ($skipVclibs -and $skipXaml) {
-        Add-AppxPackage -Path $bundle -ForceApplicationShutdown
-    }
-    elseif ($skipVclibs) {
-        Add-AppxPackage -Path $bundle -DependencyPath @($xaml) -ForceApplicationShutdown
-    }
-    elseif ($skipXaml) {
-        Add-AppxPackage -Path $bundle -DependencyPath @($vclibs) -ForceApplicationShutdown
-    }
-    else {
-        Add-AppxPackage -Path $bundle -DependencyPath @($vclibs, $xaml) -ForceApplicationShutdown
+    Stop-ChromaPinnedTerminalProcesses
+    $attempt = 0
+    while ($attempt -lt 3) {
+        $attempt++
+        try {
+            Add-ChromaPinnedTerminalBundle -BundlePath $bundle -VclibsPath $vclibs -XamlPath $xaml -SkipVclibs $skipVclibs -SkipXaml $skipXaml
+            $installError = ''
+            break
+        }
+        catch {
+            $installError = [string]$_.Exception.Message
+            $inUse = $installError -match '80073[Dd]02'
+            if (-not $inUse -or $attempt -ge 3) { break }
+            Write-Host 'Add-AppxPackage failed because the package is in use. Stopping Windows Terminal and retrying.'
+            Stop-ChromaPinnedTerminalProcesses
+            Start-Sleep -Seconds 2
+        }
     }
 }
 catch {
-    Write-Host "SKIP: Windows Terminal could not be installed on this runner. $($_.Exception.Message)"
-    Write-Host 'The next step still runs registry detection against any Windows Terminal package already registered for this user.'
-    exit 0
+    if (-not $installError) { $installError = [string]$_.Exception.Message }
 }
 
-$package = Get-AppxPackage -Name 'Microsoft.WindowsTerminal' -ErrorAction SilentlyContinue
+# A registered package must reach the 1.24 check. Skipping here used to hide
+# 0x80073D02 and leave the runner on 1.23.
+$package = $null
+try { $package = Get-AppxPackage -Name 'Microsoft.WindowsTerminal' -ErrorAction SilentlyContinue } catch { $package = $null }
 if (-not $package) {
-    Write-Host 'SKIP: Add-AppxPackage returned, but Microsoft.WindowsTerminal is not registered for this user.'
+    Write-Host "SKIP: Windows Terminal could not be installed on this runner. $installError"
+    Write-Host 'No Microsoft.WindowsTerminal package is registered for this user.'
     Write-Host 'The next step still runs registry detection against any Windows Terminal package already registered for this user.'
     exit 0
 }
@@ -162,7 +220,9 @@ if ($detected) {
     $detectedSource = [string]$detected.Source
 }
 if ($detectedStatus -ne 'supported' -or $detectedSource -ne 'registry' -or $detectedVersion -notlike '1.24*') {
-    throw "Detection reported status '$detectedStatus' source '$detectedSource' version '$detectedVersion'. Expected registry version 1.24."
+    $detail = "Detection reported status '$detectedStatus' source '$detectedSource' version '$detectedVersion'. Expected registry version 1.24."
+    if ($installError) { $detail = $detail + ' Install failed: ' + $installError }
+    throw $detail
 }
 Write-Host "PASS detection $detectedVersion"
 exit 0

@@ -57,13 +57,24 @@ function Stop-Chroma {
 
 function Write-ChromaCliError {
     param([Parameter(Mandatory = $true)][string]$Message)
-    # Write-Error on Windows PowerShell 5.1 appends CategoryInfo and
-    # FullyQualifiedErrorId. The CLI should print one line, as pwsh 7 does.
-    if ($Host -and $Host.UI) {
-        $Host.UI.WriteErrorLine($Message)
+    $text = $Message
+    if ($text -notlike 'chroma:*') { $text = 'chroma: ' + $text }
+    # PowerShell 7 writes a non-terminating error, so 2>$null silences it and
+    # 2>&1 captures it. -ErrorAction Continue keeps that true when the caller
+    # set ErrorActionPreference to Stop.
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        Write-Error -Message $text -ErrorAction Continue
         return
     }
-    [Console]::Error.WriteLine($Message)
+    # Windows PowerShell 5.1 formats every error-stream record with CategoryInfo
+    # and FullyQualifiedErrorId. The error stream cannot carry a raw line, so
+    # the one-line form goes to the host error output, which the console sends
+    # to stderr.
+    if ($Host -and $Host.UI) {
+        $Host.UI.WriteErrorLine($text)
+        return
+    }
+    [Console]::Error.WriteLine($text)
 }
 
 function Get-ChromaErrorCode {

@@ -39,11 +39,14 @@ catch {
     if ($loaded) {
         & $loaded { param($Text) Write-ChromaCliError -Message $Text } $message
     }
+    elseif ($PSVersionTable.PSVersion.Major -ge 6) {
+        Write-Error -Message ('chroma: ' + $message) -ErrorAction Continue
+    }
     elseif ($Host -and $Host.UI) {
-        $Host.UI.WriteErrorLine($message)
+        $Host.UI.WriteErrorLine('chroma: ' + $message)
     }
     else {
-        [Console]::Error.WriteLine($message)
+        [Console]::Error.WriteLine('chroma: ' + $message)
     }
     exit $code
 }
