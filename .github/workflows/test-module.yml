@@ -25,15 +25,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       pester: ${{ steps.scope.outputs.pester }}
+      windows: ${{ steps.scope.outputs.windows }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # Windows Pester is the expensive pair. Skip it when every changed path
-      # is under themes/ or tools/design/. Discovery and the Ubuntu Pester job
-      # still run. An unknown base runs the Windows jobs.
+      # Windows Pester and Windows Discovery are the expensive jobs. Skip both
+      # when every changed path is under themes/ or tools/design/. The Ubuntu
+      # Pester job still runs. An unknown base runs the Windows jobs.
       - name: Decide whether Windows Pester is needed
         id: scope
         shell: bash
@@ -76,6 +77,7 @@ jobs:
             fi
           fi
           echo "Windows Pester: $windows"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
           if [ "$windows" = "true" ]; then
             include='[{"os":"windows-2022","shell":"powershell"},{"os":"windows-2022","shell":"pwsh"},{"os":"ubuntu-latest","shell":"pwsh"}]'
           else
@@ -146,6 +148,8 @@ jobs:
 
   windows-discovery:
     name: Discovery (${{ matrix.shell }})
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     strategy:
       fail-fast: false

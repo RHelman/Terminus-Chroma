@@ -757,6 +757,58 @@ Describe 'exit codes and completion' {
         }
     }
 
+    It 'prints the chroma line for ErrorAction Stop and does not throw' {
+        $savedAction = $ErrorActionPreference
+        try {
+            $threw = $false
+            $ev = $null
+            $before = $global:Error.Count
+            $caught = @()
+            try {
+                $caught = @(chroma dance -ErrorAction Stop -ErrorVariable ev 2>&1)
+            }
+            catch {
+                $threw = $true
+            }
+            $threw | Should -BeFalse
+            $LASTEXITCODE | Should -Be 2
+            $shown = @($caught | Where-Object { "$_" -match '^chroma:' })
+            $stored = @($ev | Where-Object { $_.Exception -and $_.Exception.Message -match '^chroma:' })
+            if ($PSVersionTable.PSVersion.Major -ge 6) {
+                @($shown).Count | Should -BeGreaterOrEqual 1
+                [string]$shown[0] | Should -Match '^chroma: Unknown command'
+                [string]$shown[0] | Should -Not -Match 'CategoryInfo'
+            }
+            else {
+                @($stored).Count | Should -BeGreaterOrEqual 1
+                [string]$stored[0].Exception.Message | Should -Match '^chroma: Unknown command'
+            }
+            ($global:Error.Count - $before) | Should -BeGreaterOrEqual 0
+
+            $ErrorActionPreference = 'Stop'
+            $threw = $false
+            $ev = $null
+            $caught = @()
+            try {
+                $caught = @(chroma dance -ErrorVariable ev 2>&1)
+            }
+            catch {
+                $threw = $true
+            }
+            $threw | Should -BeFalse
+            $LASTEXITCODE | Should -Be 2
+            if ($PSVersionTable.PSVersion.Major -ge 6) {
+                @($caught | Where-Object { "$_" -match '^chroma: Unknown command' }).Count | Should -BeGreaterOrEqual 1
+            }
+            else {
+                @($ev | Where-Object { $_.Exception -and $_.Exception.Message -match '^chroma: Unknown command' }).Count | Should -BeGreaterOrEqual 1
+            }
+        }
+        finally {
+            $ErrorActionPreference = $savedAction
+        }
+    }
+
     It 'completes bundled slugs for apply and preview' {
         $set = TabExpansion2 -inputScript 'Set-ChromaTheme -Slug em' -cursorColumn 24
         @($set.CompletionMatches | ForEach-Object { $_.CompletionText }) | Should -Contain 'ember'
@@ -3514,7 +3566,9 @@ exit 0
             $failed.ok | Should -BeFalse
             $failed.code | Should -Be 3
             $failed.error | Should -Match 'Uninstall stopped'
-            $failed.error | Should -Match 'Already changed: restored the theme'
+            $failed.error | Should -Match 'Already changed: restored settings\.json, removed the profile line\.'
+            $failed.error | Should -Not -Match 'restored the theme'
+            $failed.error | Should -Not -Match 'removed Chroma state'
             $failed.error | Should -Match 'Still in place:'
             $failed.error | Should -Match ([regex]::Escape($env:CHROMA_STATE_PATH))
             $failed.error | Should -Match ([regex]::Escape((Join-Path $script:DesktopModules 'Chroma')))
@@ -3990,7 +4044,12 @@ exit 0
         $lines = @($failed.Exception.Message -split "`r?`n")
         $lines[0] | Should -Be ("A partly removed copy is left at $leftover. It's safe to delete.")
         $lines[1] | Should -Be 'Already done:'
-        $lines | Should -Contain 'removed Chroma 1.0.0'
+        $desktopLabel = 'removed Chroma 1.0.0 (Windows PowerShell)'
+        $coreLabel = 'removed Chroma 1.0.0 (PowerShell 7)'
+        $lines | Should -Contain $desktopLabel
+        $lines | Should -Contain $coreLabel
+        @($lines | Where-Object { $_ -eq $desktopLabel }).Count | Should -Be 1
+        @($lines | Where-Object { $_ -eq $coreLabel }).Count | Should -Be 1
         $lines[$lines.Count - 1] | Should -Be 'Run .\install.ps1 -Uninstall from the Chroma folder to finish.'
         (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
         (Get-ChromaInstalledManifest $script:CoreModules) | Should -BeNullOrEmpty
@@ -4049,7 +4108,9 @@ exit 0
             $errText = ([string]$errTask.Result) -replace '\r?\n', ''
             $errText = $errText -replace ([string]([char]27) + '\[[0-9;]*m'), ''
             $errText | Should -Match 'Uninstall stopped'
-            $errText | Should -Match 'Already changed: restored the theme'
+            $errText | Should -Match 'Already changed: restored settings\.json, removed the profile line\.'
+            $errText | Should -Not -Match 'restored the theme'
+            $errText | Should -Not -Match 'removed Chroma state'
             $errText.EndsWith('Close every PowerShell window, then run .\install.ps1 -Uninstall again to finish.') | Should -BeTrue
             $errText | Should -Not -Match 'from the Chroma folder'
         }
@@ -4128,14 +4189,8 @@ exit 0
         $failed.error | Should -Not -Match ([regex]::Escape("A complete copy is at $half"))
         $failed.error | Should -Not -Match 'Already changed'
         $failed.error | Should -Not -Match 'Still in place: nothing'
-        $stillAt = $failed.error.IndexOf('Still in place: ')
-        $stillAt | Should -BeGreaterOrEqual 0
-        $afterStill = $failed.error.Substring($stillAt)
-        $stillEnd = $afterStill.IndexOf(' A ')
-        $stillEnd | Should -BeGreaterThan 0
-        $stillSentence = $afterStill.Substring(0, $stillEnd)
-        $stillSentence | Should -Match ([regex]::Escape($stuck))
-        $stillSentence | Should -Not -Match ([regex]::Escape($half))
+        $failed.error | Should -Not -Match ('Still in place:.*' + [regex]::Escape($stuck))
+        ([regex]::Matches($failed.error, [regex]::Escape($stuck))).Count | Should -Be 1
         $failed.error | Should -Not -Match ([regex]::Escape('module ' + $desktopModule))
         $failed.error.EndsWith('Run .\install.ps1 -Uninstall from the Chroma folder to finish.') | Should -BeTrue
         $failed.error | Should -Not -Match 'Close every PowerShell window'
@@ -4151,9 +4206,29 @@ exit 0
         $coreKept[0].FullName | Should -Be $stuck
         $cleaned = chroma uninstall -Json | ConvertFrom-Json
         $cleaned.ok | Should -BeTrue
+        $earlier = "A complete copy from an earlier uninstall is still at $stuck. Delete it, or rename it to $stuckVersion to use it again."
+        $messages = @($cleaned.messages)
+        $goneAt = [array]::IndexOf($messages, 'Chroma and its theme are gone. Your terminal is back to how it was.')
+        $earlierAt = [array]::IndexOf($messages, $earlier)
+        $goneAt | Should -BeGreaterOrEqual 0
+        $earlierAt | Should -BeGreaterThan $goneAt
         Test-Path -LiteralPath $half | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $stuck 'Chroma.psd1') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $stuck '.chroma-partial') | Should -BeFalse
+    }
+
+    It 'names each edition in the Already changed sentence' {
+        $desktop = Join-Path (Join-Path $script:DesktopModules 'Chroma') '1.0.0'
+        $core = Join-Path (Join-Path $script:CoreModules 'Chroma') '1.0.0'
+        $partial = Join-Path (Join-Path $script:DesktopModules 'Chroma') '.1.0.0.removing-abc'
+        $text = InModuleScope Chroma -Parameters @{ DesktopPath = $desktop; CorePath = $core; PartialPath = $partial } {
+            $changed = @(Get-ChromaUninstallDoneLines -RemovedVersions @($DesktopPath, $CorePath))
+            Format-ChromaUninstallStopped -Changed $changed -Left @() -Partial @($PartialPath) -Complete @() -FromInstallScript $false
+        }
+        $text | Should -Match 'Already changed: removed Chroma 1\.0\.0 \(Windows PowerShell\), removed Chroma 1\.0\.0 \(PowerShell 7\)\.'
+        $text | Should -Not -Match 'removed module '
+        $text | Should -Not -Match 'removed Chroma state'
+        $text | Should -Not -Match 'restored the theme'
     }
 
     It 'omits Still in place when only a partial copy remains' {
@@ -4167,9 +4242,9 @@ exit 0
         $intact = InModuleScope Chroma -Parameters @{ ModulePath = $module; CopyPath = $partial } {
             Format-ChromaUninstallStopped -Changed @() -Left @('module ' + $ModulePath) -Partial @() -Complete @($CopyPath) -FromInstallScript $false
         }
-        $intact | Should -Match 'Still in place: '
-        $intact | Should -Match ([regex]::Escape($partial))
-        $intact | Should -Not -Match 'Still in place: nothing'
+        $intact | Should -Not -Match 'Still in place'
+        $intact | Should -Match ([regex]::Escape('A complete copy is at ' + $partial + '. Rename it to 1.0.0 to use it again.'))
+        ([regex]::Matches($intact, [regex]::Escape($partial))).Count | Should -Be 1
     }
 
     It 'deletes a leftover removing folder on the next uninstall' {

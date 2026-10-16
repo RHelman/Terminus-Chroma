@@ -1,15 +1,21 @@
 # Assert a real packaged install is visible through the per-user AppModel registry key.
-# Skip when the package is not registered. Fail when it is registered and detection
-# does not report that registry version.
+# On x64, a missing registration fails the job. Skip only when the runner is not
+# x64, because the pinned package cannot be installed there. A registered package
+# whose detection does not report that registry version also fails.
 $ErrorActionPreference = 'Stop'
+$arch = [string]$env:PROCESSOR_ARCHITECTURE
+if ($arch -ne 'AMD64' -and $arch -ne 'x64') {
+    Write-Host "SKIP: pinned Windows Terminal packages are x64. This runner is $arch, so registry detection was not tested."
+    exit 0
+}
 $root = Split-Path -Parent $PSScriptRoot
 Import-Module (Join-Path $root 'Chroma/Chroma.psd1') -Force
 $module = Get-Module Chroma
 $names = @(& $module { @(Get-ChromaAppxRepositoryPackageNames) })
 $stable = @($names | Where-Object { $_ -like 'Microsoft.WindowsTerminal_*' -and $_ -notlike 'Microsoft.WindowsTerminalPreview_*' })
 if ($stable.Count -lt 1) {
-    Write-Host 'SKIP: Microsoft.WindowsTerminal is not registered under the current user AppModel key, so registry detection was not tested.'
-    exit 0
+    Write-Host 'FAIL: Microsoft.WindowsTerminal is not registered under the current user AppModel key.'
+    exit 1
 }
 $settings = 'C:\Users\Public\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
 $result = & $module { param($SettingsPath) Get-ChromaWindowsTerminalVersion -SettingsPath $SettingsPath } $settings
