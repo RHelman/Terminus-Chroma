@@ -557,9 +557,11 @@ function Set-ChromaTheme {
         Write-ChromaHostMessage -Warning -Message ("The theme was written, but the current session could not be updated: " + $_.Exception.Message)
     }
     foreach ($warning in @($warnings)) { Write-ChromaHostMessage -Warning -Message $warning }
-    $global:LASTEXITCODE = 0
     $checkoutTip = Get-ChromaCheckoutTip
     $clearTip = Get-ChromaClearTip -PreviousSlug ([string]$previousSlug) -NextTone ([string]$record.Tone)
+    # The tip lookup can skip a broken library theme. The success code is set
+    # after that lookup so a skipped file cannot replace it.
+    $global:LASTEXITCODE = 0
     if ($checkoutTip) { Write-ChromaHostMessage -HostOnly -Message $checkoutTip }
     if ($Json) {
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
@@ -960,7 +962,11 @@ function Get-ChromaUnknownCommandMessage {
             $bestName = [string]$record.Slug
         }
     }
-    if (-not $bestName -or $bestDistance -eq 0) { return $base }
+    # One or two edits is a close match. Anything farther stays silent, so a
+    # word like xyzzy never becomes "Did you mean chroma apply?".
+    if (-not $bestName -or $bestDistance -eq 0 -or $bestDistance -gt 2) {
+        return ("chroma: Unknown command '" + $shown + "'. Run chroma help to see commands.")
+    }
     if ($bestKind -eq 'theme') {
         return ($base + ' Did you mean chroma apply ' + $bestName + '?')
     }

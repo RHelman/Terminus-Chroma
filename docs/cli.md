@@ -25,7 +25,7 @@ Approved cmdlets do the same work. `chroma` is the short form.
 
 `chroma` with no command, and `chroma help`, print usage. A missing command is a usage error and exits 2. `help` exits 0.
 
-A theme slug in place of a command applies that theme. `chroma linen` is `chroma apply linen`. `-Json`, `-WhatIf`, `-Force`, `-CurrentOnly`, and `-NoWindowTheme` pass through. An argument that is neither a command nor a theme exits 2. The message keeps the unknown-command text and names the closest command or theme, for example `Did you mean chroma apply linen?` On Windows PowerShell 5.1 that error is one line, with no CategoryInfo or FullyQualifiedErrorId trailer. A missing required argument and an extra argument are the same usage error and also exit 2. `$LASTEXITCODE` stays 2, the code in the table below. An unknown slug, such as `chroma apply missing-theme`, stays 1.
+A theme slug in place of a command applies that theme. `chroma linen` is `chroma apply linen`. `-Json`, `-WhatIf`, `-Force`, `-CurrentOnly`, and `-NoWindowTheme` pass through. An argument that is neither a command nor a theme exits 2. A name within two edits of a command or theme keeps the unknown-command text and names that match, for example `Did you mean chroma apply linen?` When nothing is that close, the line is `chroma: Unknown command 'xyzzy'. Run chroma help to see commands.` with the typed name in place of `xyzzy`, and there is no suggestion. On Windows PowerShell 5.1 that error is one line, with no CategoryInfo or FullyQualifiedErrorId trailer. A missing required argument and an extra argument are the same usage error and also exit 2. `$LASTEXITCODE` stays 2, the code in the table below. An unknown slug, such as `chroma apply missing-theme`, stays 1.
 
 ## Switches
 

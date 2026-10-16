@@ -60,7 +60,7 @@ chroma uninstall
 chroma validate .\my-theme.tctheme.json
 ```
 
-`chroma linen` applies that theme. A bare slug is `chroma apply` when the name is a theme, and the same switches pass through. A name that is neither a command nor a theme exits 2 and suggests the closest match, for example `Did you mean chroma apply linen?` On Windows PowerShell 5.1 that error is one line, without the CategoryInfo trailer.
+`chroma linen` applies that theme. A bare slug is `chroma apply` when the name is a theme, and the same switches pass through. A name within two edits of a command or theme exits 2 and suggests that match, for example `Did you mean chroma apply linen?` When nothing is that close, the line is `chroma: Unknown command 'xyzzy'. Run chroma help to see commands.` On Windows PowerShell 5.1 that error is one line, without the CategoryInfo trailer.
 
 `chroma apply ember -WhatIf` prints the plan and writes nothing. `chroma apply ember -Json` prints one JSON document and no ANSI color. `chroma` sets `$LASTEXITCODE` and returns. It does not call `exit`, because that would close the terminal.
 

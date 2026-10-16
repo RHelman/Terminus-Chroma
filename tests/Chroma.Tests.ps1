@@ -3286,6 +3286,19 @@ Describe 'indexed session colors and apply output' {
         }
     }
 
+    It 'keeps exit code 0 when apply succeeds and the library has a broken theme' {
+        $env:CHROMA_WT_VERSION = '1.21.3231.0'
+        $dir = Join-Path $env:CHROMA_HOME 'themes/broken'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $dir 'broken.tctheme.json'), '{ not json', $script:Utf8)
+        1..3 | ForEach-Object {
+            $doc = chroma apply ember -Json | ConvertFrom-Json
+            $doc.ok | Should -BeTrue
+            $doc.code | Should -Be 0
+            $LASTEXITCODE | Should -Be 0
+        }
+    }
+
     It 'suggests cls when apply switches tone and keeps the line out of -Json stdout' {
         $env:CHROMA_WT_VERSION = '1.21.3231.0'
         $tip = 'Tip: run cls to clear text drawn in the previous theme''s colors.'
@@ -3392,5 +3405,43 @@ Describe 'indexed session colors and apply output' {
         $errLines[0] | Should -Match 'Did you mean chroma apply linen\?'
         $errLines[0] | Should -Not -Match 'CategoryInfo'
         $errLines[0] | Should -Not -Match 'FullyQualifiedErrorId'
+    }
+
+    It 'prints the help line when an unknown command has no close match' {
+        $exact = "chroma: Unknown command 'xyzzy'. Run chroma help to see commands."
+        $doc = chroma xyzzy -Json | ConvertFrom-Json
+        $doc.ok | Should -BeFalse
+        $doc.code | Should -Be 2
+        $doc.error | Should -Be $exact
+        $LASTEXITCODE | Should -Be 2
+        $shell = (Get-Process -Id $PID).Path
+        $manifest = (Join-Path $script:Repo 'Chroma/Chroma.psd1').Replace("'", "''")
+        $scriptFile = Join-Path $script:Lab ('usage-' + [guid]::NewGuid().ToString('n') + '.ps1')
+        $body = "Import-Module -Name '$manifest' -Force`r`nchroma xyzzy`r`nexit `$LASTEXITCODE`r`n"
+        [System.IO.File]::WriteAllText($scriptFile, $body)
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = $shell
+        $start.Arguments = '-NoProfile -File "' + $scriptFile + '"'
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.CreateNoWindow = $true
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $start
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(60000)) {
+            try { $proc.Kill() } catch { }
+            throw 'usage error process timed out'
+        }
+        [void]$outTask.Wait()
+        [void]$errTask.Wait()
+        $proc.ExitCode | Should -Be 2
+        $errLines = @(([string]$errTask.Result).Trim() -split "`r?`n" | Where-Object { $_.Trim() })
+        $errLines.Count | Should -Be 1
+        $errLines[0] | Should -Be $exact
+        $errLines[0] | Should -Not -Match 'Did you mean'
+        $errLines[0] | Should -Not -Match 'CategoryInfo'
     }
 }
