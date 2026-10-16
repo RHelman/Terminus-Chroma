@@ -247,17 +247,13 @@ function Get-ChromaPsReadLineAppliedColors {
         }
         $hex = [string](Get-ChromaDictValue $colors $name)
         $background = $false
-        $fill = $false
-        if ($name -ceq 'Selection' -or $name -ceq 'ListPredictionSelected') {
-            $background = $true
-            $fill = $true
-        }
-        # Selection and ListPredictionSelected are fills. Bundled themes keep
-        # them off the 16-color palette on purpose: they are selection washes,
-        # not text already on screen. A numbered background slot is used when
-        # the hex really is one of the 16. Otherwise the fill stays 24-bit.
-        # ESC[49m would paint the terminal background instead of that wash.
-        $map.Add($name, (Format-ChromaPaletteColor -Palette $palette -Hex $hex -Background:$background -Fill:$fill))
+        if ($name -ceq 'Selection' -or $name -ceq 'ListPredictionSelected') { $background = $true }
+        # Selection and ListPredictionSelected are fills. A palette slot uses a
+        # background index. A fill equal to colors.background uses ESC[49m].
+        # Any other fill, including one equal to colors.foreground, stays
+        # 24-bit. Bundled themes keep these selection washes off the palette
+        # on purpose, so they are not replaced by a text color.
+        $map.Add($name, (Format-ChromaPaletteColor -Palette $palette -Hex $hex -Background:$background))
     }
     return [pscustomobject]@{
         Map     = $map

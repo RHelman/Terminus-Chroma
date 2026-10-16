@@ -1002,12 +1002,12 @@ function chroma {
             '  uninstall                Undo the theme and remove the installed module (-RemoveThemes also deletes imported themes)',
             '  undo                     Revert keys Chroma wrote. Chroma stays installed',
             '  validate <file>          Check a theme file',
-            'Exit codes: 0 success, 1 bad arguments or unknown slug, 2 invalid theme, 3 file could not be read or written.'
+            'Exit codes: 0 success, 1 unknown slug, 2 unknown command or usage error or invalid theme, 3 file could not be read or written.'
         )
         if (-not $name) {
-            $global:LASTEXITCODE = 1
+            $global:LASTEXITCODE = 2
             if ($Json) {
-                Write-ChromaFailure -Code 1 -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Json
+                Write-ChromaFailure -Code 2 -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Json
                 return
             }
             $help | ForEach-Object { Write-Output $_ }
@@ -1032,14 +1032,14 @@ function chroma {
         if (-not $known.ContainsKey($name)) {
             $theme = Resolve-ChromaThemeRecord -Slug $name
             if ($theme) {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 $Target = [string]$theme.Slug
                 $name = 'apply'
             }
         }
         switch ($name) {
             'list' {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 if ($Json) {
                     Get-ChromaTheme -Json
                     break
@@ -1050,22 +1050,22 @@ function chroma {
                 finally { $script:ChromaForcePlain = $savedPlain }
             }
             'preview' {
-                if (-not $Target) { Stop-Chroma 1 'preview requires a theme slug.' }
+                if (-not $Target) { Stop-Chroma 2 'preview requires a theme slug.' }
                 $savedPlain = $script:ChromaForcePlain
                 if (Test-ChromaHostPlain -Cmdlet $PSCmdlet) { $script:ChromaForcePlain = $true }
                 try { Show-ChromaTheme -Slug $Target -Json:$Json }
                 finally { $script:ChromaForcePlain = $savedPlain }
             }
             'apply' {
-                if (-not $Target) { Stop-Chroma 1 'apply requires a theme slug.' }
+                if (-not $Target) { Stop-Chroma 2 'apply requires a theme slug.' }
                 Set-ChromaTheme -Slug $Target -CurrentOnly:$CurrentOnly -Force:$Force -NoWindowTheme:$NoWindowTheme -Json:$Json
             }
             'import' {
-                if (-not $Target) { Stop-Chroma 1 'import requires a theme file.' }
+                if (-not $Target) { Stop-Chroma 2 'import requires a theme file.' }
                 Import-ChromaTheme -Path $Target -Force:$Force -Json:$Json
             }
             'install' {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 if ($Uninstall) {
                     Write-ChromaHostMessage -Warning -Message 'chroma install -Uninstall is deprecated. Use chroma uninstall.'
                     Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes
@@ -1074,18 +1074,18 @@ function chroma {
                 Install-ChromaModule -Json:$Json
             }
             'uninstall' {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes
             }
             'undo' {
-                if ($Target) { Stop-Chroma 1 "Unexpected argument '$Target'." }
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 Restore-ChromaTheme -Json:$Json
             }
             'validate' {
-                if (-not $Target) { Stop-Chroma 1 'validate requires a theme file.' }
+                if (-not $Target) { Stop-Chroma 2 'validate requires a theme file.' }
                 Test-ChromaTheme -Path $Target -Json:$Json
             }
-            default { Stop-Chroma 1 (Get-ChromaUnknownCommandMessage -Command $Command) }
+            default { Stop-Chroma 2 (Get-ChromaUnknownCommandMessage -Command $Command) }
         }
     }
     catch {

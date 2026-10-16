@@ -274,8 +274,7 @@ function Get-ChromaPaletteSgr {
     param(
         $Palette,
         [string]$Hex,
-        [switch]$Background,
-        [switch]$Fill
+        [switch]$Background
     )
     # A 16-color slot wins, so a foreground that is also black stays 30 rather than 39.
     $wanted = ConvertTo-ChromaCanonicalHex $Hex
@@ -287,20 +286,17 @@ function Get-ChromaPaletteSgr {
                 if ($code) { return $code }
             }
         }
-        # Fills skip 39 and 49. See Get-ChromaPsReadLineAppliedColors.
-        if (-not $Fill) {
-            $fgHex = ConvertTo-ChromaCanonicalHex ([string](Get-ChromaDictValue $Palette 'foreground'))
+        # 39 is only a text color equal to colors.foreground.
+        # 49 is only a fill equal to colors.background.
+        # The other way around stays 24-bit: text that equals the background
+        # is 38;2, and a fill that equals the foreground is 48;2.
+        if ($Background) {
             $bgHex = ConvertTo-ChromaCanonicalHex ([string](Get-ChromaDictValue $Palette 'background'))
-            $isForeground = [bool]($fgHex -and ($fgHex -ceq $wanted))
-            $isBackground = [bool]($bgHex -and ($bgHex -ceq $wanted))
-            if ($Background) {
-                if ($isBackground) { return '49' }
-                if ($isForeground) { return '39' }
-            }
-            else {
-                if ($isForeground) { return '39' }
-                if ($isBackground) { return '49' }
-            }
+            if ($bgHex -and ($bgHex -ceq $wanted)) { return '49' }
+        }
+        else {
+            $fgHex = ConvertTo-ChromaCanonicalHex ([string](Get-ChromaDictValue $Palette 'foreground'))
+            if ($fgHex -and ($fgHex -ceq $wanted)) { return '39' }
         }
     }
     return (Get-ChromaTrueColorBody -Hex $Hex -Background:$Background)
@@ -310,10 +306,9 @@ function Format-ChromaPaletteColor {
     param(
         $Palette,
         [string]$Hex,
-        [switch]$Background,
-        [switch]$Fill
+        [switch]$Background
     )
-    return (Get-ChromaAnsiSequence (Get-ChromaPaletteSgr -Palette $Palette -Hex $Hex -Background:$Background -Fill:$Fill))
+    return (Get-ChromaAnsiSequence (Get-ChromaPaletteSgr -Palette $Palette -Hex $Hex -Background:$Background))
 }
 
 function Get-ChromaRelativeLuminance {

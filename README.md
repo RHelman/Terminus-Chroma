@@ -60,7 +60,7 @@ chroma uninstall
 chroma validate .\my-theme.tctheme.json
 ```
 
-`chroma linen` applies that theme. A bare slug is `chroma apply` when the name is a theme, and the same switches pass through. A name that is neither a command nor a theme exits 1 and suggests the closest match, for example `Did you mean chroma apply linen?` On Windows PowerShell 5.1 that error is one line, without the CategoryInfo trailer.
+`chroma linen` applies that theme. A bare slug is `chroma apply` when the name is a theme, and the same switches pass through. A name that is neither a command nor a theme exits 2 and suggests the closest match, for example `Did you mean chroma apply linen?` On Windows PowerShell 5.1 that error is one line, without the CategoryInfo trailer.
 
 `chroma apply ember -WhatIf` prints the plan and writes nothing. `chroma apply ember -Json` prints one JSON document and no ANSI color. `chroma` sets `$LASTEXITCODE` and returns. It does not call `exit`, because that would close the terminal.
 
@@ -113,8 +113,8 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success, including `-WhatIf` |
-| 1 | Unknown command, unknown slug, bad arguments, or no PowerShell profile in Windows Terminal |
-| 2 | The theme failed schema validation |
+| 1 | Unknown slug, or no PowerShell profile in Windows Terminal |
+| 2 | Unknown command, usage error, or the theme failed schema validation |
 | 3 | Could not read or write `settings.json`, the PowerShell profile, or the theme library |
 
 ## Check the schema locally

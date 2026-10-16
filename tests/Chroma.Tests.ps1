@@ -550,18 +550,20 @@ Describe 'exit codes and completion' {
         Reset-ChromaLab
     }
 
-    It 'uses codes 0 and 1 for help, unknown commands, and unknown slugs' {
+    It 'uses code 0 for help, 2 for usage errors, and 1 for an unknown slug' {
         $help = @(chroma help) -join "`n"
         $LASTEXITCODE | Should -Be 0
         $help | Should -Match 'preview'
         chroma 2>&1 | Out-Null
-        $LASTEXITCODE | Should -Be 1
+        $LASTEXITCODE | Should -Be 2
         $unknown = chroma dance -Json | ConvertFrom-Json
-        $unknown.code | Should -Be 1
+        $unknown.code | Should -Be 2
         $slug = chroma apply missing-theme -Json | ConvertFrom-Json
         $slug.code | Should -Be 1
         $extra = chroma list extra -Json | ConvertFrom-Json
-        $extra.code | Should -Be 1
+        $extra.code | Should -Be 2
+        $needsSlug = chroma preview -Json | ConvertFrom-Json
+        $needsSlug.code | Should -Be 2
     }
 
     It 'completes bundled slugs for apply and preview' {
@@ -1629,7 +1631,7 @@ Describe 'PSStyle formatting colors' {
             $matchedFg.Sgr | Should -Be '39'
             $colors['Error'] = '#010203'
             $matchedBg = @(Get-ChromaPsStyleEntries -Document $doc | Where-Object { $_.Id -eq 'Formatting.Error' })[0]
-            $matchedBg.Sgr | Should -Be '49'
+            $matchedBg.Sgr | Should -Be '38;2;1;2;3'
         }
         if ($PSVersionTable.PSVersion -ge [version]'7.2') {
             $esc = [string][char]27
@@ -3173,8 +3175,8 @@ Describe 'indexed session colors and apply output' {
             $palette.Add('background', '#1a1311')
             (Format-ChromaPaletteColor -Palette $palette -Hex '#f1e3d3') | Should -Be ($esc + '[39m')
             (Format-ChromaPaletteColor -Palette $palette -Hex '#1A1311' -Background) | Should -Be ($esc + '[49m')
-            (Format-ChromaPaletteColor -Palette $palette -Hex '#1A1311') | Should -Be ($esc + '[49m')
-            (Format-ChromaPaletteColor -Palette $palette -Hex '#1A1311' -Background -Fill) | Should -Be ($esc + '[48;2;26;19;17m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#1A1311') | Should -Be ($esc + '[38;2;26;19;17m')
+            (Format-ChromaPaletteColor -Palette $palette -Hex '#f1e3d3' -Background) | Should -Be ($esc + '[48;2;241;227;211m')
 
             $ember = Resolve-ChromaThemeRecord -Slug 'ember'
             $applied = Get-ChromaPsReadLineAppliedColors -Document $ember.Document
@@ -3354,11 +3356,11 @@ Describe 'indexed session colors and apply output' {
         (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Match '# chroma:active'
         (Read-ChromaLabText $env:CHROMA_PROFILE_DESKTOP) | Should -Not -Match '# chroma:active'
         $miss = chroma linne -Json | ConvertFrom-Json
-        $miss.code | Should -Be 1
+        $miss.code | Should -Be 2
         $miss.error | Should -Match 'Unknown command ''linne'''
         $miss.error | Should -Match 'Did you mean chroma apply linen\?'
         $typo = chroma aply -Json | ConvertFrom-Json
-        $typo.code | Should -Be 1
+        $typo.code | Should -Be 2
         $typo.error | Should -Match 'Did you mean chroma apply\?'
         $typo.error | Should -Not -Match 'chroma apply apply'
         $shell = (Get-Process -Id $PID).Path
@@ -3384,7 +3386,7 @@ Describe 'indexed session colors and apply output' {
         }
         [void]$outTask.Wait()
         [void]$errTask.Wait()
-        $proc.ExitCode | Should -Be 1
+        $proc.ExitCode | Should -Be 2
         $errLines = @(([string]$errTask.Result).Trim() -split "`r?`n" | Where-Object { $_.Trim() })
         $errLines.Count | Should -Be 1
         $errLines[0] | Should -Match 'Did you mean chroma apply linen\?'

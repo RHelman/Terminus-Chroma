@@ -23,9 +23,9 @@ Approved cmdlets do the same work. `chroma` is the short form.
 | `chroma undo` | `Restore-ChromaTheme` |
 | `chroma validate <file>` | `Test-ChromaTheme` |
 
-`chroma` with no command, and `chroma help`, print usage. A missing command exits 1. `help` exits 0.
+`chroma` with no command, and `chroma help`, print usage. A missing command is a usage error and exits 2. `help` exits 0.
 
-A theme slug in place of a command applies that theme. `chroma linen` is `chroma apply linen`. `-Json`, `-WhatIf`, `-Force`, `-CurrentOnly`, and `-NoWindowTheme` pass through. An argument that is neither a command nor a theme exits 1. The message keeps the unknown-command text and names the closest command or theme, for example `Did you mean chroma apply linen?` On Windows PowerShell 5.1 that error is one line, with no CategoryInfo or FullyQualifiedErrorId trailer. `$LASTEXITCODE` stays 1, the code in the table below.
+A theme slug in place of a command applies that theme. `chroma linen` is `chroma apply linen`. `-Json`, `-WhatIf`, `-Force`, `-CurrentOnly`, and `-NoWindowTheme` pass through. An argument that is neither a command nor a theme exits 2. The message keeps the unknown-command text and names the closest command or theme, for example `Did you mean chroma apply linen?` On Windows PowerShell 5.1 that error is one line, with no CategoryInfo or FullyQualifiedErrorId trailer. A missing required argument and an extra argument are the same usage error and also exit 2. `$LASTEXITCODE` stays 2, the code in the table below. An unknown slug, such as `chroma apply missing-theme`, stays 1.
 
 ## Switches
 
@@ -49,8 +49,8 @@ Direct cmdlets (`Set-ChromaTheme`, `Import-ChromaTheme`, `Restore-ChromaTheme`, 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success, including a valid `-WhatIf` |
-| 1 | Unknown command, unknown slug, extra argument, slug already installed, the generated scheme name belongs to someone else, or `settings.json` has no PowerShell profile (unless `-Force`) |
-| 2 | The theme file failed validation, including duplicate keys, a BOM, or an asset that will not stay inside `assets/` |
+| 1 | Unknown slug, slug already installed, the generated scheme name belongs to someone else, or `settings.json` has no PowerShell profile (unless `-Force`) |
+| 2 | Unknown command, missing command, missing required argument, extra argument, or the theme file failed validation, including duplicate keys, a BOM, or an asset that will not stay inside `assets/` |
 | 3 | `settings.json`, the profile, the theme library, or a module install folder could not be read or written. UTF-16 `settings.json` is refused. `install.ps1` exits 3 on the same I/O errors. |
 
 ## Where themes come from
@@ -218,9 +218,9 @@ Switching themes does not forget the original terminal. Apply restores the previ
 
 Appearance keys that the theme sets are written onto those profiles. Omitted keys are left alone. A background image is copied next to the terminal state. Packaged installs get `ms-appdata:///Local/chroma/<slug>/<file>`. Unpackaged installs get an absolute path under the settings directory. Remote URLs are never written.
 
-PSReadLine `#RRGGBB` needs version 2.0.0. Prediction colors need 2.2.0. `chroma apply` warns, skips the keys that version cannot set, and tells you to run `Install-Module PSReadLine -Scope CurrentUser -Force`. `Import-ChromaSession` skips those keys without a warning, so a new tab stays quiet. When a token hex matches one of the theme's 16 palette colors, the match is case-insensitive and `#RGB` is expanded to `#RRGGBB`, and the sequence is an indexed SGR code: `30`–`37` or `90`–`97` for foreground, and `40`–`47` or `100`–`107` for a background token that hits a slot. A slot wins over the default colors. When the hex is not one of those 16 but equals `colors.foreground`, the sequence is `ESC[39m`. When it equals `colors.background`, the sequence is `ESC[49m`. `Selection` and `ListPredictionSelected` are fills: a palette hit uses a background index, and a miss stays 24-bit so the wash is not replaced by the terminal background. Any other hex stays 24-bit (`38;2` or `48;2`), including an imported theme whose tokens are not palette colors. Previews and swatches stay 24-bit so they show the file's exact hex. The same sequences are used on Windows PowerShell 5.1 and on pwsh. The Windows Terminal scheme is still applied.
+PSReadLine `#RRGGBB` needs version 2.0.0. Prediction colors need 2.2.0. `chroma apply` warns, skips the keys that version cannot set, and tells you to run `Install-Module PSReadLine -Scope CurrentUser -Force`. `Import-ChromaSession` skips those keys without a warning, so a new tab stays quiet. When a token hex matches one of the theme's 16 palette colors, the match is case-insensitive and `#RGB` is expanded to `#RRGGBB`, and the sequence is an indexed SGR code: `30`–`37` or `90`–`97` for foreground, and `40`–`47` or `100`–`107` for a background token that hits a slot. A slot wins over the default colors. A text color that is not one of those 16 but equals `colors.foreground` is `ESC[39m`. A fill that is not one of those 16 but equals `colors.background` is `ESC[49m`. A text color that equals the background stays 24-bit `38;2`, and a fill that equals the foreground stays 24-bit `48;2`. `Selection` and `ListPredictionSelected` are fills, so they follow the fill rule. Any other hex stays 24-bit, including an imported theme whose tokens are not palette colors. Previews and swatches stay 24-bit so they show the file's exact hex. The same sequences are used on Windows PowerShell 5.1 and on pwsh. The Windows Terminal scheme is still applied.
 
-Prompt presets are `classic`, `twoLine`, and `pathAndBranch`. The templates live in the module. `pathAndBranch` reads the branch with a fixed `git rev-parse`. If `$LASTEXITCODE` was unset, it is removed again; otherwise the previous value is restored. If the themed prompt throws, the function returns `PS <location>> ` with no color instead of letting PowerShell replace it with bare `PS>`. The prompt path and the `>` both use the foreground sequence, and the branch color (`cyan`) uses the same rule: an indexed code when the hex is a palette slot, `ESC[39m` when it is `colors.foreground` and not a slot, `ESC[49m` when it is `colors.background`, and 24-bit otherwise.
+Prompt presets are `classic`, `twoLine`, and `pathAndBranch`. The templates live in the module. `pathAndBranch` reads the branch with a fixed `git rev-parse`. If `$LASTEXITCODE` was unset, it is removed again; otherwise the previous value is restored. If the themed prompt throws, the function returns `PS <location>> ` with no color instead of letting PowerShell replace it with bare `PS>`. The prompt path and the `>` both use the foreground sequence, and the branch color (`cyan`) is text and uses the same rule: an indexed code when the hex is a palette slot, `ESC[39m` when it equals `colors.foreground` and is not a slot, and 24-bit otherwise. A prompt color that equals `colors.background` stays `38;2`.
 
 Human-readable messages and warnings from apply, undo, install, and uninstall wrap on word boundaries to the host's window width. A backticked span stays whole, and so does a command such as `Install-Module PSReadLine -Scope CurrentUser -Force`. A token longer than the width is placed on its own line. When the host does not report a width, the text is not wrapped. `-Json` is not wrapped.
 
@@ -236,7 +236,7 @@ On PowerShell 7.2 and newer, apply also sets PSStyle formatting colors in the cu
 | `Formatting.TableHeader` | `ESC[1;39m` | Table headers. Bold scheme foreground |
 | `Formatting.FormatAccent` | `ESC[1;34m` | Format accents. Bold blue |
 | `Formatting.Warning` | `ESC[33m` | Warning messages. Yellow |
-| `Formatting.Error`, `Formatting.ErrorAccent` | indexed, `ESC[39m`, or `ESC[49m` | The theme's PSReadLine `Error` color, through the same palette rule as other tokens. Bright red `ESC[91m` when that color is absent or not hex. A hex that matches none of those stays `ESC[38;2;R;G;Bm` |
+| `Formatting.Error`, `Formatting.ErrorAccent` | indexed or `ESC[39m` | The theme's PSReadLine `Error` color. Error is text, so a palette slot is an indexed code and a match on `colors.foreground` is `ESC[39m`. A match on `colors.background` stays `ESC[38;2;R;G;Bm`. Bright red `ESC[91m` when that color is absent or not hex |
 | `Formatting.Verbose` | `ESC[36m` | Verbose messages. Cyan |
 | `Formatting.Debug` | `ESC[90m` | Debug messages. Bright black |
 
