@@ -3912,13 +3912,25 @@ exit 0
         Set-Content -LiteralPath (Join-Path $leftover 'note.txt') -Value 'left' -Encoding utf8
         [System.IO.File]::WriteAllText((Join-Path $leftover '.chroma-partial'), '')
         InModuleScope Chroma { $script:ChromaInstallFault = 'cleanup' }
+        $errorBefore = $global:Error.Count
+        $ev = $null
         try {
-            $caught = @(chroma uninstall 2>&1)
+            $caught = @(chroma uninstall -ErrorVariable ev 2>&1)
         }
         finally {
             InModuleScope Chroma { $script:ChromaInstallFault = '' }
         }
+        # PowerShell 7 puts the record on the error stream. Windows PowerShell 5.1
+        # writes the same text to the host, so 2>&1 has no record, and the stored
+        # record is the one to read.
         $records = @($caught | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+        if (@($records).Count -eq 0) {
+            $records = @($ev | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -eq 'NativeCommandError' })
+        }
+        if (@($records).Count -eq 0 -and $global:Error.Count -gt $errorBefore) {
+            $added = $global:Error.Count - $errorBefore
+            $records = @($global:Error | Select-Object -First $added | Where-Object { $_.FullyQualifiedErrorId -eq 'NativeCommandError' })
+        }
         @($records).Count | Should -Be 1
         $LASTEXITCODE | Should -Be 3
         $shown = $records[0].Exception.Message

@@ -5,6 +5,13 @@
 # only when this user has no Windows Terminal package at all (some Windows Server images).
 $ErrorActionPreference = 'Stop'
 
+# pwsh 7 can see Get-AppxPackage and Add-AppxPackage, then fails to load the
+# Appx module in-process (0x80131539). Both cmdlets come from that module, so
+# load it in Windows PowerShell before either one runs. 5.1 already has them.
+if ($PSVersionTable.PSEdition -eq 'Core') {
+    Import-Module Appx -UseWindowsPowerShell
+}
+
 $arch = [string]$env:PROCESSOR_ARCHITECTURE
 if ($arch -ne 'AMD64' -and $arch -ne 'x64') {
     Write-Host "SKIP: pinned Windows Terminal packages are x64. This runner is $arch, so the package was not installed."
@@ -42,7 +49,7 @@ function Save-ChromaPinnedFile {
 
 function Get-ChromaHighestAppxVersion {
     param([string]$Name)
-    $packages = @(Get-AppxPackage -Name $Name -ErrorAction SilentlyContinue)
+    $packages = @(Get-AppxPackage -Name $Name)
     $highest = $null
     foreach ($package in $packages) {
         if (-not $package -or -not $package.Version) { continue }
@@ -168,8 +175,7 @@ catch {
 
 # A registered package must reach the 1.24 check. Skipping here used to hide
 # 0x80073D02 and leave the runner on 1.23.
-$package = $null
-try { $package = Get-AppxPackage -Name 'Microsoft.WindowsTerminal' -ErrorAction SilentlyContinue } catch { $package = $null }
+$package = @(Get-AppxPackage -Name 'Microsoft.WindowsTerminal') | Select-Object -First 1
 if (-not $package) {
     Write-Host "SKIP: Windows Terminal could not be installed on this runner. $installError"
     Write-Host 'No Microsoft.WindowsTerminal package is registered for this user.'
