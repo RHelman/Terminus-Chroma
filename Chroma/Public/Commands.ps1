@@ -1024,6 +1024,7 @@ function chroma {
     )
     $name = ''
     if ($Command) { $name = $Command.ToLowerInvariant() }
+    $cliAction = Get-ChromaEffectiveErrorAction -Cmdlet $PSCmdlet -LocalAction ([string]$ErrorActionPreference)
     if (-not $name -or $name -eq 'help') {
         $help = @(
             'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-WhatIf]',
@@ -1045,12 +1046,24 @@ function chroma {
                 return
             }
             $help | ForEach-Object { Write-Output $_ }
-            Write-ChromaCliError -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Cmdlet $PSCmdlet
+            Write-ChromaCliError -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Cmdlet $PSCmdlet -Action $cliAction
             return
         }
         $global:LASTEXITCODE = 0
         $help | ForEach-Object { Write-Output $_ }
         return
+    }
+    $errorVariableName = ''
+    if ($PSBoundParameters.ContainsKey('ErrorVariable')) {
+        $errorVariableName = ([string]$PSBoundParameters['ErrorVariable']).TrimStart('+')
+    }
+    $savedErrorCount = $global:Error.Count
+    $savedErrorVariableCount = 0
+    if ($errorVariableName) {
+        $savedVariable = $PSCmdlet.SessionState.PSVariable.Get($errorVariableName)
+        if ($savedVariable -and $null -ne $savedVariable.Value) {
+            $savedErrorVariableCount = @($savedVariable.Value).Count
+        }
     }
     try {
         $known = @{
@@ -1125,12 +1138,14 @@ function chroma {
     catch {
         $code = Get-ChromaErrorCode $_
         $details = Get-ChromaErrorDetails $_
+        $message = $_.Exception.Message
         $global:LASTEXITCODE = $code
+        Clear-ChromaCaughtErrorSpill -Cmdlet $PSCmdlet -ErrorCount $savedErrorCount -VariableName $errorVariableName -VariableCount $savedErrorVariableCount
         if ($Json) {
-            Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json
+            Write-ChromaFailure -Code $code -Message $message -Errors $details -Json
             return
         }
-        Write-ChromaCliError -Message $_.Exception.Message -Cmdlet $PSCmdlet
+        Write-ChromaCliError -Message $message -Cmdlet $PSCmdlet -Action $cliAction
     }
 }
 

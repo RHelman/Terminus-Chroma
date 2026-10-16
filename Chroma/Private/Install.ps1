@@ -297,7 +297,7 @@ function Get-ChromaUninstallDoneLines {
     }
     if ($sawProfile) { $done.Add('removed the profile line') }
     if ($RemovedThemes) { $done.Add('removed imported themes') }
-    if ($RemovedState) { $done.Add('removed the Chroma state file') }
+    if ($RemovedState) { $done.Add('removed saved state') }
     foreach ($versionPath in @($RemovedVersions)) {
         if (-not $versionPath) { continue }
         $leaf = Split-Path -Leaf ([string]$versionPath)
@@ -322,6 +322,11 @@ function Clear-ChromaRemovingCopies {
     if (-not $Parent -or -not (Test-Path -LiteralPath $Parent)) { return }
     foreach ($dir in @(Get-ChildItem -LiteralPath $Parent -Force -Directory -ErrorAction SilentlyContinue)) {
         if ($dir.Name -notlike '.*.removing-*') { continue }
+        # A complete copy never receives this file, so a failed rename-back
+        # survives the next install and uninstall. Only a folder whose delete
+        # already started is removed.
+        $marker = Join-Path $dir.FullName '.chroma-partial'
+        if (-not (Test-Path -LiteralPath $marker)) { continue }
         try {
             if ((Get-ChromaInstallFault) -eq 'cleanup') {
                 $script:ChromaInstallFault = ''
@@ -693,6 +698,16 @@ function Restore-ChromaStagedVersionDirs {
     return @($failed.ToArray())
 }
 
+function Set-ChromaPartialMarker {
+    param([string]$Directory)
+    # The marker is the only signal cleanup uses. Write it before the first
+    # delete, never as part of the rename aside, so an untouched backup stays
+    # unmarked.
+    if (-not $Directory) { return }
+    $marker = Join-Path $Directory '.chroma-partial'
+    [System.IO.File]::WriteAllText($marker, '')
+}
+
 function Remove-ChromaStagedVersionDirs {
     param([string[]]$VersionDirs)
     # Rename every version folder aside before deleting any of them. A rename on
@@ -736,34 +751,47 @@ function Remove-ChromaStagedVersionDirs {
         $record = $records[$index]
         $backup = [string]$record.backup
         $deleteFailed = $false
+        $marked = $false
         $installFault = Get-ChromaInstallFault
-        if ($installFault -eq 'partial-delete' -or $installFault -eq 'partial-then-rename-back') {
-            if ($installFault -eq 'partial-then-rename-back') {
-                $script:ChromaInstallFault = 'rename-back'
+        try {
+            if ($installFault -eq 'partial-delete' -or $installFault -eq 'partial-then-rename-back') {
+                if ($installFault -eq 'partial-then-rename-back') {
+                    $script:ChromaInstallFault = 'rename-back'
+                }
+                else {
+                    $script:ChromaInstallFault = ''
+                }
+                Set-ChromaPartialMarker -Directory $backup
+                $marked = $true
+                $manifest = Join-Path $backup 'Chroma.psd1'
+                if (Test-Path -LiteralPath $manifest) {
+                    Remove-Item -LiteralPath $manifest -Force -ErrorAction SilentlyContinue
+                }
+                $deleteFailed = $true
             }
             else {
-                $script:ChromaInstallFault = ''
-            }
-            $manifest = Join-Path $backup 'Chroma.psd1'
-            if (Test-Path -LiteralPath $manifest) {
-                Remove-Item -LiteralPath $manifest -Force -ErrorAction SilentlyContinue
-            }
-            $deleteFailed = $true
-        }
-        else {
-            try {
+                Set-ChromaPartialMarker -Directory $backup
+                $marked = $true
                 Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop
             }
-            catch {
-                if (Test-Path -LiteralPath $backup) { $deleteFailed = $true }
+        }
+        catch {
+            if (Test-Path -LiteralPath $backup) {
+                $deleteFailed = $true
+                $markerPath = Join-Path $backup '.chroma-partial'
+                # A recursive delete can remove the marker and then fail. Put it
+                # back so the next cleanup still recognizes a partial folder.
+                if ($marked -and -not (Test-Path -LiteralPath $markerPath)) {
+                    try { Set-ChromaPartialMarker -Directory $backup }
+                    catch { $deleteFailed = $true }
+                }
             }
         }
         if (-not (Test-Path -LiteralPath $backup)) {
             $removed.Add([string]$record.original)
             continue
         }
-        if ($deleteFailed) {
-            $partial.Add($backup)
+        if ($deleteFailed -or $marked) {
             $rest = New-Object System.Collections.Generic.List[object]
             $complete = New-Object System.Collections.Generic.List[string]
             for ($later = $index + 1; $later -lt $records.Count; $later++) {
@@ -771,6 +799,15 @@ function Remove-ChromaStagedVersionDirs {
             }
             foreach ($path in @(Restore-ChromaStagedVersionDirs -Staged @($rest.ToArray()))) {
                 if ($path) { $complete.Add([string]$path) }
+            }
+            # No marker means delete never started. That folder is a complete
+            # copy, and cleanup will not remove it.
+            $markerPath = Join-Path $backup '.chroma-partial'
+            if ($marked -or (Test-Path -LiteralPath $markerPath)) {
+                $partial.Add($backup)
+            }
+            else {
+                $complete.Add($backup)
             }
             return [pscustomobject]@{
                 Removed  = @($removed.ToArray())
@@ -1056,10 +1093,17 @@ function Format-ChromaUninstallStopped {
     $leftKept = New-Object System.Collections.Generic.List[string]
     foreach ($item in @($Left | Where-Object { $_ })) {
         $named = $false
-        foreach ($path in @($copies)) {
+        foreach ($path in $partialItems) {
             if (Test-ChromaLeftNamesCopy -Item ([string]$item) -CopyPath ([string]$path)) { $named = $true }
         }
         if (-not $named) { $leftKept.Add([string]$item) }
+    }
+    foreach ($path in $completeItems) {
+        $known = $false
+        foreach ($item in @($leftKept)) {
+            if ([string]$item -eq [string]$path) { $known = $true }
+        }
+        if (-not $known -and $path) { $leftKept.Add([string]$path) }
     }
     $sentences = New-Object System.Collections.Generic.List[string]
     $sentences.Add('Uninstall stopped.')
@@ -1067,9 +1111,12 @@ function Format-ChromaUninstallStopped {
     if ($changedItems.Count -gt 0) {
         $sentences.Add('Already changed: ' + ([string]::Join(', ', $changedItems)) + '.')
     }
-    $leftText = 'nothing'
-    if ($leftKept.Count -gt 0) { $leftText = [string]::Join(', ', $leftKept.ToArray()) }
-    $sentences.Add('Still in place: ' + $leftText + '.')
+    # Nothing left: leave this sentence out, the same way an empty change list
+    # leaves out "Already changed". An intact copy is listed here. A partly
+    # removed copy is not; it has its own sentence.
+    if ($leftKept.Count -gt 0) {
+        $sentences.Add('Still in place: ' + ([string]::Join(', ', $leftKept.ToArray())) + '.')
+    }
     foreach ($path in $partialItems) {
         $sentences.Add("A partly removed copy is left at " + $path + ". It's safe to delete.")
     }
