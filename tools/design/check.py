@@ -183,6 +183,19 @@ def bright_name(hue: str) -> str:
     return "bright" + hue[0].upper() + hue[1:]
 
 
+def token_value_failure(slug: str, name: str, value: object) -> str | None:
+    """Failure when a PSReadLine token is null or otherwise not a hex string.
+
+    The summary line already leads with the theme slug; the text repeats it so
+    a failure still names the theme and the token on its own.
+    """
+    if isinstance(value, str):
+        return None
+    if value is None:
+        return f"{slug}: token {name} is null"
+    return f"{slug}: token {name} is not a string ({type(value).__name__})"
+
+
 def check(doc: dict) -> tuple[list[str], dict]:
     """Measure one theme. Failures are strings; numbers are for the summary."""
     colors = doc["colors"]
@@ -221,7 +234,15 @@ def check(doc: dict) -> tuple[list[str], dict]:
     slug = doc["metadata"]["slug"]
     allowed = {canonical_hex(colors[slot]) for slot in PALETTE_SLOTS}
     allowed.add(canonical_hex(foreground))
-    foreground_tokens = {name: color for name, color in tokens.items() if name not in BG_TOKENS}
+    foreground_tokens: dict[str, str] = {}
+    for name, color in tokens.items():
+        if name in BG_TOKENS:
+            continue
+        failure = token_value_failure(slug, name, color)
+        if failure is not None:
+            fails.append(failure)
+            continue
+        foreground_tokens[name] = color
     for name, color in foreground_tokens.items():
         ratio = contrast(color, background)
         numbers["tok"][name] = ratio
@@ -244,6 +265,10 @@ def check(doc: dict) -> tuple[list[str], dict]:
             fails.append(f"missing background token {name}")
             continue
         selection = tokens[name]
+        failure = token_value_failure(slug, name, selection)
+        if failure is not None:
+            fails.append(failure)
+            continue
         record = {
             "color": selection,
             "vs_bg": contrast(selection, background),
@@ -377,8 +402,23 @@ def format_summary(slug: str, numbers: dict, fails: list[str]) -> str:
     return " ".join(pieces) + "  " + status
 
 
+def is_full_bundled_run(paths: list[pathlib.Path]) -> bool:
+    """True when every bundled theme and example is in the run, and nothing else.
+
+    No arguments selects that set. Passing the same files explicitly, which is
+    what CI does, is the same run. A single theme or any other subset is not.
+    """
+    bundled = {path.resolve() for path in DEFAULT}
+    checked = {path.resolve() for path in paths}
+    return bool(bundled) and checked == bundled
+
+
 def main(argv: list[str]) -> int:
-    """Check the paths on the command line, or every bundled theme and example."""
+    """Check the paths on the command line, or every bundled theme and example.
+
+    metrics.json is rewritten only for a full run over all bundled themes and
+    examples. A partial run prints its results and leaves metrics.json untouched.
+    """
     WARN.clear()
     paths = [pathlib.Path(argument) for argument in argv] or list(DEFAULT)
     if not paths:
@@ -398,8 +438,9 @@ def main(argv: list[str]) -> int:
     for warning in dict.fromkeys(WARN):
         print("  warn:", warning)
 
-    with open(METRICS, "w", encoding="utf-8") as handle:
-        json.dump(metrics, handle, indent=1)
+    if is_full_bundled_run(paths):
+        with open(METRICS, "w", encoding="utf-8") as handle:
+            json.dump(metrics, handle, indent=1)
     return 0 if all_ok else 1
 
 
