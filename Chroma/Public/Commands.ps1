@@ -336,6 +336,40 @@ function Set-ChromaTheme {
         $rawExtra = Get-ChromaDictValue $state 'extraProfiles'
         if ($null -ne $rawExtra) { $rememberedProfiles = @($rawExtra) }
     }
+    if ($null -ne $requestedProfiles) {
+        $catalog = @()
+        $catalogFailed = $false
+        foreach ($settingsPath in $settingsPaths) {
+            try {
+                $catalogFile = Read-ChromaUtf8File $settingsPath
+                $catalogDoc = Read-ChromaJsonCDocument $catalogFile.Text
+                foreach ($catalogProfile in @(Get-ChromaSettingsProfiles $catalogDoc.Root)) {
+                    if ($null -ne $catalogProfile) { $catalog += $catalogProfile }
+                }
+            }
+            catch {
+                $catalogFailed = $true
+                break
+            }
+        }
+        if (-not $catalogFailed) {
+            $availableProfiles = @(Get-ChromaAvailableProfileNames $catalog)
+            $missingProfiles = New-Object System.Collections.Generic.List[string]
+            foreach ($requestedName in @($requestedProfiles)) {
+                $wanted = [string]$requestedName
+                $matchedName = $false
+                foreach ($candidateName in @($availableProfiles)) {
+                    if (Test-ChromaSameProfileName $candidateName $wanted) { $matchedName = $true }
+                }
+                if (-not $matchedName) { $missingProfiles.Add($wanted) }
+            }
+            if ($missingProfiles.Count -gt 0) {
+                Write-ChromaFailure -Code 2 -Message (Get-ChromaUnknownProfileMessage -Missing @($missingProfiles.ToArray()) -Available $availableProfiles) -Json:$Json
+                return
+            }
+        }
+    }
+    $skippedExtraNames = New-Object System.Collections.Generic.List[string]
     foreach ($settingsPath in $settingsPaths) {
         try {
             $file = Read-ChromaUtf8File $settingsPath
@@ -350,6 +384,19 @@ function Set-ChromaTheme {
                 }
                 foreach ($name in @($reverted.RemovedWindowThemes)) {
                     $ownedWindow = @(Remove-ChromaOwnedWindowTheme -OwnedList $ownedWindow -SettingsPath $settingsPath -ThemeName $name)
+                }
+                if ($useRememberedProfiles) {
+                    foreach ($colorConflict in @($reverted.ColorSchemeConflicts)) {
+                        if ($null -eq $colorConflict) { continue }
+                        if ([string]$colorConflict.Kind -ne 'extra') { continue }
+                        $tabName = [string]$colorConflict.Name
+                        if (-not $tabName) { continue }
+                        $knownTab = $false
+                        foreach ($existingTab in $skippedExtraNames) {
+                            if (Test-ChromaSameProfileName $existingTab $tabName) { $knownTab = $true }
+                        }
+                        if (-not $knownTab) { $skippedExtraNames.Add($tabName) }
+                    }
                 }
             }
             $ownedWindowNames = @(Get-ChromaOwnedNamesFromList -OwnedList $ownedWindow -SettingsPath $settingsPath)
@@ -366,6 +413,7 @@ function Set-ChromaTheme {
                 SelectAllProfiles      = [bool]$AllProfiles
                 UseRememberedProfiles  = [bool]$useRememberedProfiles
                 RememberedProfiles     = $rememberedProfiles
+                SkipExtraNames         = @($skippedExtraNames.ToArray())
             }
             # An omitted -Profiles must stay unbound. Binding $null as a
             # string array becomes empty and would hide the remembered set.
@@ -404,6 +452,11 @@ function Set-ChromaTheme {
         return
     }
     $warnings = New-Object System.Collections.Generic.List[string]
+    foreach ($tabName in $skippedExtraNames) {
+        if (-not $tabName) { continue }
+        $warnings.Add("Left the '$tabName' tab's colors as they are, because they were changed after Chroma set them.")
+        $warnings.Add("To theme it again, run: chroma apply $($record.Slug) -Profiles '$tabName'")
+    }
     if ($matchedProfiles -eq 0 -and $Force -and $extraWrittenCount -eq 0) {
         $warnings.Add('No Windows PowerShell or PowerShell profile was found in settings.json. The color scheme was written because -Force was specified.')
     }
@@ -862,7 +915,12 @@ function Restore-ChromaTheme {
                 }
                 else {
                     $conflicts.Add([string]$result.Detail)
-                    $warnings.Add("Left '$($result.Detail)' unchanged because it no longer matches the value Chroma wrote.")
+                    if ([string]$result.Detail -eq 'colorScheme' -and [string]$result.ProfileName) {
+                        $warnings.Add("Left the '$($result.ProfileName)' tab's colors as they are, because they were changed after Chroma set them.")
+                    }
+                    else {
+                        $warnings.Add("Left '$($result.Detail)' unchanged because it no longer matches the value Chroma wrote.")
+                    }
                 }
             }
             elseif ($result.Status -eq 'reverted') {
@@ -1132,7 +1190,7 @@ function chroma {
             '  uninstall                Undo the theme and remove the installed module (-RemoveThemes also deletes imported themes)',
             '  undo                     Revert keys Chroma wrote, including color schemes on other profiles. Chroma stays installed',
             '  validate <file>          Check a theme file',
-            'Other Windows Terminal profiles get the color scheme only: the 16 colors, background, foreground, and cursor. The prompt, PSReadLine, and PSStyle stay on PowerShell. Git Bash in its own mintty window, outside Windows Terminal, is not supported yet.',
+            'Other Windows Terminal profiles get the color scheme only: the 16 colors, background, foreground, and cursor. The prompt, PSReadLine, and PSStyle stay on PowerShell. Git Bash in its own mintty window, outside Windows Terminal, is not supported yet. chroma undo is the only way back to PowerShell-only.',
             'Exit codes: 0 success, 1 unknown slug, 2 unknown command or usage error or invalid theme, 3 file could not be read or written.'
         )
         if (-not $name) {

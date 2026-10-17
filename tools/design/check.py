@@ -188,6 +188,47 @@ def bright_name(hue: str) -> str:
 _HEX_COLOR = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
 
 
+def hex_field_failure(slug: str, key: str, value: object) -> str | None:
+    """Failure when a theme color is null, not a string, or not hex.
+
+    Invalid hex such as ``#zz`` or ``#zzzzzz`` is a one-line failure. It must
+    not reach rgb() and raise ValueError.
+    """
+    if isinstance(value, str):
+        if _HEX_COLOR.fullmatch(value):
+            return None
+        return f"{slug}: {key} is not a hex color ({value})"
+    if value is None:
+        return f"{slug}: {key} is null"
+    return f"{slug}: {key} is not a string ({type(value).__name__})"
+
+
+def color_hex_failures(doc: dict) -> list[str]:
+    """Invalid palette, background, foreground, and optional color values.
+
+    These are measured with rgb(). A bad value has to fail here, before check(),
+    so the process prints the theme and the key and exits 1.
+    """
+    metadata = doc.get("metadata") if isinstance(doc, dict) else None
+    slug = "theme"
+    if isinstance(metadata, dict) and metadata.get("slug"):
+        slug = str(metadata["slug"])
+    colors = doc.get("colors") if isinstance(doc, dict) else None
+    if not isinstance(colors, dict):
+        return [f"{slug}: colors is not an object"]
+    keys = ["background", "foreground", *PALETTE_SLOTS, "selectionBackground", "cursorColor"]
+    failures: list[str] = []
+    seen: set[str] = set()
+    for key in keys:
+        if key in seen or key not in colors:
+            continue
+        seen.add(key)
+        failure = hex_field_failure(slug, f"colors.{key}", colors[key])
+        if failure:
+            failures.append(failure)
+    return failures
+
+
 def token_value_failure(slug: str, name: str, value: object) -> str | None:
     """Failure when a PSReadLine token is null, not a string, or not hex.
 
@@ -437,8 +478,14 @@ def main(argv: list[str]) -> int:
     metrics: dict = {}
     for path in paths:
         document = json.loads(path.read_text(encoding="utf-8"))
-        fails, numbers = check(document)
         slug = document["metadata"]["slug"]
+        hex_fails = color_hex_failures(document)
+        if hex_fails:
+            for failure in hex_fails:
+                print(failure)
+            all_ok = False
+            continue
+        fails, numbers = check(document)
         metrics[slug] = numbers
         print(format_summary(slug, numbers, fails))
         all_ok = all_ok and not fails
