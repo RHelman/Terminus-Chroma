@@ -158,7 +158,7 @@ Plain output follows the same rules as `chroma list`: a redirected stream, a pip
 Without `-Json`, the same samples are written with truecolor ANSI. Unknown slug:
 
 ```json
-{ "ok": false, "code": 1, "error": "Theme 'missing' was not found." }
+{ "ok": false, "code": 1, "error": "chroma: Theme 'missing' was not found." }
 ```
 
 ## chroma apply
@@ -352,7 +352,7 @@ Undo also restores `colorScheme` on each extra profile Chroma changed. The value
 {
   "ok": false,
   "code": 2,
-  "error": "Theme is not valid.",
+  "error": "chroma: Theme is not valid.",
   "valid": false,
   "errors": [
     { "path": "$.metadata.slug", "keyword": "pattern", "message": "Value does not match the required pattern." }

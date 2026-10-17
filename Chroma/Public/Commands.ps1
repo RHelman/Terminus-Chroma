@@ -9,10 +9,14 @@ function Write-ChromaFailure {
     param([int]$Code, [string]$Message, [object[]]$Errors, [switch]$Json, [switch]$Valid)
     $global:LASTEXITCODE = $Code
     if ($Json) {
+        # Same rule as Write-ChromaCliError: one chroma: prefix, and only when
+        # the message does not already start with it.
+        $text = [string]$Message
+        if ($text -notlike 'chroma:*') { $text = 'chroma: ' + $text }
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
         $payload.Add('ok', $false)
         $payload.Add('code', $Code)
-        $payload.Add('error', $Message)
+        $payload.Add('error', $text)
         if ($PSBoundParameters.ContainsKey('Valid')) { $payload.Add('valid', [bool]$Valid) }
         if ($Errors -and @($Errors).Count -gt 0) {
             $items = New-Object System.Collections.Generic.List[psobject]
@@ -1269,7 +1273,7 @@ function chroma {
             }
         }
         elseif ($profilesBound -and $AllProfiles) {
-            Stop-Chroma 2 'chroma: Pass -Profiles or -AllProfiles, not both.'
+            Stop-Chroma 2 'Pass -Profiles or -AllProfiles, not both.'
         }
         switch ($name) {
             'list' {

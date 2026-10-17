@@ -615,6 +615,35 @@ Describe 'exit codes and completion' {
         $needsSlug.code | Should -Be 2
     }
 
+    It 'starts every -Json error with one chroma prefix' {
+        $cases = @(
+            @{ Name = 'theme'; Code = 1 },
+            @{ Name = 'command'; Code = 2 },
+            @{ Name = 'profile'; Code = 2 },
+            @{ Name = 'both'; Code = 2 },
+            @{ Name = 'blank'; Code = 2 },
+            @{ Name = 'preview'; Code = 2 },
+            @{ Name = 'extra'; Code = 2 }
+        )
+        foreach ($case in $cases) {
+            $doc = $null
+            switch ($case.Name) {
+                'theme' { $doc = chroma apply missing-theme -Json | ConvertFrom-Json }
+                'command' { $doc = chroma xyzzy -Json | ConvertFrom-Json }
+                'profile' { $doc = chroma apply ember -Profiles 'Nope' -Json | ConvertFrom-Json }
+                'both' { $doc = chroma apply ember -Profiles 'Command Prompt' -AllProfiles -Json | ConvertFrom-Json }
+                'blank' { $doc = chroma apply ember -Profiles '' -Json | ConvertFrom-Json }
+                'preview' { $doc = chroma preview -Json | ConvertFrom-Json }
+                'extra' { $doc = chroma list extra -Json | ConvertFrom-Json }
+            }
+            $doc.ok | Should -BeFalse
+            $doc.code | Should -Be $case.Code
+            [string]$doc.error | Should -Match '^chroma: '
+            [string]$doc.error | Should -Not -Match '^chroma: chroma:'
+            @([regex]::Matches([string]$doc.error, 'chroma:')).Count | Should -Be 1
+        }
+    }
+
     It 'prefixes CLI errors so PowerShell 7 can redirect them' {
         if ($PSVersionTable.PSVersion.Major -ge 6) {
             $savedView = $ErrorView
