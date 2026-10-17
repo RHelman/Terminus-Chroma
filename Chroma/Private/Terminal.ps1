@@ -836,8 +836,9 @@ function Undo-ChromaSettingsEntry {
         $entryKind = [string](Get-ChromaDictValue $Entry 'kind')
         $profile = Find-ChromaProfileForEntry $doc.Root $Entry
         if (-not $profile) {
-            if ($priorMissing) { return (New-ChromaUndoResult -Text $Text -Status 'missing' -Detail $property) }
-            return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail $property -ProfileName $profileName -EntryKind $entryKind)
+            # The tab was removed. That is not a hand edit of its colorScheme,
+            # even when Chroma had saved the previous value.
+            return (New-ChromaUndoResult -Text $Text -Status 'missing' -Detail $property)
         }
         $prop = Find-ChromaPropertyByPath $profile $property
     }

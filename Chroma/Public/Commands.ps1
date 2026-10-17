@@ -475,7 +475,8 @@ function Set-ChromaTheme {
     foreach ($tabName in $skippedExtraNames) {
         if (-not $tabName) { continue }
         $warnings.Add("Left the '$tabName' tab's colors as they are, because they were changed after Chroma set them.")
-        $quotedTab = $tabName.Replace("'", "''")
+        # Doubles ' and the curly quotes PowerShell treats as single quotes, on 5.1 and 7.
+        $quotedTab = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($tabName)
         $warnings.Add("To theme it again, run: chroma apply $($record.Slug) -Profiles '$quotedTab'")
     }
     if ($matchedProfiles -eq 0 -and $Force -and $extraWrittenCount -eq 0) {
@@ -724,7 +725,15 @@ function Set-ChromaTheme {
     catch {
         Write-ChromaHostMessage -Warning -Message ("The theme was written, but the current session could not be updated: " + $_.Exception.Message)
     }
-    foreach ($warning in @($warnings)) { Write-ChromaHostMessage -Warning -Message $warning }
+    foreach ($warning in @($warnings)) {
+        $hintPrefix = 'To theme it again, run: '
+        if ($warning -like ($hintPrefix + '*')) {
+            $command = $warning.Substring($hintPrefix.Length)
+            Write-ChromaHostMessage -Warning -Literal -Message ('To theme it again, run:' + "`n" + '  ' + $command)
+            continue
+        }
+        Write-ChromaHostMessage -Warning -Message $warning
+    }
     $checkoutTip = Get-ChromaCheckoutTip
     $clearTip = Get-ChromaClearTip -PreviousSlug ([string]$previousSlug) -NextTone ([string]$record.Tone)
     # The tip lookup can skip a broken library theme. The success code is set

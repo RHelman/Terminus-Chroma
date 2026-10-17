@@ -358,13 +358,20 @@ function Write-ChromaHostMessage {
     param(
         [AllowNull()][string]$Message,
         [switch]$Warning,
-        [switch]$HostOnly
+        [switch]$HostOnly,
+        [switch]$Literal
     )
     if ([string]::IsNullOrEmpty($Message)) { return }
-    # Write-Warning prints "WARNING: " before the text. Leave room for that prefix.
-    $prefix = 0
-    if ($Warning) { $prefix = 9 }
-    $text = Format-ChromaHostMessage -Text $Message -Prefix $prefix
+    # Literal skips width formatting. The re-theme command uses it so a long line stays intact.
+    if ($Literal) {
+        $text = [string]$Message
+    }
+    else {
+        # Write-Warning prints "WARNING: " before the text. Leave room for that prefix.
+        $prefix = 0
+        if ($Warning) { $prefix = 9 }
+        $text = Format-ChromaHostMessage -Text $Message -Prefix $prefix
+    }
     if ($Warning) {
         Write-Warning $text
         return
