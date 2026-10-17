@@ -5450,6 +5450,89 @@ Describe 'other Windows Terminal profiles' {
         }
     }
 
+    It 'follows a renamed tab in its settings file and restores that tab on undo' {
+        $lab = New-ChromaSharedGuidSettings
+        Mock Get-ChromaSettingsPaths -ModuleName Chroma -MockWith {
+            return @($env:CHROMA_LAB_STABLE, $env:CHROMA_LAB_PREVIEW)
+        }
+        try {
+            $applied = chroma apply ember -Profiles 'Git Bash' -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            $stableText = [System.IO.File]::ReadAllText($lab.Stable)
+            $renamed = $stableText.Replace('"name": "Git Bash"', '"name": "Dev Bash"')
+            [System.IO.File]::WriteAllText($lab.Stable, $renamed, $script:Utf8)
+            $printed = @()
+            $againRaw = chroma apply moss -Json -WarningVariable printed
+            $againRaw | Should -Not -Match 'Other Bash'
+            $again = $againRaw | ConvertFrom-Json
+            $again.ok | Should -BeTrue
+            @($again.extraProfiles) | Should -Contain 'Dev Bash'
+            @($again.extraProfiles) | Should -Not -Contain 'Other Bash'
+            @($again.warnings | Where-Object { $_ -match 'Other Bash|no longer in settings.json' }).Count | Should -Be 0
+            $flat = ((@($printed) | ForEach-Object { [string]$_ }) -join ' ')
+            $flat | Should -Not -Match 'Other Bash'
+            $flat | Should -Not -Match 'no longer in settings.json'
+            (Get-ChromaLabProfileSlice (Read-ChromaLabText $lab.Stable) 'Dev Bash') | Should -Match '"colorScheme": "Chroma - Moss"'
+            (Get-ChromaLabProfileSlice (Read-ChromaLabText $lab.Preview) 'Other Bash') | Should -Be $lab.OtherBash
+            $undo = chroma undo -Json | ConvertFrom-Json
+            $undo.ok | Should -BeTrue
+            @($undo.warnings | Where-Object { $_ -match 'Other Bash|Dev Bash|Git Bash' }).Count | Should -Be 0
+            $restored = Get-ChromaLabProfileSlice (Read-ChromaLabText $lab.Stable) 'Dev Bash'
+            $expected = (Get-ChromaLabProfileSlice $lab.StableText 'Git Bash').Replace('"name": "Git Bash"', '"name": "Dev Bash"')
+            $restored | Should -Be $expected
+            [System.IO.File]::ReadAllText($lab.Preview) | Should -Be $lab.PreviewText
+        }
+        finally {
+            Remove-Item Env:CHROMA_LAB_STABLE -ErrorAction SilentlyContinue
+            Remove-Item Env:CHROMA_LAB_PREVIEW -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'ties an older saved tab to the file where its name matches' {
+        $lab = New-ChromaSharedGuidSettings
+        Mock Get-ChromaSettingsPaths -ModuleName Chroma -MockWith {
+            return @($env:CHROMA_LAB_STABLE, $env:CHROMA_LAB_PREVIEW)
+        }
+        try {
+            $applied = chroma apply ember -Profiles 'Git Bash' -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            $recorded = InModuleScope Chroma { Read-ChromaState }
+            $paths = New-Object System.Collections.Generic.List[string]
+            foreach ($extra in @($recorded['extraProfiles'])) {
+                if ($null -eq $extra) { continue }
+                $path = ''
+                if ($extra -is [System.Collections.IDictionary] -and $extra.Contains('path')) { $path = [string]$extra['path'] }
+                $paths.Add($path)
+            }
+            @($paths) | Should -Contain $lab.Stable
+            @($paths) | Should -Not -Contain $lab.Preview
+            InModuleScope Chroma {
+                $state = Read-ChromaState
+                foreach ($extra in @($state['extraProfiles'])) {
+                    if ($extra -is [System.Collections.IDictionary] -and $extra.Contains('path')) {
+                        [void]$extra.Remove('path')
+                    }
+                }
+                Write-ChromaState $state
+            }
+            $printed = @()
+            $againRaw = chroma apply moss -Json -WarningVariable printed
+            $againRaw | Should -Not -Match 'Other Bash'
+            $again = $againRaw | ConvertFrom-Json
+            $again.ok | Should -BeTrue
+            @($again.extraProfiles) | Should -Be @('Git Bash')
+            @($again.warnings | Where-Object { $_ -match 'Other Bash|no longer in settings.json' }).Count | Should -Be 0
+            $flat = ((@($printed) | ForEach-Object { [string]$_ }) -join ' ')
+            $flat | Should -Not -Match 'Other Bash'
+            (Get-ChromaLabProfileSlice (Read-ChromaLabText $lab.Stable) 'Git Bash') | Should -Match '"colorScheme": "Chroma - Moss"'
+            (Get-ChromaLabProfileSlice (Read-ChromaLabText $lab.Preview) 'Other Bash') | Should -Be $lab.OtherBash
+        }
+        finally {
+            Remove-Item Env:CHROMA_LAB_STABLE -ErrorAction SilentlyContinue
+            Remove-Item Env:CHROMA_LAB_PREVIEW -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'does not warn when a remembered tab exists in only one settings file' {
         $stableDir = Join-Path $script:Lab 'stable-remembered'
         $previewDir = Join-Path $script:Lab 'preview-remembered'

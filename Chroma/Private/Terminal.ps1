@@ -153,7 +153,7 @@ function Get-ChromaProfileLabel {
 }
 
 function Get-ChromaProfileIdentity {
-    param($Record)
+    param($Record, [string]$SettingsPath)
     $item = New-Object System.Collections.Specialized.OrderedDictionary
     $name = ''
     $guid = ''
@@ -171,7 +171,28 @@ function Get-ChromaProfileIdentity {
     $item.Add('name', $name)
     $item.Add('guid', $guid)
     $item.Add('source', $source)
+    if ($SettingsPath) { $item.Add('path', $SettingsPath) }
     return ,$item
+}
+
+function Get-ChromaIdentityPath {
+    param($Identity)
+    if ($null -eq $Identity) { return '' }
+    $path = [string](Get-ChromaDictValue $Identity 'path')
+    if ($path) { return $path }
+    if ($Identity.PSObject -and $Identity.PSObject.Properties['path'] -and -not ($Identity -is [System.Collections.IDictionary])) {
+        return [string]$Identity.path
+    }
+    return ''
+}
+
+function Test-ChromaSameSettingsPath {
+    param([AllowNull()][string]$Left, [AllowNull()][string]$Right)
+    if (-not $Left -or -not $Right) { return $false }
+    if ($env:OS -eq 'Windows_NT') {
+        return $Left.Equals($Right, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+    return $Left.Equals($Right, [System.StringComparison]::Ordinal)
 }
 
 function Test-ChromaSameProfileName {
@@ -187,16 +208,17 @@ function Test-ChromaIdentitySame {
     $rightId = $Right
     if (-not ($Left -is [System.Collections.IDictionary])) { $leftId = Get-ChromaProfileIdentity $Left }
     if (-not ($Right -is [System.Collections.IDictionary])) { $rightId = Get-ChromaProfileIdentity $Right }
-    $leftName = [string](Get-ChromaDictValue $leftId 'name')
-    $rightName = [string](Get-ChromaDictValue $rightId 'name')
-    # Saved extras are the tabs the user named. The same guid in another file
-    # can be a different tab, so two names stay two profiles.
-    if ($leftName -and $rightName) {
-        return (Test-ChromaSameProfileName $leftName $rightName)
+    $leftPath = Get-ChromaIdentityPath $leftId
+    $rightPath = Get-ChromaIdentityPath $rightId
+    # The same guid in another settings file is a different tab.
+    if ($leftPath -and $rightPath -and -not (Test-ChromaSameSettingsPath $leftPath $rightPath)) {
+        return $false
     }
     $leftGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $leftId 'guid'))
     $rightGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $rightId 'guid'))
     if ($leftGuid -and $rightGuid) { return ($leftGuid -eq $rightGuid) }
+    $leftName = [string](Get-ChromaDictValue $leftId 'name')
+    $rightName = [string](Get-ChromaDictValue $rightId 'name')
     return (Test-ChromaSameProfileName $leftName $rightName)
 }
 
@@ -275,19 +297,8 @@ function Find-ChromaProfilesForIdentity {
     param($Profiles, $Identity)
     $matches = New-Object System.Collections.Generic.List[object]
     if ($null -eq $Identity) { return @() }
-    $name = [string](Get-ChromaDictValue $Identity 'name')
-    if (-not $name -and $Identity.PSObject -and $Identity.PSObject.Properties['Name'] -and -not ($Identity -is [System.Collections.IDictionary])) {
-        $name = [string]$Identity.Name
-    }
-    # Match a saved extra by name inside this file. A shared guid must not
-    # select a different name from the other settings file.
-    if ($name) {
-        foreach ($profile in @($Profiles)) {
-            if ($null -eq $profile) { continue }
-            if (Test-ChromaSameProfileName $profile.Name $name) { $matches.Add($profile) }
-        }
-        return @($matches.ToArray())
-    }
+    # Guid wins inside the profiles the caller passed, so a renamed tab in
+    # that settings file still matches. Callers pass one file.
     $guid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $Identity 'guid'))
     if (-not $guid -and $Identity.PSObject -and $Identity.PSObject.Properties['Guid'] -and -not ($Identity -is [System.Collections.IDictionary])) {
         $guid = Get-ChromaNormalizedGuid ([string]$Identity.Guid)
@@ -296,6 +307,17 @@ function Find-ChromaProfilesForIdentity {
         foreach ($profile in @($Profiles)) {
             if ($null -eq $profile) { continue }
             if ((Get-ChromaNormalizedGuid $profile.Guid) -eq $guid) { $matches.Add($profile) }
+        }
+    }
+    if ($matches.Count -gt 0) { return @($matches.ToArray()) }
+    $name = [string](Get-ChromaDictValue $Identity 'name')
+    if (-not $name -and $Identity.PSObject -and $Identity.PSObject.Properties['Name'] -and -not ($Identity -is [System.Collections.IDictionary])) {
+        $name = [string]$Identity.Name
+    }
+    if ($name) {
+        foreach ($profile in @($Profiles)) {
+            if ($null -eq $profile) { continue }
+            if (Test-ChromaSameProfileName $profile.Name $name) { $matches.Add($profile) }
         }
     }
     return @($matches.ToArray())
@@ -330,7 +352,7 @@ function Test-ChromaPowerShellProfileRecord {
 }
 
 function Add-ChromaExtraProfileChoice {
-    param($Write, $Remember, $HandledStarts, $Record)
+    param($Write, $Remember, $HandledStarts, $Record, [string]$SettingsPath)
     if ($null -eq $Record) { return }
     # PowerShell profiles are themed by the edition loop. They are never extras,
     # so -CurrentOnly cannot leak the other edition through the remembered set.
@@ -341,7 +363,7 @@ function Add-ChromaExtraProfileChoice {
         if ($null -eq $existing) { continue }
         if (Test-ChromaIdentitySame $existing $Record) { $known = $true }
     }
-    if (-not $known) { [void]$Remember.Add((Get-ChromaProfileIdentity $Record)) }
+    if (-not $known) { [void]$Remember.Add((Get-ChromaProfileIdentity $Record -SettingsPath $SettingsPath)) }
     $start = [string][int]$Record.Node.Start
     if ($HandledStarts.ContainsKey($start)) { return }
     foreach ($item in $Write) {
@@ -360,7 +382,8 @@ function Resolve-ChromaExtraProfileSelection {
         [bool]$UseRememberedProfiles,
         $RememberedProfiles,
         [AllowNull()][string[]]$SkipExtraNames,
-        [AllowNull()]$KnownProfiles
+        [AllowNull()]$KnownProfiles,
+        [string]$SettingsPath
     )
     $write = New-Object System.Collections.Generic.List[object]
     $remember = New-Object System.Collections.Generic.List[object]
@@ -368,7 +391,7 @@ function Resolve-ChromaExtraProfileSelection {
     if ($SelectAllProfiles) {
         foreach ($profile in @($Profiles)) {
             if ($null -eq $profile) { continue }
-            Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $profile
+            Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $profile -SettingsPath $SettingsPath
         }
     }
     elseif ($null -ne $ProfileNames) {
@@ -387,7 +410,7 @@ function Resolve-ChromaExtraProfileSelection {
                     if (Test-ChromaSameProfileName $profile.Name $wanted) { $matches.Add($profile) }
                 }
                 foreach ($match in @($matches.ToArray())) {
-                    Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $match
+                    Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $match -SettingsPath $SettingsPath
                 }
             }
         }
@@ -397,24 +420,52 @@ function Resolve-ChromaExtraProfileSelection {
             if ($null -eq $identity) { continue }
             if (Test-ChromaPowerShellProfileRecord $identity) { continue }
             $label = Get-ChromaProfileLabel $identity
+            $savedPath = Get-ChromaIdentityPath $identity
+            # A saved path limits the guid match to that settings file. The
+            # same guid in the other file is a different tab and is not named.
+            if ($savedPath -and -not (Test-ChromaSameSettingsPath $savedPath $SettingsPath)) { continue }
             $skipped = $false
             foreach ($skippedName in @($SkipExtraNames)) {
                 if (Test-ChromaSameProfileName $skippedName $label) { $skipped = $true }
             }
             if ($skipped) { continue }
+            if (-not $savedPath) {
+                # Older state has no file. Use the file where the name still matches.
+                $nameHere = $false
+                foreach ($profile in @($Profiles)) {
+                    if ($null -eq $profile) { continue }
+                    if (Test-ChromaSameProfileName $profile.Name $label) { $nameHere = $true }
+                }
+                if (-not $nameHere) {
+                    $elsewhere = $false
+                    foreach ($known in @($KnownProfiles)) {
+                        if ($null -eq $known) { continue }
+                        if (Test-ChromaSameProfileName $known.Name $label) { $elsewhere = $true }
+                    }
+                    if ($elsewhere) { continue }
+                    $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
+                    continue
+                }
+            }
             $matches = @(Find-ChromaProfilesForIdentity -Profiles $Profiles -Identity $identity)
             if ($matches.Count -eq 0 -or $null -eq $matches[0]) {
-                # This file can be Preview while Stable still has the tab.
-                # Warn only when the tab is gone from every settings file.
-                $elsewhere = @(Find-ChromaProfilesForIdentity -Profiles $KnownProfiles -Identity $identity)
-                if ($elsewhere.Count -gt 0 -and $null -ne $elsewhere[0]) { continue }
-                $label = Get-ChromaProfileLabel $identity
-                $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
+                if ($savedPath) {
+                    $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
+                }
+                else {
+                    $elsewhere = $false
+                    foreach ($known in @($KnownProfiles)) {
+                        if ($null -eq $known) { continue }
+                        if (Test-ChromaSameProfileName $known.Name $label) { $elsewhere = $true }
+                    }
+                    if ($elsewhere) { continue }
+                    $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
+                }
                 continue
             }
             foreach ($match in $matches) {
                 if ($null -eq $match) { continue }
-                Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $match
+                Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $match -SettingsPath $SettingsPath
             }
         }
     }
@@ -692,7 +743,7 @@ function New-ChromaSettingsPlan {
         }
     }
     $settingsProfiles = @(Get-ChromaSettingsProfiles $doc.Root)
-    $selection = Resolve-ChromaExtraProfileSelection -Profiles $settingsProfiles -HandledStarts $handledStarts -ProfileNames $ProfileNames -SelectAllProfiles $SelectAllProfiles -UseRememberedProfiles $UseRememberedProfiles -RememberedProfiles $RememberedProfiles -SkipExtraNames $SkipExtraNames -KnownProfiles $KnownProfiles
+    $selection = Resolve-ChromaExtraProfileSelection -Profiles $settingsProfiles -HandledStarts $handledStarts -ProfileNames $ProfileNames -SelectAllProfiles $SelectAllProfiles -UseRememberedProfiles $UseRememberedProfiles -RememberedProfiles $RememberedProfiles -SkipExtraNames $SkipExtraNames -KnownProfiles $KnownProfiles -SettingsPath $SettingsPath
     $extraWarnings = New-Object System.Collections.Generic.List[string]
     foreach ($extraWarning in @($selection.Warnings)) {
         if ($extraWarning) { $extraWarnings.Add([string]$extraWarning) }
