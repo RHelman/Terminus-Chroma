@@ -15,8 +15,6 @@ function Get-ChromaThemeFilesIn {
                     Source    = $Source
                     Path      = $preferred.FullName
                     Directory = $dir.FullName
-                    Length    = [int64]$preferred.Length
-                    Ticks     = [int64]$preferred.LastWriteTimeUtc.Ticks
                 }
             }
         }
@@ -27,8 +25,6 @@ function Get-ChromaThemeFilesIn {
             Source    = $Source
             Path      = $file.FullName
             Directory = $Root
-            Length    = [int64]$file.Length
-            Ticks     = [int64]$file.LastWriteTimeUtc.Ticks
         }
     }
     return $found
@@ -96,20 +92,33 @@ function Get-ChromaThemeRecords {
     try {
         $discovered = @(Get-ChromaDiscoverableFiles)
         $keyParts = New-Object System.Collections.Generic.List[string]
+        $payloads = New-Object System.Collections.Generic.List[object]
         foreach ($file in $discovered) {
-            $length = '0'
-            $ticks = '0'
-            if ($file.PSObject.Properties['Length'] -and $null -ne $file.Length) { $length = [string]$file.Length }
-            if ($file.PSObject.Properties['Ticks'] -and $null -ne $file.Ticks) { $ticks = [string]$file.Ticks }
-            $keyParts.Add([string]$file.Source + '|' + [string]$file.Path + '|' + $length + '|' + $ticks)
+            $themeBytes = [System.IO.File]::ReadAllBytes([string]$file.Path)
+            $themeHash = Get-ChromaSha256Bytes -Bytes $themeBytes
+            $keyParts.Add([string]$file.Source + '|' + [string]$file.Path + '|' + $themeHash)
+            $payloads.Add([pscustomobject]@{ File = $file; Bytes = $themeBytes })
+            $assetDir = ''
+            if ($file.PSObject.Properties['Directory']) { $assetDir = [string]$file.Directory }
+            if ($assetDir) { $assetDir = Join-Path $assetDir 'assets' }
+            if ($assetDir -and (Test-Path -LiteralPath $assetDir -PathType Container)) {
+                $assets = @(Get-ChildItem -LiteralPath $assetDir -File -ErrorAction SilentlyContinue | Sort-Object -Property FullName)
+                foreach ($asset in $assets) {
+                    if ($null -eq $asset) { continue }
+                    $assetBytes = [System.IO.File]::ReadAllBytes($asset.FullName)
+                    $assetHash = Get-ChromaSha256Bytes -Bytes $assetBytes
+                    $keyParts.Add([string]$file.Source + '|' + [string]$asset.FullName + '|' + $assetHash)
+                }
+            }
         }
         $cacheKey = [string]::Join("`n", $keyParts.ToArray())
         if ($script:ChromaThemeRecordCacheKey -eq $cacheKey -and $null -ne $script:ChromaThemeRecordCache) {
             return @($script:ChromaThemeRecordCache)
         }
-        foreach ($file in $discovered) {
+        foreach ($payload in $payloads) {
+            $file = $payload.File
             try {
-                $doc = Read-ChromaThemeDocument -Path $file.Path -RequireAsset
+                $doc = Read-ChromaThemeDocument -Path $file.Path -Content $payload.Bytes -RequireAsset
             }
             catch {
                 $failed = $true
@@ -135,7 +144,9 @@ function Get-ChromaThemeRecords {
                 }
             }, @{ Expression = { $_.Slug } }
         )
-        # Reuse the parsed themes until a theme file is added, removed, or rewritten.
+        # Reuse the parsed themes until a theme file or one of its assets changes.
+        # The key is a SHA256 of those bytes, so a rewrite that keeps the same
+        # length and timestamp still misses.
         if (-not $failed) {
             $script:ChromaThemeRecordCacheKey = $cacheKey
             $script:ChromaThemeRecordCache = $sorted

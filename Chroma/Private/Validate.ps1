@@ -468,12 +468,16 @@ function Resolve-ChromaAssetFile {
 function Read-ChromaThemeDocument {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
+        [AllowEmptyCollection()][byte[]]$Content,
         [switch]$RequireAsset
     )
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        Stop-Chroma 3 "Theme file not found: $Path"
+    $bytes = $Content
+    if ($null -eq $bytes) {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+            Stop-Chroma 3 "Theme file not found: $Path"
+        }
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
     }
-    $bytes = [System.IO.File]::ReadAllBytes($Path)
     if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
         Stop-Chroma 2 "Theme file starts with a UTF-8 BOM: $Path"
     }

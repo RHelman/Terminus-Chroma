@@ -361,15 +361,9 @@ function Set-ChromaTheme {
             if (-not (Test-ChromaPowerShellProfileRecord $identity)) {
                 $savedPath = Get-ChromaIdentityPath $identity
             }
-            if ($savedPath) {
-                $pathStillThere = $false
-                foreach ($candidatePath in @($settingsPaths)) {
-                    if (Test-ChromaSameSettingsPath $savedPath $candidatePath) { $pathStillThere = $true }
-                }
-                if (-not $pathStillThere) {
-                    $missingSettingsWarnings.Add((Get-ChromaGoneSettingsFileMessage -Label (Get-ChromaProfileLabel $identity) -Action 'apply'))
-                    continue
-                }
+            if ($savedPath -and -not (Test-ChromaRecordedFileLeaf $savedPath)) {
+                $missingSettingsWarnings.Add((Get-ChromaGoneSettingsFileMessage -Label (Get-ChromaProfileLabel $identity) -Action 'apply' -SettingsPath $savedPath))
+                continue
             }
             $keptRemembered.Add($identity)
         }
@@ -482,12 +476,18 @@ function Set-ChromaTheme {
             foreach ($name in $loaded.RemovedWindowThemes) {
                 $ownedWindow = @(Remove-ChromaOwnedWindowTheme -OwnedList $ownedWindow -SettingsPath $settingsPath -ThemeName $name)
             }
+            $skippedHere = New-Object System.Collections.Generic.List[string]
             if ($useRememberedProfiles) {
                 foreach ($colorConflict in $loaded.ColorConflicts) {
                     if ($null -eq $colorConflict) { continue }
                     if ([string]$colorConflict.Kind -ne 'extra') { continue }
                     $tabName = [string]$colorConflict.Name
                     if (-not $tabName) { continue }
+                    $knownHere = $false
+                    foreach ($existingHere in $skippedHere) {
+                        if (Test-ChromaSameProfileName $existingHere $tabName) { $knownHere = $true }
+                    }
+                    if (-not $knownHere) { $skippedHere.Add($tabName) }
                     $knownTab = $false
                     foreach ($existingTab in $skippedExtraNames) {
                         if (Test-ChromaSameProfileName $existingTab $tabName) { $knownTab = $true }
@@ -510,7 +510,7 @@ function Set-ChromaTheme {
                 SelectAllProfiles      = [bool]$AllProfiles
                 UseRememberedProfiles  = [bool]$useRememberedProfiles
                 RememberedProfiles     = $rememberedProfiles
-                SkipExtraNames         = @($skippedExtraNames.ToArray())
+                SkipExtraNames         = @($skippedHere.ToArray())
                 KnownProfiles          = $knownProfiles
             }
             # An omitted -Profiles must stay unbound. Binding $null as a
@@ -914,6 +914,14 @@ function Restore-ChromaTheme {
     $styleUndoPlan = Restore-ChromaPsStyle -State $state
     foreach ($styleLine in @($styleUndoPlan.PlanLines)) {
         if ($styleLine) { $planLines += [string]$styleLine }
+    }
+    foreach ($folderFile in @($files)) {
+        if ($null -eq $folderFile) { continue }
+        $folderPath = [string](Get-ChromaDictValue $folderFile 'path')
+        if ($folderPath -and (Test-Path -LiteralPath $folderPath -PathType Container)) {
+            Write-ChromaFailure -Code 3 -Message ("Can't read '" + $folderPath + "' because it's a folder, not a file.") -Json:$Json
+            return
+        }
     }
     if (-not $PSCmdlet.ShouldProcess('Chroma theme', 'Undo')) {
         $global:LASTEXITCODE = 0

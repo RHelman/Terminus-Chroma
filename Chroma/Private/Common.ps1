@@ -573,6 +573,18 @@ function Get-ChromaSha256Text {
     }
 }
 
+function Get-ChromaSha256Bytes {
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][byte[]]$Bytes)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($Bytes)
+        return ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
 function Get-ChromaFileAccessMessage {
     param(
         [Parameter(Mandatory = $true)][string]$Action,

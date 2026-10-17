@@ -175,12 +175,43 @@ function Get-ChromaProfileIdentity {
     return ,$item
 }
 
+function Get-ChromaSettingsAppName {
+    param([AllowNull()][string]$SettingsPath)
+    $kind = Get-ChromaTerminalInstallKind $SettingsPath
+    if ($kind -eq 'stable' -or $kind -eq 'unpackaged') { return 'Windows Terminal' }
+    if ($kind -eq 'preview') { return 'Windows Terminal Preview' }
+    return ''
+}
+
+function Get-ChromaDeletedProfileMessage {
+    param([string]$Label, [AllowNull()][string]$SettingsPath)
+    $place = 'settings.json'
+    # One settings file keeps the short line. Two files name the app when the
+    # path is Stable or Preview. An unknown path, including CHROMA_SETTINGS_PATH,
+    # keeps the short line.
+    if (@(Get-ChromaSettingsPaths).Count -gt 1 -and $SettingsPath) {
+        $app = Get-ChromaSettingsAppName $SettingsPath
+        if ($app) { $place = $app + "'s settings.json" }
+    }
+    return "Profile '$Label' is no longer in $place, so this apply left it out."
+}
+
 function Get-ChromaGoneSettingsFileMessage {
-    param([string]$Label, [string]$Action)
+    param([string]$Label, [string]$Action, [AllowNull()][string]$SettingsPath)
     $tail = 'so uninstall left it out.'
     if ($Action -eq 'apply') { $tail = 'so this apply left it out.' }
     elseif ($Action -eq 'undo') { $tail = 'so undo left it out.' }
+    $app = Get-ChromaSettingsAppName $SettingsPath
+    if ($app) {
+        return "Profile '$Label' was in $app's settings.json, which is no longer there, $tail"
+    }
     return "Profile '$Label' was in a settings.json that's no longer there, $tail"
+}
+
+function Test-ChromaRecordedFileLeaf {
+    param([AllowNull()][string]$Path)
+    if (-not $Path) { return $false }
+    return [bool](Test-Path -LiteralPath $Path -PathType Leaf)
 }
 
 function Get-ChromaGoneSettingsTabs {
@@ -188,18 +219,15 @@ function Get-ChromaGoneSettingsTabs {
     $warnings = New-Object System.Collections.Generic.List[string]
     $paths = New-Object System.Collections.Generic.List[string]
     if ($State) {
-        $settingsPaths = @(Get-ChromaSettingsPaths)
         foreach ($identity in @(Get-ChromaDictValue $State 'extraProfiles')) {
             if ($null -eq $identity) { continue }
             if (Test-ChromaPowerShellProfileRecord $identity) { continue }
             $savedPath = Get-ChromaIdentityPath $identity
             if (-not $savedPath) { continue }
-            $pathStillThere = $false
-            foreach ($candidatePath in @($settingsPaths)) {
-                if (Test-ChromaSameSettingsPath $savedPath $candidatePath) { $pathStillThere = $true }
-            }
-            if ($pathStillThere) { continue }
-            $line = Get-ChromaGoneSettingsFileMessage -Label (Get-ChromaProfileLabel $identity) -Action $Action
+            # Gone means the file is not on disk. A different discovery result,
+            # such as a new CHROMA_SETTINGS_PATH, still restores a file that exists.
+            if (Test-ChromaRecordedFileLeaf $savedPath) { continue }
+            $line = Get-ChromaGoneSettingsFileMessage -Label (Get-ChromaProfileLabel $identity) -Action $Action -SettingsPath $savedPath
             $known = $false
             foreach ($existing in $warnings) {
                 if ([string]$existing -eq $line) { $known = $true }
@@ -533,7 +561,7 @@ function Resolve-ChromaExtraProfileSelection {
                         if (Test-ChromaSameProfileName $known.Name $label) { $elsewhere = $true }
                     }
                     if ($elsewhere) { continue }
-                    $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
+                    $warnings.Add((Get-ChromaDeletedProfileMessage -Label $label))
                     continue
                 }
                 foreach ($match in @($nameMatches.ToArray())) {
@@ -543,7 +571,7 @@ function Resolve-ChromaExtraProfileSelection {
             }
             $matches = @(Find-ChromaProfilesForIdentity -Profiles $Profiles -Identity $identity)
             if ($matches.Count -eq 0 -or $null -eq $matches[0]) {
-                $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
+                $warnings.Add((Get-ChromaDeletedProfileMessage -Label $label -SettingsPath $SettingsPath))
                 continue
             }
             foreach ($match in $matches) {
