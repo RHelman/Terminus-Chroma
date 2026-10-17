@@ -5,6 +5,11 @@
 # an x64 package. A package already equal to or newer than its pin is left in
 # place, then still checked.
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 draws a progress bar for Invoke-WebRequest, and that
+# bar stretches these downloads to about two minutes. The Core edition
+# re-runs this script under powershell.exe, so the preference has to be set
+# here, before that child starts the downloads.
+$ProgressPreference = 'SilentlyContinue'
 
 # pwsh 7 can see Add-AppxPackage, but -UseWindowsPowerShell joins a string array
 # into one path, so neither dependency registers. Run this script in Windows

@@ -11,13 +11,25 @@ function Get-ChromaThemeFilesIn {
             }
             if (-not $preferred -and $files.Count -gt 0) { $preferred = $files[0] }
             if ($preferred) {
-                $found += [pscustomobject]@{ Source = $Source; Path = $preferred.FullName; Directory = $dir.FullName }
+                $found += [pscustomobject]@{
+                    Source    = $Source
+                    Path      = $preferred.FullName
+                    Directory = $dir.FullName
+                    Length    = [int64]$preferred.Length
+                    Ticks     = [int64]$preferred.LastWriteTimeUtc.Ticks
+                }
             }
         }
         return $found
     }
     foreach ($file in @(Get-ChildItem -LiteralPath $Root -File -Filter '*.tctheme.json' -ErrorAction SilentlyContinue)) {
-        $found += [pscustomobject]@{ Source = $Source; Path = $file.FullName; Directory = $Root }
+        $found += [pscustomobject]@{
+            Source    = $Source
+            Path      = $file.FullName
+            Directory = $Root
+            Length    = [int64]$file.Length
+            Ticks     = [int64]$file.LastWriteTimeUtc.Ticks
+        }
     }
     return $found
 }
@@ -68,6 +80,9 @@ function ConvertTo-ChromaThemeRecord {
     return $record
 }
 
+$script:ChromaThemeRecordCacheKey = $null
+$script:ChromaThemeRecordCache = $null
+
 function Get-ChromaThemeRecords {
     param([switch]$Quiet)
     # A skipped file calls Stop-Chroma before the catch. That must not leak
@@ -77,12 +92,27 @@ function Get-ChromaThemeRecords {
     $savedExit = $null
     if ($hadExit) { $savedExit = $exitVariable.Value }
     $map = New-Object System.Collections.Specialized.OrderedDictionary
+    $failed = $false
     try {
-        foreach ($file in @(Get-ChromaDiscoverableFiles)) {
+        $discovered = @(Get-ChromaDiscoverableFiles)
+        $keyParts = New-Object System.Collections.Generic.List[string]
+        foreach ($file in $discovered) {
+            $length = '0'
+            $ticks = '0'
+            if ($file.PSObject.Properties['Length'] -and $null -ne $file.Length) { $length = [string]$file.Length }
+            if ($file.PSObject.Properties['Ticks'] -and $null -ne $file.Ticks) { $ticks = [string]$file.Ticks }
+            $keyParts.Add([string]$file.Source + '|' + [string]$file.Path + '|' + $length + '|' + $ticks)
+        }
+        $cacheKey = [string]::Join("`n", $keyParts.ToArray())
+        if ($script:ChromaThemeRecordCacheKey -eq $cacheKey -and $null -ne $script:ChromaThemeRecordCache) {
+            return @($script:ChromaThemeRecordCache)
+        }
+        foreach ($file in $discovered) {
             try {
                 $doc = Read-ChromaThemeDocument -Path $file.Path -RequireAsset
             }
             catch {
+                $failed = $true
                 if (-not $Quiet) {
                     Write-Warning ("Skipped theme file " + $file.Path + ": " + $_.Exception.Message)
                 }
@@ -97,7 +127,7 @@ function Get-ChromaThemeRecords {
             }
         }
         $records = @($map.Values)
-        return @(
+        $sorted = @(
             $records | Sort-Object @{ Expression = {
                     if ($_.Tone -ceq 'dark') { 0 }
                     elseif ($_.Tone -ceq 'light') { 1 }
@@ -105,6 +135,12 @@ function Get-ChromaThemeRecords {
                 }
             }, @{ Expression = { $_.Slug } }
         )
+        # Reuse the parsed themes until a theme file is added, removed, or rewritten.
+        if (-not $failed) {
+            $script:ChromaThemeRecordCacheKey = $cacheKey
+            $script:ChromaThemeRecordCache = $sorted
+        }
+        return $sorted
     }
     finally {
         if ($hadExit) {

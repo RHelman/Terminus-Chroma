@@ -175,6 +175,49 @@ function Get-ChromaProfileIdentity {
     return ,$item
 }
 
+function Get-ChromaGoneSettingsFileMessage {
+    param([string]$Label, [string]$Action)
+    $tail = 'so uninstall left it out.'
+    if ($Action -eq 'apply') { $tail = 'so this apply left it out.' }
+    elseif ($Action -eq 'undo') { $tail = 'so undo left it out.' }
+    return "Profile '$Label' was in a settings.json that's no longer there, $tail"
+}
+
+function Get-ChromaGoneSettingsTabs {
+    param($State, [string]$Action)
+    $warnings = New-Object System.Collections.Generic.List[string]
+    $paths = New-Object System.Collections.Generic.List[string]
+    if ($State) {
+        $settingsPaths = @(Get-ChromaSettingsPaths)
+        foreach ($identity in @(Get-ChromaDictValue $State 'extraProfiles')) {
+            if ($null -eq $identity) { continue }
+            if (Test-ChromaPowerShellProfileRecord $identity) { continue }
+            $savedPath = Get-ChromaIdentityPath $identity
+            if (-not $savedPath) { continue }
+            $pathStillThere = $false
+            foreach ($candidatePath in @($settingsPaths)) {
+                if (Test-ChromaSameSettingsPath $savedPath $candidatePath) { $pathStillThere = $true }
+            }
+            if ($pathStillThere) { continue }
+            $line = Get-ChromaGoneSettingsFileMessage -Label (Get-ChromaProfileLabel $identity) -Action $Action
+            $known = $false
+            foreach ($existing in $warnings) {
+                if ([string]$existing -eq $line) { $known = $true }
+            }
+            if (-not $known) { $warnings.Add($line) }
+            $knownPath = $false
+            foreach ($existingPath in $paths) {
+                if (Test-ChromaSameSettingsPath $existingPath $savedPath) { $knownPath = $true }
+            }
+            if (-not $knownPath) { $paths.Add($savedPath) }
+        }
+    }
+    return [pscustomobject]@{
+        Warnings = @($warnings.ToArray())
+        Paths    = @($paths.ToArray())
+    }
+}
+
 function Get-ChromaIdentityPath {
     param($Identity)
     if ($null -eq $Identity) { return '' }
@@ -201,6 +244,36 @@ function Test-ChromaSameProfileName {
     return $Left.Equals($Right, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
+function Get-ChromaIdentityGuid {
+    param($Identity)
+    if ($null -eq $Identity) { return '' }
+    $guid = ''
+    if ($Identity.PSObject -and $Identity.PSObject.Properties['Guid'] -and -not ($Identity -is [System.Collections.IDictionary])) {
+        $guid = [string]$Identity.Guid
+    }
+    else {
+        $guid = [string](Get-ChromaDictValue $Identity 'guid')
+    }
+    return (Get-ChromaNormalizedGuid $guid)
+}
+
+function Get-ChromaIdentityName {
+    param($Identity)
+    if ($null -eq $Identity) { return '' }
+    if ($Identity.PSObject -and $Identity.PSObject.Properties['Name'] -and -not ($Identity -is [System.Collections.IDictionary])) {
+        return [string]$Identity.Name
+    }
+    return [string](Get-ChromaDictValue $Identity 'name')
+}
+
+function Test-ChromaSameFileProfile {
+    param($Left, $Right)
+    $leftGuid = Get-ChromaIdentityGuid $Left
+    $rightGuid = Get-ChromaIdentityGuid $Right
+    if ($leftGuid -and $rightGuid) { return ($leftGuid -eq $rightGuid) }
+    return (Test-ChromaSameProfileName (Get-ChromaIdentityName $Left) (Get-ChromaIdentityName $Right))
+}
+
 function Test-ChromaIdentitySame {
     param($Left, $Right)
     if ($null -eq $Left -or $null -eq $Right) { return $false }
@@ -210,16 +283,17 @@ function Test-ChromaIdentitySame {
     if (-not ($Right -is [System.Collections.IDictionary])) { $rightId = Get-ChromaProfileIdentity $Right }
     $leftPath = Get-ChromaIdentityPath $leftId
     $rightPath = Get-ChromaIdentityPath $rightId
-    # The same guid in another settings file is a different tab.
-    if ($leftPath -and $rightPath -and -not (Test-ChromaSameSettingsPath $leftPath $rightPath)) {
-        return $false
+    $leftGuid = Get-ChromaIdentityGuid $leftId
+    $rightGuid = Get-ChromaIdentityGuid $rightId
+    # Guid equality counts only when both identities name the same file.
+    # A missing path must not let one file's guid select a tab in another.
+    if ($leftPath -and $rightPath) {
+        if (-not (Test-ChromaSameSettingsPath $leftPath $rightPath)) { return $false }
+        if ($leftGuid -and $rightGuid) { return ($leftGuid -eq $rightGuid) }
+        return (Test-ChromaSameProfileName (Get-ChromaIdentityName $leftId) (Get-ChromaIdentityName $rightId))
     }
-    $leftGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $leftId 'guid'))
-    $rightGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $rightId 'guid'))
-    if ($leftGuid -and $rightGuid) { return ($leftGuid -eq $rightGuid) }
-    $leftName = [string](Get-ChromaDictValue $leftId 'name')
-    $rightName = [string](Get-ChromaDictValue $rightId 'name')
-    return (Test-ChromaSameProfileName $leftName $rightName)
+    if ($leftGuid -or $rightGuid) { return $false }
+    return (Test-ChromaSameProfileName (Get-ChromaIdentityName $leftId) (Get-ChromaIdentityName $rightId))
 }
 
 function Get-ChromaAvailableProfileNames {
@@ -359,9 +433,23 @@ function Add-ChromaExtraProfileChoice {
     if (Test-ChromaPowerShellProfileRecord $Record) { return }
     $known = $false
     # Do not wrap List[object] in @(). That operator throws "Argument types do not match".
+    # The live record has no path. Compare it inside this file, and never by guid
+    # against a tab that was saved from a different file.
     foreach ($existing in $Remember) {
         if ($null -eq $existing) { continue }
-        if (Test-ChromaIdentitySame $existing $Record) { $known = $true }
+        $existingPath = Get-ChromaIdentityPath $existing
+        if ($existingPath -and $SettingsPath) {
+            if (-not (Test-ChromaSameSettingsPath $existingPath $SettingsPath)) { continue }
+            if (Test-ChromaSameFileProfile $existing $Record) { $known = $true }
+            continue
+        }
+        if ($existingPath) { continue }
+        $existingGuid = Get-ChromaIdentityGuid $existing
+        $recordGuid = Get-ChromaIdentityGuid $Record
+        if ($existingGuid -and $recordGuid -and ($existingGuid -ne $recordGuid)) { continue }
+        if (Test-ChromaSameProfileName (Get-ChromaIdentityName $existing) (Get-ChromaIdentityName $Record)) {
+            $known = $true
+        }
     }
     if (-not $known) { [void]$Remember.Add((Get-ChromaProfileIdentity $Record -SettingsPath $SettingsPath)) }
     $start = [string][int]$Record.Node.Start
@@ -430,13 +518,15 @@ function Resolve-ChromaExtraProfileSelection {
             }
             if ($skipped) { continue }
             if (-not $savedPath) {
-                # Older state has no file. Use the file where the name still matches.
-                $nameHere = $false
+                # Older state has no file. The saved name has to match in this
+                # file before that file's path is stored. The guid stays with
+                # the profile that has the name, and is never matched across files.
+                $nameMatches = New-Object System.Collections.Generic.List[object]
                 foreach ($profile in @($Profiles)) {
                     if ($null -eq $profile) { continue }
-                    if (Test-ChromaSameProfileName $profile.Name $label) { $nameHere = $true }
+                    if (Test-ChromaSameProfileName $profile.Name $label) { $nameMatches.Add($profile) }
                 }
-                if (-not $nameHere) {
+                if ($nameMatches.Count -eq 0) {
                     $elsewhere = $false
                     foreach ($known in @($KnownProfiles)) {
                         if ($null -eq $known) { continue }
@@ -446,21 +536,14 @@ function Resolve-ChromaExtraProfileSelection {
                     $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
                     continue
                 }
+                foreach ($match in @($nameMatches.ToArray())) {
+                    Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $match -SettingsPath $SettingsPath
+                }
+                continue
             }
             $matches = @(Find-ChromaProfilesForIdentity -Profiles $Profiles -Identity $identity)
             if ($matches.Count -eq 0 -or $null -eq $matches[0]) {
-                if ($savedPath) {
-                    $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
-                }
-                else {
-                    $elsewhere = $false
-                    foreach ($known in @($KnownProfiles)) {
-                        if ($null -eq $known) { continue }
-                        if (Test-ChromaSameProfileName $known.Name $label) { $elsewhere = $true }
-                    }
-                    if ($elsewhere) { continue }
-                    $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
-                }
+                $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
                 continue
             }
             foreach ($match in $matches) {
@@ -492,15 +575,20 @@ function New-ChromaSettingsPlan {
         [bool]$UseRememberedProfiles,
         $RememberedProfiles,
         [AllowNull()][string[]]$SkipExtraNames,
-        [AllowNull()]$KnownProfiles
+        [AllowNull()]$KnownProfiles,
+        [AllowNull()]$Document
     )
     $newline = Get-ChromaNewline $Text
     $unit = Get-ChromaIndentUnit $Text
-    try {
-        $doc = Read-ChromaJsonCDocument $Text
-    }
-    catch {
-        Stop-Chroma 3 ("Could not parse settings.json: " + $_.Exception.Message)
+    # The caller parses each settings file once and passes that document.
+    $doc = $Document
+    if ($null -eq $doc) {
+        try {
+            $doc = Read-ChromaJsonCDocument $Text
+        }
+        catch {
+            Stop-Chroma 3 ("Could not parse settings.json: " + $_.Exception.Message)
+        }
     }
     if ($doc.Root.Kind -ne 'Object') {
         Stop-Chroma 3 'settings.json must contain a JSON object.'
@@ -841,12 +929,15 @@ function Find-ChromaPropertyByPath {
 }
 
 function Undo-ChromaSettingsEntry {
-    param([string]$Text, $Entry)
-    try {
-        $doc = Read-ChromaJsonCDocument $Text
-    }
-    catch {
-        return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail 'settings.json could not be parsed')
+    param([string]$Text, $Entry, $Document)
+    $doc = $Document
+    if (-not $doc) {
+        try {
+            $doc = Read-ChromaJsonCDocument $Text
+        }
+        catch {
+            return (New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail 'settings.json could not be parsed')
+        }
     }
     $type = [string](Get-ChromaDictValue $Entry 'type')
     $written = Get-ChromaDictValue $Entry 'writtenText'
@@ -875,6 +966,12 @@ function Undo-ChromaSettingsEntry {
         }
         if ($priorMissing) {
             $span = Get-ChromaRemoveMemberSpan -Text $Text -MemberStart ([int]$found.Start) -MemberEnd ([int]$found.End)
+            if ($Document) {
+                if ($type -eq 'windowTheme') {
+                    return (New-ChromaUndoResult -Text $Text -Status 'reverted' -Detail $name -RemovedWindowTheme -Edit $span)
+                }
+                return (New-ChromaUndoResult -Text $Text -Status 'reverted' -Detail $name -RemovedScheme -Edit $span)
+            }
             $updated = Invoke-ChromaTextEdits -Text $Text -Edits @($span)
             if ($type -eq 'windowTheme') {
                 return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $name -RemovedWindowTheme)
@@ -882,6 +979,9 @@ function Undo-ChromaSettingsEntry {
             return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $name -RemovedScheme)
         }
         $edit = [pscustomobject]@{ Start = [int]$found.Start; End = [int]$found.End; Text = [string]$prior }
+        if ($Document) {
+            return (New-ChromaUndoResult -Text $Text -Status 'reverted' -Detail $name -Edit $edit)
+        }
         $updated = Invoke-ChromaTextEdits -Text $Text -Edits @($edit)
         return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $name)
     }
@@ -912,10 +1012,16 @@ function Undo-ChromaSettingsEntry {
     }
     if ($priorMissing) {
         $span = Get-ChromaRemoveMemberSpan -Text $Text -MemberStart ([int]$prop.NameStart) -MemberEnd ([int]$prop.Value.End)
+        if ($Document) {
+            return (New-ChromaUndoResult -Text $Text -Status 'reverted' -Detail $property -Edit $span)
+        }
         $updated = Invoke-ChromaTextEdits -Text $Text -Edits @($span)
         return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $property)
     }
     $edit = [pscustomobject]@{ Start = [int]$prop.Value.Start; End = [int]$prop.Value.End; Text = [string]$prior }
+    if ($Document) {
+        return (New-ChromaUndoResult -Text $Text -Status 'reverted' -Detail $property -Edit $edit)
+    }
     $updated = Invoke-ChromaTextEdits -Text $Text -Edits @($edit)
     return (New-ChromaUndoResult -Text $updated -Status 'reverted' -Detail $property)
 }
@@ -928,7 +1034,8 @@ function New-ChromaUndoResult {
         [string]$ProfileName = '',
         [string]$EntryKind = '',
         [switch]$RemovedScheme,
-        [switch]$RemovedWindowTheme
+        [switch]$RemovedWindowTheme,
+        $Edit = $null
     )
     return [pscustomobject]@{
         Text                = $Text
@@ -938,7 +1045,61 @@ function New-ChromaUndoResult {
         EntryKind           = $EntryKind
         RemovedScheme       = [bool]$RemovedScheme
         RemovedWindowTheme  = [bool]$RemovedWindowTheme
+        Edit                = $Edit
     }
+}
+
+function Test-ChromaTextEditsOverlap {
+    param($Edits)
+    $sorted = @($Edits | Sort-Object @{ Expression = { [int]$_.Start } }, @{ Expression = { [int]$_.End } })
+    for ($i = 1; $i -lt $sorted.Count; $i++) {
+        if ([int]$sorted[$i].Start -lt [int]$sorted[$i - 1].End) { return $true }
+    }
+    return $false
+}
+
+function Invoke-ChromaSettingsEntryUndo {
+    param([string]$Text, $Entries)
+    $pending = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in @($Entries)) {
+        if ($null -ne $entry) { $pending.Add($entry) }
+    }
+    $results = New-Object System.Collections.Generic.List[object]
+    if ($pending.Count -eq 0) {
+        return [pscustomobject]@{ Text = $Text; Results = @() }
+    }
+    $doc = $null
+    try { $doc = Read-ChromaJsonCDocument $Text }
+    catch { $doc = $null }
+    if (-not $doc) {
+        foreach ($entry in $pending) {
+            $results.Add((New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail 'settings.json could not be parsed'))
+        }
+        return [pscustomobject]@{ Text = $Text; Results = @($results.ToArray()) }
+    }
+    # One parse for the file. Each entry contributes a span in that document.
+    # Applying those spans from the end keeps the offsets valid.
+    $edits = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in $pending) {
+        $result = Undo-ChromaSettingsEntry -Text $Text -Entry $entry -Document $doc
+        if ($result.Edit) { $edits.Add($result.Edit) }
+        $results.Add($result)
+    }
+    if ($edits.Count -gt 0 -and (Test-ChromaTextEditsOverlap -Edits @($edits.ToArray()))) {
+        # A removal that takes the following comma can share that comma with
+        # the next member. Re-parse between those edits so the bytes stay exact.
+        $results = New-Object System.Collections.Generic.List[object]
+        foreach ($entry in $pending) {
+            $result = Undo-ChromaSettingsEntry -Text $Text -Entry $entry
+            if ($result.Status -eq 'reverted') { $Text = [string]$result.Text }
+            $results.Add($result)
+        }
+        return [pscustomobject]@{ Text = $Text; Results = @($results.ToArray()) }
+    }
+    if ($edits.Count -gt 0) {
+        $Text = Invoke-ChromaTextEdits -Text $Text -Edits @($edits.ToArray())
+    }
+    return [pscustomobject]@{ Text = $Text; Results = @($results.ToArray()) }
 }
 
 function Undo-ChromaRecordedSettings {
@@ -947,11 +1108,11 @@ function Undo-ChromaRecordedSettings {
     $removedWindowThemes = New-Object System.Collections.Generic.List[string]
     $conflicts = New-Object System.Collections.Generic.List[string]
     $colorSchemeConflicts = New-Object System.Collections.Generic.List[object]
-    foreach ($entry in @(Get-ChromaDictValue $FileRecord 'entries')) {
-        if ($null -eq $entry) { continue }
-        $result = Undo-ChromaSettingsEntry -Text $Text -Entry $entry
+    $undo = Invoke-ChromaSettingsEntryUndo -Text $Text -Entries @(Get-ChromaDictValue $FileRecord 'entries')
+    $Text = [string]$undo.Text
+    foreach ($result in @($undo.Results)) {
+        if ($null -eq $result) { continue }
         if ($result.Status -eq 'reverted') {
-            $Text = $result.Text
             if ($result.RemovedScheme) { $removedSchemes.Add([string]$result.Detail) }
             if ($result.RemovedWindowTheme) { $removedWindowThemes.Add([string]$result.Detail) }
         }

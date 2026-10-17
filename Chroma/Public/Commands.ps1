@@ -350,82 +350,149 @@ function Set-ChromaTheme {
         $rawExtra = Get-ChromaDictValue $state 'extraProfiles'
         if ($null -ne $rawExtra) { $rememberedProfiles = @($rawExtra) }
     }
-    if ($null -ne $requestedProfiles) {
-        $catalog = @()
-        $catalogFailed = $false
-        foreach ($settingsPath in $settingsPaths) {
-            try {
-                $catalogFile = Read-ChromaUtf8File $settingsPath
-                $catalogDoc = Read-ChromaJsonCDocument $catalogFile.Text
-                foreach ($catalogProfile in @(Get-ChromaSettingsProfiles $catalogDoc.Root)) {
-                    if ($null -ne $catalogProfile) { $catalog += $catalogProfile }
-                }
-            }
-            catch {
-                $catalogFailed = $true
-                break
-            }
-        }
-        if (-not $catalogFailed) {
-            $availableProfiles = @(Get-ChromaAvailableProfileNames $catalog)
-            $missingProfiles = New-Object System.Collections.Generic.List[string]
-            foreach ($requestedName in @($requestedProfiles)) {
-                $wanted = [string]$requestedName
-                $matchedName = $false
-                foreach ($candidateName in @($availableProfiles)) {
-                    if (Test-ChromaSameProfileName $candidateName $wanted) { $matchedName = $true }
-                }
-                if (-not $matchedName) { $missingProfiles.Add($wanted) }
-            }
-            if ($missingProfiles.Count -gt 0) {
-                Write-ChromaFailure -Code 2 -Message (Get-ChromaUnknownProfileMessage -Missing @($missingProfiles.ToArray()) -Available $availableProfiles) -Json:$Json
-                return
-            }
-        }
-    }
-    $skippedExtraNames = New-Object System.Collections.Generic.List[string]
-    $knownProfiles = @()
+    # A saved tab whose settings file is gone never appears in the per-file
+    # loop. Warn once and drop it.
+    $missingSettingsWarnings = New-Object System.Collections.Generic.List[string]
     if ($useRememberedProfiles) {
-        $knownList = New-Object System.Collections.Generic.List[object]
-        foreach ($settingsPath in $settingsPaths) {
-            try {
-                $knownFile = Read-ChromaUtf8File $settingsPath
-                $knownDoc = Read-ChromaJsonCDocument $knownFile.Text
-                foreach ($knownProfile in @(Get-ChromaSettingsProfiles $knownDoc.Root)) {
-                    if ($null -ne $knownProfile) { $knownList.Add($knownProfile) }
+        $keptRemembered = New-Object System.Collections.Generic.List[object]
+        foreach ($identity in @($rememberedProfiles)) {
+            if ($null -eq $identity) { continue }
+            $savedPath = ''
+            if (-not (Test-ChromaPowerShellProfileRecord $identity)) {
+                $savedPath = Get-ChromaIdentityPath $identity
+            }
+            if ($savedPath) {
+                $pathStillThere = $false
+                foreach ($candidatePath in @($settingsPaths)) {
+                    if (Test-ChromaSameSettingsPath $savedPath $candidatePath) { $pathStillThere = $true }
+                }
+                if (-not $pathStillThere) {
+                    $missingSettingsWarnings.Add((Get-ChromaGoneSettingsFileMessage -Label (Get-ChromaProfileLabel $identity) -Action 'apply'))
+                    continue
                 }
             }
-            catch { }
+            $keptRemembered.Add($identity)
         }
-        $knownProfiles = $knownList.ToArray()
+        $rememberedProfiles = @($keptRemembered.ToArray())
     }
+    # A plain apply used to parse every settings file twice: once to see which
+    # tabs exist, and again to write the theme. The extra parse is only needed
+    # when a remembered tab might have moved to another file.
+    $needsKnownProfiles = $false
+    if ($useRememberedProfiles) {
+        foreach ($identity in @($rememberedProfiles)) {
+            if ($null -eq $identity) { continue }
+            if (Test-ChromaPowerShellProfileRecord $identity) { continue }
+            $needsKnownProfiles = $true
+            break
+        }
+    }
+    $loadedSettings = New-Object System.Collections.Generic.List[object]
+    $knownList = New-Object System.Collections.Generic.List[object]
     foreach ($settingsPath in $settingsPaths) {
         try {
             $file = Read-ChromaUtf8File $settingsPath
             $baseline = $file.Text
             # Revert the previous theme first so keys it set, and this theme does not, return to the pre-Chroma values.
             $previousFile = Find-ChromaStateFile -State $state -Path $settingsPath -Kind 'settings'
+            $removedSchemes = New-Object System.Collections.Generic.List[string]
+            $removedWindowThemes = New-Object System.Collections.Generic.List[string]
+            $colorConflicts = New-Object System.Collections.Generic.List[object]
             if ($previousFile) {
                 $reverted = Undo-ChromaRecordedSettings -Text $baseline -FileRecord $previousFile
                 $baseline = $reverted.Text
                 foreach ($name in @($reverted.RemovedSchemes)) {
-                    $owned = @(Remove-ChromaOwnedScheme -OwnedList $owned -SettingsPath $settingsPath -SchemeName $name)
+                    if ($name) { $removedSchemes.Add([string]$name) }
                 }
                 foreach ($name in @($reverted.RemovedWindowThemes)) {
-                    $ownedWindow = @(Remove-ChromaOwnedWindowTheme -OwnedList $ownedWindow -SettingsPath $settingsPath -ThemeName $name)
+                    if ($name) { $removedWindowThemes.Add([string]$name) }
                 }
-                if ($useRememberedProfiles) {
-                    foreach ($colorConflict in @($reverted.ColorSchemeConflicts)) {
-                        if ($null -eq $colorConflict) { continue }
-                        if ([string]$colorConflict.Kind -ne 'extra') { continue }
-                        $tabName = [string]$colorConflict.Name
-                        if (-not $tabName) { continue }
-                        $knownTab = $false
-                        foreach ($existingTab in $skippedExtraNames) {
-                            if (Test-ChromaSameProfileName $existingTab $tabName) { $knownTab = $true }
-                        }
-                        if (-not $knownTab) { $skippedExtraNames.Add($tabName) }
+                foreach ($colorConflict in @($reverted.ColorSchemeConflicts)) {
+                    if ($null -ne $colorConflict) { $colorConflicts.Add($colorConflict) }
+                }
+            }
+            $parsed = $null
+            try {
+                $parsed = Read-ChromaJsonCDocument $baseline
+            }
+            catch {
+                Stop-Chroma 3 ("Could not parse settings.json: " + $_.Exception.Message)
+            }
+            if ($needsKnownProfiles) {
+                foreach ($knownProfile in @(Get-ChromaSettingsProfiles $parsed.Root)) {
+                    if ($null -ne $knownProfile) { $knownList.Add($knownProfile) }
+                }
+            }
+            $loadedSettings.Add([pscustomobject]@{
+                Path                = $settingsPath
+                File                = $file
+                Baseline            = $baseline
+                Document            = $parsed
+                RemovedSchemes      = $removedSchemes
+                RemovedWindowThemes = $removedWindowThemes
+                ColorConflicts      = $colorConflicts
+            })
+        }
+        catch {
+            $code = Get-ChromaErrorCode $_
+            $message = $_.Exception.Message
+            $isChroma = $false
+            if ($_.Exception -and $_.Exception.Data -and $_.Exception.Data.Contains('ChromaExitCode')) { $isChroma = $true }
+            if (-not $isChroma) {
+                $code = 3
+                $message = Get-ChromaFileAccessMessage -Action 'read' -Path $settingsPath -Exception $_.Exception
+            }
+            Write-ChromaFailure -Code $code -Message $message -Json:$Json
+            return
+        }
+    }
+    if ($null -ne $requestedProfiles) {
+        $catalog = @()
+        foreach ($loaded in $loadedSettings) {
+            foreach ($catalogProfile in @(Get-ChromaSettingsProfiles $loaded.Document.Root)) {
+                if ($null -ne $catalogProfile) { $catalog += $catalogProfile }
+            }
+        }
+        $availableProfiles = @(Get-ChromaAvailableProfileNames $catalog)
+        $missingProfiles = New-Object System.Collections.Generic.List[string]
+        foreach ($requestedName in @($requestedProfiles)) {
+            $wanted = [string]$requestedName
+            $matchedName = $false
+            foreach ($candidateName in @($availableProfiles)) {
+                if (Test-ChromaSameProfileName $candidateName $wanted) { $matchedName = $true }
+            }
+            if (-not $matchedName) { $missingProfiles.Add($wanted) }
+        }
+        if ($missingProfiles.Count -gt 0) {
+            Write-ChromaFailure -Code 2 -Message (Get-ChromaUnknownProfileMessage -Missing @($missingProfiles.ToArray()) -Available $availableProfiles) -Json:$Json
+            return
+        }
+    }
+    $skippedExtraNames = New-Object System.Collections.Generic.List[string]
+    $knownProfiles = @()
+    if ($needsKnownProfiles) { $knownProfiles = $knownList.ToArray() }
+    foreach ($loaded in $loadedSettings) {
+        $settingsPath = [string]$loaded.Path
+        try {
+            $file = $loaded.File
+            $baseline = [string]$loaded.Baseline
+            foreach ($name in $loaded.RemovedSchemes) {
+                $owned = @(Remove-ChromaOwnedScheme -OwnedList $owned -SettingsPath $settingsPath -SchemeName $name)
+            }
+            foreach ($name in $loaded.RemovedWindowThemes) {
+                $ownedWindow = @(Remove-ChromaOwnedWindowTheme -OwnedList $ownedWindow -SettingsPath $settingsPath -ThemeName $name)
+            }
+            if ($useRememberedProfiles) {
+                foreach ($colorConflict in $loaded.ColorConflicts) {
+                    if ($null -eq $colorConflict) { continue }
+                    if ([string]$colorConflict.Kind -ne 'extra') { continue }
+                    $tabName = [string]$colorConflict.Name
+                    if (-not $tabName) { continue }
+                    $knownTab = $false
+                    foreach ($existingTab in $skippedExtraNames) {
+                        if (Test-ChromaSameProfileName $existingTab $tabName) { $knownTab = $true }
                     }
+                    if (-not $knownTab) { $skippedExtraNames.Add($tabName) }
                 }
             }
             $ownedWindowNames = @(Get-ChromaOwnedNamesFromList -OwnedList $ownedWindow -SettingsPath $settingsPath)
@@ -433,6 +500,7 @@ function Set-ChromaTheme {
                 Record                 = $record
                 SettingsPath           = $settingsPath
                 Text                   = $baseline
+                Document               = $loaded.Document
                 Bom                    = $file.Bom
                 CurrentOnly            = [bool]$CurrentOnly
                 State                  = $state
@@ -482,6 +550,14 @@ function Set-ChromaTheme {
         return
     }
     $warnings = New-Object System.Collections.Generic.List[string]
+    foreach ($missingWarning in @($missingSettingsWarnings.ToArray())) {
+        if (-not $missingWarning) { continue }
+        $knownWarning = $false
+        foreach ($existingWarning in $warnings) {
+            if ([string]$existingWarning -eq [string]$missingWarning) { $knownWarning = $true }
+        }
+        if (-not $knownWarning) { $warnings.Add([string]$missingWarning) }
+    }
     foreach ($tabName in $skippedExtraNames) {
         if (-not $tabName) { continue }
         $warnings.Add("Left the '$tabName' tab's colors as they are, because they were changed after Chroma set them.")
@@ -813,7 +889,8 @@ function Restore-ChromaTheme {
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     param(
         [switch]$Json,
-        [switch]$SuppressModuleWarning
+        [switch]$SuppressModuleWarning,
+        [string]$GoneSettingsAction = 'undo'
     )
     $state = $null
     if (Test-Path -LiteralPath (Get-ChromaStatePath)) {
@@ -862,9 +939,13 @@ function Restore-ChromaTheme {
         $probe = $null
         try { $probe = Read-ChromaUtf8File $probePath }
         catch {
-            $why = 'it could not be read'
             $detail = ''
             if ($_.Exception -and $_.Exception.Message) { $detail = [string]$_.Exception.Message }
+            if ($detail -match 'folder, not a file') {
+                Write-ChromaFailure -Code 3 -Message $detail -Json:$Json
+                return
+            }
+            $why = 'it could not be read'
             if ($detail -match 'access was denied') { $why = 'access was denied' }
             elseif ($detail -match 'UTF-16') { $why = 'it is UTF-16 and cannot be edited safely' }
             Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because " + $why + ". The installed module was left in place.") -Json:$Json
@@ -879,6 +960,10 @@ function Restore-ChromaTheme {
         }
     }
     $warnings = New-Object System.Collections.Generic.List[string]
+    $goneSettings = Get-ChromaGoneSettingsTabs -State $state -Action $GoneSettingsAction
+    foreach ($goneWarning in @($goneSettings.Warnings)) {
+        if ($goneWarning) { $warnings.Add([string]$goneWarning) }
+    }
     $moduleWarning = ''
     if (-not $SuppressModuleWarning) { $moduleWarning = Get-ChromaUndoModuleWarning }
     if ($moduleWarning) { Write-ChromaHostMessage -Warning -Message $moduleWarning }
@@ -899,6 +984,13 @@ function Restore-ChromaTheme {
         if ($null -eq $file) { continue }
         $path = [string](Get-ChromaDictValue $file 'path')
         $kind = [string](Get-ChromaDictValue $file 'kind')
+        $leaveGoneFile = $false
+        if ($kind -eq 'settings') {
+            foreach ($gonePath in @($goneSettings.Paths)) {
+                if (Test-ChromaSameSettingsPath $gonePath $path) { $leaveGoneFile = $true }
+            }
+        }
+        if ($leaveGoneFile) { continue }
         if (-not (Test-Path -LiteralPath $path)) {
             $warnings.Add("File is missing and was left unchanged: $path")
             continue
@@ -944,9 +1036,10 @@ function Restore-ChromaTheme {
         $changed = $false
         $removedScheme = $false
         $removedWindowTheme = $false
-        foreach ($entry in @(Get-ChromaDictValue $file 'entries')) {
-            if ($null -eq $entry) { continue }
-            $result = Undo-ChromaSettingsEntry -Text $text -Entry $entry
+        $undo = Invoke-ChromaSettingsEntryUndo -Text $text -Entries @(Get-ChromaDictValue $file 'entries')
+        $text = [string]$undo.Text
+        foreach ($result in @($undo.Results)) {
+            if ($null -eq $result) { continue }
             if ($result.Status -eq 'conflict') {
                 if ([string]$result.Detail -eq 'settings.json could not be parsed') {
                     $parseFailed = $true
@@ -967,7 +1060,6 @@ function Restore-ChromaTheme {
                 }
             }
             elseif ($result.Status -eq 'reverted') {
-                $text = $result.Text
                 $changed = $true
                 $reverted.Add([string]$result.Detail)
                 if ($result.RemovedScheme) {
