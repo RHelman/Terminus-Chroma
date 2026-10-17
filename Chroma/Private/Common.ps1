@@ -593,6 +593,10 @@ function Read-ChromaUtf8File {
     if (-not (Test-Path -LiteralPath $Path)) {
         Stop-Chroma 3 "File not found: $Path"
     }
+    # A directory passes Test-Path. ReadAllBytes then reports access denied.
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        Stop-Chroma 3 ("Can't read '" + $Path + "' because it's a folder, not a file.")
+    }
     try {
         $bytes = [System.IO.File]::ReadAllBytes($Path)
     }

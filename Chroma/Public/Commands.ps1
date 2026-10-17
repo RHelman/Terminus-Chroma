@@ -251,6 +251,16 @@ function Import-ChromaTheme {
     Write-Output ("Imported " + $slug + " to " + $destDir)
 }
 
+function Get-ChromaRethemeHint {
+    param(
+        [Parameter(Mandatory = $true)][string]$Slug,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$TabName
+    )
+    # Doubles ' and the curly quotes PowerShell treats as single quotes, on 5.1 and 7.
+    $quotedTab = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($TabName)
+    return ("To theme it again, run: chroma apply $Slug -Profiles '$quotedTab'")
+}
+
 function Set-ChromaTheme {
     <#
     .SYNOPSIS
@@ -475,9 +485,7 @@ function Set-ChromaTheme {
     foreach ($tabName in $skippedExtraNames) {
         if (-not $tabName) { continue }
         $warnings.Add("Left the '$tabName' tab's colors as they are, because they were changed after Chroma set them.")
-        # Doubles ' and the curly quotes PowerShell treats as single quotes, on 5.1 and 7.
-        $quotedTab = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($tabName)
-        $warnings.Add("To theme it again, run: chroma apply $($record.Slug) -Profiles '$quotedTab'")
+        $warnings.Add((Get-ChromaRethemeHint -Slug $record.Slug -TabName $tabName))
     }
     if ($matchedProfiles -eq 0 -and $Force -and $extraWrittenCount -eq 0) {
         $warnings.Add('No Windows PowerShell or PowerShell profile was found in settings.json. The color scheme was written because -Force was specified.')

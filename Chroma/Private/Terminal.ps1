@@ -187,10 +187,17 @@ function Test-ChromaIdentitySame {
     $rightId = $Right
     if (-not ($Left -is [System.Collections.IDictionary])) { $leftId = Get-ChromaProfileIdentity $Left }
     if (-not ($Right -is [System.Collections.IDictionary])) { $rightId = Get-ChromaProfileIdentity $Right }
+    $leftName = [string](Get-ChromaDictValue $leftId 'name')
+    $rightName = [string](Get-ChromaDictValue $rightId 'name')
+    # Saved extras are the tabs the user named. The same guid in another file
+    # can be a different tab, so two names stay two profiles.
+    if ($leftName -and $rightName) {
+        return (Test-ChromaSameProfileName $leftName $rightName)
+    }
     $leftGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $leftId 'guid'))
     $rightGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $rightId 'guid'))
     if ($leftGuid -and $rightGuid) { return ($leftGuid -eq $rightGuid) }
-    return (Test-ChromaSameProfileName ([string](Get-ChromaDictValue $leftId 'name')) ([string](Get-ChromaDictValue $rightId 'name')))
+    return (Test-ChromaSameProfileName $leftName $rightName)
 }
 
 function Get-ChromaAvailableProfileNames {
@@ -268,6 +275,19 @@ function Find-ChromaProfilesForIdentity {
     param($Profiles, $Identity)
     $matches = New-Object System.Collections.Generic.List[object]
     if ($null -eq $Identity) { return @() }
+    $name = [string](Get-ChromaDictValue $Identity 'name')
+    if (-not $name -and $Identity.PSObject -and $Identity.PSObject.Properties['Name'] -and -not ($Identity -is [System.Collections.IDictionary])) {
+        $name = [string]$Identity.Name
+    }
+    # Match a saved extra by name inside this file. A shared guid must not
+    # select a different name from the other settings file.
+    if ($name) {
+        foreach ($profile in @($Profiles)) {
+            if ($null -eq $profile) { continue }
+            if (Test-ChromaSameProfileName $profile.Name $name) { $matches.Add($profile) }
+        }
+        return @($matches.ToArray())
+    }
     $guid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $Identity 'guid'))
     if (-not $guid -and $Identity.PSObject -and $Identity.PSObject.Properties['Guid'] -and -not ($Identity -is [System.Collections.IDictionary])) {
         $guid = Get-ChromaNormalizedGuid ([string]$Identity.Guid)
@@ -276,17 +296,6 @@ function Find-ChromaProfilesForIdentity {
         foreach ($profile in @($Profiles)) {
             if ($null -eq $profile) { continue }
             if ((Get-ChromaNormalizedGuid $profile.Guid) -eq $guid) { $matches.Add($profile) }
-        }
-    }
-    if ($matches.Count -gt 0) { return @($matches.ToArray()) }
-    $name = [string](Get-ChromaDictValue $Identity 'name')
-    if (-not $name -and $Identity.PSObject -and $Identity.PSObject.Properties['Name'] -and -not ($Identity -is [System.Collections.IDictionary])) {
-        $name = [string]$Identity.Name
-    }
-    if ($name) {
-        foreach ($profile in @($Profiles)) {
-            if ($null -eq $profile) { continue }
-            if (Test-ChromaSameProfileName $profile.Name $name) { $matches.Add($profile) }
         }
     }
     return @($matches.ToArray())
