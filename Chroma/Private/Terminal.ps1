@@ -112,6 +112,273 @@ function Add-ChromaValueEdits {
     return $edits
 }
 
+function Get-ChromaSettingsProfiles {
+    param($Root)
+    $list = Get-ChromaProfileListNode $Root
+    $found = New-Object System.Collections.Generic.List[object]
+    if (-not $list) { return @() }
+    foreach ($profile in @($list.Elements)) {
+        if ($null -eq $profile -or $profile.Kind -ne 'Object') { continue }
+        $found.Add([pscustomobject]@{
+            Node   = $profile
+            Name   = [string](Get-ChromaJsonPropertyString $profile 'name')
+            Guid   = [string](Get-ChromaJsonPropertyString $profile 'guid')
+            Source = [string](Get-ChromaJsonPropertyString $profile 'source')
+            Kind   = (Get-ChromaProfileKind $profile)
+        })
+    }
+    return @($found.ToArray())
+}
+
+function Get-ChromaProfileLabel {
+    param($Record)
+    if ($null -eq $Record) { return 'profile' }
+    $name = ''
+    $source = ''
+    $guid = ''
+    if ($Record.PSObject -and $Record.PSObject.Properties['Name'] -and -not ($Record -is [System.Collections.IDictionary])) {
+        $name = [string]$Record.Name
+        $source = [string]$Record.Source
+        $guid = [string]$Record.Guid
+    }
+    else {
+        $name = [string](Get-ChromaDictValue $Record 'name')
+        $source = [string](Get-ChromaDictValue $Record 'source')
+        $guid = [string](Get-ChromaDictValue $Record 'guid')
+    }
+    if ($name) { return $name }
+    if ($source) { return $source }
+    if ($guid) { return $guid }
+    return 'profile'
+}
+
+function Get-ChromaProfileIdentity {
+    param($Record)
+    $item = New-Object System.Collections.Specialized.OrderedDictionary
+    $name = ''
+    $guid = ''
+    $source = ''
+    if ($Record.PSObject -and $Record.PSObject.Properties['Name'] -and -not ($Record -is [System.Collections.IDictionary])) {
+        $name = [string]$Record.Name
+        $guid = [string]$Record.Guid
+        $source = [string]$Record.Source
+    }
+    else {
+        $name = [string](Get-ChromaDictValue $Record 'name')
+        $guid = [string](Get-ChromaDictValue $Record 'guid')
+        $source = [string](Get-ChromaDictValue $Record 'source')
+    }
+    $item.Add('name', $name)
+    $item.Add('guid', $guid)
+    $item.Add('source', $source)
+    return ,$item
+}
+
+function Test-ChromaSameProfileName {
+    param([AllowNull()][string]$Left, [AllowNull()][string]$Right)
+    if (-not $Left -or -not $Right) { return $false }
+    return $Left.Equals($Right, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-ChromaIdentitySame {
+    param($Left, $Right)
+    if ($null -eq $Left -or $null -eq $Right) { return $false }
+    $leftId = $Left
+    $rightId = $Right
+    if (-not ($Left -is [System.Collections.IDictionary])) { $leftId = Get-ChromaProfileIdentity $Left }
+    if (-not ($Right -is [System.Collections.IDictionary])) { $rightId = Get-ChromaProfileIdentity $Right }
+    $leftGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $leftId 'guid'))
+    $rightGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $rightId 'guid'))
+    if ($leftGuid -and $rightGuid) { return ($leftGuid -eq $rightGuid) }
+    return (Test-ChromaSameProfileName ([string](Get-ChromaDictValue $leftId 'name')) ([string](Get-ChromaDictValue $rightId 'name')))
+}
+
+function Get-ChromaAvailableProfileNames {
+    param($Profiles)
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($profile in @($Profiles)) {
+        if ($null -eq $profile -or -not $profile.Name) { continue }
+        $known = $false
+        foreach ($existing in @($names)) {
+            if (Test-ChromaSameProfileName $existing $profile.Name) { $known = $true }
+        }
+        if (-not $known) { $names.Add([string]$profile.Name) }
+    }
+    return @($names.ToArray())
+}
+
+function Format-ChromaEnglishList {
+    param([string[]]$Items)
+    $clean = New-Object System.Collections.Generic.List[string]
+    foreach ($item in @($Items)) {
+        if ($item) { $clean.Add([string]$item) }
+    }
+    if ($clean.Count -eq 0) { return '' }
+    if ($clean.Count -eq 1) { return [string]$clean[0] }
+    if ($clean.Count -eq 2) { return ([string]$clean[0] + ' and ' + [string]$clean[1]) }
+    $last = [string]$clean[$clean.Count - 1]
+    $head = New-Object System.Collections.Generic.List[string]
+    for ($index = 0; $index -lt ($clean.Count - 1); $index++) { $head.Add([string]$clean[$index]) }
+    return (([string]::Join(', ', $head.ToArray())) + ', and ' + $last)
+}
+
+function Get-ChromaUnknownProfileMessage {
+    param([string[]]$Missing, [string[]]$Available)
+    $quoted = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @($Missing)) {
+        if ($null -ne $name -and [string]$name -ne '') { $quoted.Add("'" + [string]$name + "'") }
+    }
+    $noun = 'profile'
+    if ($quoted.Count -gt 1) { $noun = 'profiles' }
+    $shown = ''
+    if ($quoted.Count -le 1) { $shown = [string]$quoted[0] }
+    elseif ($quoted.Count -eq 2) { $shown = ([string]$quoted[0] + ' and ' + [string]$quoted[1]) }
+    else {
+        $last = [string]$quoted[$quoted.Count - 1]
+        $head = New-Object System.Collections.Generic.List[string]
+        for ($index = 0; $index -lt ($quoted.Count - 1); $index++) { $head.Add([string]$quoted[$index]) }
+        $shown = ([string]::Join(', ', $head.ToArray())) + ', and ' + $last
+    }
+    $availableNames = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @($Available)) {
+        if ($name) { $availableNames.Add([string]$name) }
+    }
+    $availableText = 'none'
+    if ($availableNames.Count -gt 0) { $availableText = [string]::Join(', ', $availableNames.ToArray()) }
+    $line = "Unknown $noun $shown. Available profiles: $availableText."
+    $suggestion = ''
+    $bestDistance = [int]::MaxValue
+    foreach ($name in @($Missing)) {
+        foreach ($candidate in @($availableNames)) {
+            $distance = Get-ChromaEditDistance -Left ([string]$name) -Right ([string]$candidate)
+            if ($distance -lt $bestDistance) {
+                $bestDistance = $distance
+                $suggestion = [string]$candidate
+            }
+        }
+    }
+    # One or two edits is a close match, the same bar as an unknown command.
+    if ($suggestion -and $bestDistance -gt 0 -and $bestDistance -le 2) {
+        $line = $line + " Did you mean '$suggestion'?"
+    }
+    return ('chroma: ' + $line)
+}
+
+function Find-ChromaProfilesForIdentity {
+    param($Profiles, $Identity)
+    $matches = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Identity) { return @() }
+    $guid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $Identity 'guid'))
+    if (-not $guid -and $Identity.PSObject -and $Identity.PSObject.Properties['Guid'] -and -not ($Identity -is [System.Collections.IDictionary])) {
+        $guid = Get-ChromaNormalizedGuid ([string]$Identity.Guid)
+    }
+    if ($guid) {
+        foreach ($profile in @($Profiles)) {
+            if ($null -eq $profile) { continue }
+            if ((Get-ChromaNormalizedGuid $profile.Guid) -eq $guid) { $matches.Add($profile) }
+        }
+    }
+    if ($matches.Count -gt 0) { return @($matches.ToArray()) }
+    $name = [string](Get-ChromaDictValue $Identity 'name')
+    if (-not $name -and $Identity.PSObject -and $Identity.PSObject.Properties['Name'] -and -not ($Identity -is [System.Collections.IDictionary])) {
+        $name = [string]$Identity.Name
+    }
+    if ($name) {
+        foreach ($profile in @($Profiles)) {
+            if ($null -eq $profile) { continue }
+            if (Test-ChromaSameProfileName $profile.Name $name) { $matches.Add($profile) }
+        }
+    }
+    return @($matches.ToArray())
+}
+
+function Add-ChromaExtraProfileChoice {
+    param($Write, $Remember, $HandledStarts, $Record)
+    if ($null -eq $Record) { return }
+    $known = $false
+    # Do not wrap List[object] in @(). That operator throws "Argument types do not match".
+    foreach ($existing in $Remember) {
+        if ($null -eq $existing) { continue }
+        if (Test-ChromaIdentitySame $existing $Record) { $known = $true }
+    }
+    if (-not $known) { [void]$Remember.Add((Get-ChromaProfileIdentity $Record)) }
+    $start = [string][int]$Record.Node.Start
+    if ($HandledStarts.ContainsKey($start)) { return }
+    foreach ($item in $Write) {
+        if ($null -eq $item) { continue }
+        if (([string][int]$item.Node.Start) -eq $start) { return }
+    }
+    [void]$Write.Add($Record)
+}
+
+function Resolve-ChromaExtraProfileSelection {
+    param(
+        $Profiles,
+        $HandledStarts,
+        [AllowNull()][string[]]$ProfileNames,
+        [bool]$SelectAllProfiles,
+        [bool]$UseRememberedProfiles,
+        $RememberedProfiles
+    )
+    $write = New-Object System.Collections.Generic.List[object]
+    $remember = New-Object System.Collections.Generic.List[object]
+    $warnings = New-Object System.Collections.Generic.List[string]
+    if ($SelectAllProfiles) {
+        foreach ($profile in @($Profiles)) {
+            if ($null -eq $profile) { continue }
+            Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $profile
+        }
+    }
+    elseif ($null -ne $ProfileNames) {
+        $requested = @($ProfileNames)
+        if ($requested.Count -gt 0) {
+            $available = @(Get-ChromaAvailableProfileNames $Profiles)
+            $missing = New-Object System.Collections.Generic.List[string]
+            foreach ($requestedName in $requested) {
+                $wanted = [string]$requestedName
+                if (-not $wanted -or -not $wanted.Trim()) {
+                    Stop-Chroma 2 'chroma: -Profiles needs a profile name.'
+                }
+                $matches = New-Object System.Collections.Generic.List[object]
+                foreach ($profile in @($Profiles)) {
+                    if ($null -eq $profile) { continue }
+                    if (Test-ChromaSameProfileName $profile.Name $wanted) { $matches.Add($profile) }
+                }
+                if ($matches.Count -eq 0) {
+                    $missing.Add($wanted)
+                    continue
+                }
+                foreach ($match in @($matches.ToArray())) {
+                    Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $match
+                }
+            }
+            if ($missing.Count -gt 0) {
+                Stop-Chroma 2 (Get-ChromaUnknownProfileMessage -Missing @($missing.ToArray()) -Available $available)
+            }
+        }
+    }
+    elseif ($UseRememberedProfiles) {
+        foreach ($identity in @($RememberedProfiles)) {
+            if ($null -eq $identity) { continue }
+            $matches = @(Find-ChromaProfilesForIdentity -Profiles $Profiles -Identity $identity)
+            if ($matches.Count -eq 0 -or $null -eq $matches[0]) {
+                $label = Get-ChromaProfileLabel $identity
+                $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
+                continue
+            }
+            foreach ($match in $matches) {
+                if ($null -eq $match) { continue }
+                Add-ChromaExtraProfileChoice -Write $write -Remember $remember -HandledStarts $HandledStarts -Record $match
+            }
+        }
+    }
+    return [pscustomobject]@{
+        Write    = $write.ToArray()
+        Remember = $remember.ToArray()
+        Warnings = $warnings.ToArray()
+    }
+}
+
 function New-ChromaSettingsPlan {
     param(
         $Record,
@@ -122,7 +389,11 @@ function New-ChromaSettingsPlan {
         $State,
         [bool]$NoWindowTheme,
         [string[]]$OwnedWindowThemes,
-        $VersionCache
+        $VersionCache,
+        [AllowNull()][string[]]$ProfileNames,
+        [bool]$SelectAllProfiles,
+        [bool]$UseRememberedProfiles,
+        $RememberedProfiles
     )
     $newline = Get-ChromaNewline $Text
     $unit = Get-ChromaIndentUnit $Text
@@ -322,6 +593,9 @@ function New-ChromaSettingsPlan {
     $wantCore = (-not $CurrentOnly) -or ($edition -eq 'Core')
     $list = Get-ChromaProfileListNode $doc.Root
     $matched = 0
+    # PowerShell profiles get the full theme. Other profiles, when opted in,
+    # get colorScheme only. profiles.defaults is never a list entry.
+    $handledStarts = @{}
     if ($list) {
         foreach ($profile in @($list.Elements)) {
             if ($profile.Kind -ne 'Object') { continue }
@@ -330,6 +604,7 @@ function New-ChromaSettingsPlan {
             if ($kind -eq 'core' -and -not $wantCore) { continue }
             if (-not $kind) { continue }
             $matched++
+            $handledStarts[[string][int]$profile.Start] = $true
             $identity = [pscustomobject]@{
                 Guid   = (Get-ChromaJsonPropertyString $profile 'guid')
                 Source = (Get-ChromaJsonPropertyString $profile 'source')
@@ -368,6 +643,29 @@ function New-ChromaSettingsPlan {
             $edits += @(Add-ChromaValueEdits -Text $Text -ObjectNode $profile -Pairs @($pairs) -IndentUnit $unit -Newline $newline -Entries $entries -Identity $identity -PropertyPrefix '')
         }
     }
+    $settingsProfiles = @(Get-ChromaSettingsProfiles $doc.Root)
+    $selection = Resolve-ChromaExtraProfileSelection -Profiles $settingsProfiles -HandledStarts $handledStarts -ProfileNames $ProfileNames -SelectAllProfiles $SelectAllProfiles -UseRememberedProfiles $UseRememberedProfiles -RememberedProfiles $RememberedProfiles
+    $extraWarnings = New-Object System.Collections.Generic.List[string]
+    foreach ($extraWarning in @($selection.Warnings)) {
+        if ($extraWarning) { $extraWarnings.Add([string]$extraWarning) }
+    }
+    $extraWritten = New-Object System.Collections.Generic.List[string]
+    foreach ($extra in @($selection.Write)) {
+        if ($null -eq $extra) { continue }
+        # colorScheme only. Font, acrylic, background image, and cursor shape
+        # stay on the PowerShell profiles. The scheme itself carries the 16
+        # colors, background, foreground, and cursor color.
+        $extraIdentity = [pscustomobject]@{
+            Guid   = $extra.Guid
+            Source = $extra.Source
+            Name   = $extra.Name
+            Kind   = 'extra'
+        }
+        $extraPairs = New-Object System.Collections.Generic.List[psobject]
+        $extraPairs.Add([pscustomobject]@{ Name = 'colorScheme'; Json = (ConvertTo-ChromaJsonString $schemeName) })
+        $edits += @(Add-ChromaValueEdits -Text $Text -ObjectNode $extra.Node -Pairs @($extraPairs.ToArray()) -IndentUnit $unit -Newline $newline -Entries $entries -Identity $extraIdentity -PropertyPrefix '')
+        $extraWritten.Add((Get-ChromaProfileLabel $extra))
+    }
     $newText = Invoke-ChromaTextEdits -Text $Text -Edits $edits
     $lines = @(
         ("Update " + $SettingsPath),
@@ -380,7 +678,10 @@ function New-ChromaSettingsPlan {
     elseif ($windowThemeReason) {
         $lines += $windowThemeReason
     }
-    if ($matched -eq 0) {
+    foreach ($extraLabel in @($extraWritten.ToArray())) {
+        if ($extraLabel) { $lines += ('Color scheme on ' + $extraLabel) }
+    }
+    if ($matched -eq 0 -and $extraWritten.Count -eq 0) {
         $lines += 'No Windows PowerShell or PowerShell profile entry was found. The scheme will still be written.'
     }
     return [pscustomobject]@{
@@ -401,6 +702,9 @@ function New-ChromaSettingsPlan {
         Lines                  = $lines
         SchemeName             = $schemeName
         MatchedProfiles        = $matched
+        ExtraProfiles          = @($selection.Remember)
+        ExtraWarnings          = @($extraWarnings.ToArray())
+        ExtraWritten           = @($extraWritten.ToArray())
     }
 }
 

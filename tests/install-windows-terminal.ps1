@@ -1,7 +1,9 @@
 # Install a pinned Windows Terminal build so CI can test registry version detection.
-# A download, hash mismatch, install error, or missing 1.24 registration fails on
-# x64. The only skip is a runner that is not x64, because the pin is an x64 package.
-# A package already equal to or newer than its pin is left in place, then still checked.
+# A download, hash mismatch, or install error fails on x64. The check accepts
+# 1.24 or any newer registered build, so a runner image that already has 1.25
+# does not fail. The only skip is a runner that is not x64, because the pin is
+# an x64 package. A package already equal to or newer than its pin is left in
+# place, then still checked.
 $ErrorActionPreference = 'Stop'
 
 # pwsh 7 can see Add-AppxPackage, but -UseWindowsPowerShell joins a string array
@@ -170,24 +172,30 @@ if (-not $alreadyCurrent) {
     }
 }
 
-# x64 must end with Windows Terminal 1.24 registered. An install error or a
-# missing package fails the job. There is no skip on this architecture.
+# x64 must end with Windows Terminal 1.24 or newer registered. An install error
+# or a missing package fails the job. There is no skip on this architecture.
 if ($installError) {
     Write-Host "FAIL: Windows Terminal could not be installed on this x64 runner. $installError"
     exit 1
 }
+$minimumTerminal = [version]'1.24.0.0'
 $package = $null
+$packageVersion = $null
 foreach ($candidate in @(Get-AppxPackage -Name 'Microsoft.WindowsTerminal')) {
-    if ($candidate -and ([string]$candidate.Version -like '1.24*')) {
+    if (-not $candidate -or -not $candidate.Version) { continue }
+    $parsed = $null
+    try { $parsed = [version]([string]$candidate.Version) } catch { continue }
+    if ($parsed -lt $minimumTerminal) { continue }
+    if ($null -eq $packageVersion -or $parsed -gt $packageVersion) {
+        $packageVersion = $parsed
         $package = $candidate
-        break
     }
 }
 if (-not $package) {
     $highest = Get-ChromaHighestAppxVersion -Name 'Microsoft.WindowsTerminal'
     $shown = '(not registered)'
     if ($highest) { $shown = [string]$highest }
-    Write-Host "FAIL: Get-AppxPackage did not register Windows Terminal 1.24. Highest version is $shown."
+    Write-Host "FAIL: Get-AppxPackage did not register Windows Terminal 1.24 or newer. Highest version is $shown."
     exit 1
 }
 Write-Host "Installed $($package.PackageFullName)"
@@ -206,11 +214,15 @@ if ($detected) {
     $detectedStatus = [string]$detected.Status
     $detectedSource = [string]$detected.Source
 }
-if ($detectedStatus -ne 'supported' -or $detectedSource -ne 'registry' -or $detectedVersion -notlike '1.24*') {
-    $detail = "Detection reported status '$detectedStatus' source '$detectedSource' version '$detectedVersion'. Expected registry version 1.24."
+$detectedOk = $false
+if ($detectedVersion) {
+    try { $detectedOk = ([version]$detectedVersion) -ge $minimumTerminal } catch { $detectedOk = $false }
+}
+if ($detectedStatus -ne 'supported' -or $detectedSource -ne 'registry' -or -not $detectedOk) {
+    $detail = "Detection reported status '$detectedStatus' source '$detectedSource' version '$detectedVersion'. Expected registry version 1.24 or newer."
     if ($installError) { $detail = $detail + ' Install failed: ' + $installError }
     Write-Host $detail
-    Write-Host 'Windows Terminal 1.24 is not installed. The registered package was left as-is.'
+    Write-Host 'Windows Terminal 1.24 or newer is not installed. The registered package was left as-is.'
     exit 1
 }
 Write-Host "PASS detection $detectedVersion"

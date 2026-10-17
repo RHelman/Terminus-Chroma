@@ -525,7 +525,11 @@ function Install-ChromaModule {
             if ($stagedResult.Complete) { $complete = @($stagedResult.Complete | Where-Object { $_ }) }
             if ($partial.Count -gt 0 -or $complete.Count -gt 0) {
                 $already = @(Get-ChromaUninstallDoneLines -RemovedVersions @($stagedResult.Removed))
-                Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $already -Left @($approvedModules.ToArray()) -Partial $partial -Complete $complete)
+                $leftModules = New-Object System.Collections.Generic.List[string]
+                foreach ($moduleDir in @($approvedModules)) {
+                    if (Test-ChromaModuleDirLoadable $moduleDir) { $leftModules.Add([string]$moduleDir) }
+                }
+                Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $already -Left @($leftModules.ToArray()) -Partial $partial -Complete $complete)
             }
             foreach ($path in @($stagedResult.Removed)) {
                 if ($path) {
@@ -540,6 +544,11 @@ function Install-ChromaModule {
             Clear-ChromaRemovingCopies -Parent $moduleDir -DuringUninstall -Done $done
         }
         foreach ($moduleDir in @($approvedModules)) { Remove-ChromaEmptyModuleDir $moduleDir }
+        $notices = New-Object System.Collections.Generic.List[string]
+        if ($changed.Count -gt 0) { $notices.Add('Chroma was removed from the user module folders.') }
+        foreach ($earlier in @(Get-ChromaEarlierCompleteCopies -ModuleDirs @($approvedModules.ToArray()))) {
+            if ($earlier) { $notices.Add((Format-ChromaEarlierCompleteCopy -Path $earlier)) }
+        }
         $global:LASTEXITCODE = 0
         if ($Json) {
             $payload = New-Object System.Collections.Specialized.OrderedDictionary
@@ -547,10 +556,13 @@ function Install-ChromaModule {
             $payload.Add('code', 0)
             $payload.Add('whatIf', ([bool]$WhatIfPreference))
             $payload.Add('uninstalled', @($changed.ToArray()))
+            $payload.Add('messages', @($notices.ToArray()))
             Write-Output (ConvertTo-ChromaResultJson $payload)
             return
         }
-        if ($changed.Count -gt 0) { Write-ChromaHostMessage -Message 'Chroma was removed from the user module folders.' }
+        foreach ($notice in @($notices)) {
+            if ($notice) { Write-ChromaHostMessage -Message $notice }
+        }
         return
     }
     $skipped = New-Object System.Collections.Generic.List[string]
@@ -1099,14 +1111,28 @@ function Format-ChromaEarlierCompleteCopy {
     return ('A complete copy from an earlier uninstall is still at ' + $Path + '. Delete it, or rename it to ' + $version + ' to use it again.')
 }
 
+function Test-ChromaModuleDirLoadable {
+    param([string]$ModuleDir)
+    if (-not $ModuleDir -or -not (Test-Path -LiteralPath $ModuleDir)) { return $false }
+    if (Test-ChromaManifestFile (Join-Path $ModuleDir 'Chroma.psd1')) { return $true }
+    foreach ($versionDir in @(Get-ChromaInstalledVersionDirectories $ModuleDir)) {
+        if (Test-ChromaManifestFile (Join-Path $versionDir 'Chroma.psd1')) { return $true }
+    }
+    return $false
+}
+
 function Test-ChromaLeftNamesCopy {
     param([string]$Item, [string]$CopyPath)
     if (-not $Item -or -not $CopyPath) { return $false }
     if ($Item -eq $CopyPath) { return $true }
+    # Match the version folder this copy was renamed from. The module root can
+    # still hold another intact version, so it is not this copy.
+    $version = Get-ChromaRemovingVersionLabel $CopyPath
     $parent = Split-Path -Parent $CopyPath
-    if (-not $parent) { return $false }
-    if ($Item -eq $parent) { return $true }
-    if ($Item -eq ('module ' + $parent)) { return $true }
+    if (-not $parent -or -not $version) { return $false }
+    $versionDir = Join-Path $parent $version
+    if ($Item -eq $versionDir) { return $true }
+    if ($Item -eq ('module ' + $versionDir)) { return $true }
     return $false
 }
 
@@ -1173,6 +1199,9 @@ function Get-ChromaUninstallRemainder {
     foreach ($moduleDir in @($ModuleDirs)) {
         if (-not $moduleDir -or -not (Test-Path -LiteralPath $moduleDir)) { continue }
         if (Test-ChromaPathIsCheckout $moduleDir) { continue }
+        # A .removing- folder is not a loadable install. Name the module only
+        # when a version folder can still be imported.
+        if (-not (Test-ChromaModuleDirLoadable $moduleDir)) { continue }
         $left.Add('module ' + $moduleDir)
     }
     return @($left.ToArray())
@@ -1292,22 +1321,16 @@ function Uninstall-ChromaModule {
             Restore-ChromaTheme -Confirm:$false -SuppressModuleWarning | Out-Null
         }
         catch {
-            $changed = New-Object System.Collections.Generic.List[string]
-            foreach ($stampPath in @($stamps.Keys)) {
-                $after = Get-ChromaContentStamp $stampPath
-                if ([string]$after -cne [string]$stamps[$stampPath]) { $changed.Add([string]$stampPath) }
-            }
-            if ($changed.Count -eq 0) { throw }
+            $changed = @(Get-ChromaUninstallDoneLines -Stamps $stamps -ProfilePaths $profilePaths)
+            if (@($changed | Where-Object { $_ }).Count -eq 0) { throw }
             $unchanged = New-Object System.Collections.Generic.List[string]
             foreach ($stampPath in @($stamps.Keys)) {
-                $listed = $false
-                foreach ($done in @($changed)) {
-                    if ([string]$done -ceq [string]$stampPath) { $listed = $true }
-                }
-                if (-not $listed -and (Test-Path -LiteralPath $stampPath)) { $unchanged.Add([string]$stampPath) }
+                $after = Get-ChromaContentStamp $stampPath
+                if ([string]$after -cne [string]$stamps[$stampPath]) { continue }
+                if (Test-Path -LiteralPath $stampPath) { $unchanged.Add([string]$stampPath) }
             }
             $left = @(Get-ChromaUninstallRemainder -StatePath $statePath -ModuleDirs $moduleDirs -Extra $unchanged.ToArray())
-            Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed.ToArray() -Left $left -FromInstallScript ([bool]$FromInstallScript))
+            Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed -Left $left -FromInstallScript ([bool]$FromInstallScript))
         }
         if ([int]$global:LASTEXITCODE -ne 0) {
             $code = [int]$global:LASTEXITCODE

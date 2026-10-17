@@ -259,8 +259,27 @@ function Set-ChromaTheme {
         [switch]$CurrentOnly,
         [switch]$Force,
         [switch]$NoWindowTheme,
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
+        [string[]]$Profiles,
+        [switch]$AllProfiles,
         [switch]$Json
     )
+    if ($AllProfiles -and $PSBoundParameters.ContainsKey('Profiles')) {
+        Write-ChromaFailure -Code 2 -Message 'chroma: Pass -Profiles or -AllProfiles, not both.' -Json:$Json
+        return
+    }
+    if ($PSBoundParameters.ContainsKey('Profiles')) {
+        $requestedCheck = @($Profiles)
+        $blankName = ($requestedCheck.Count -eq 0)
+        foreach ($requestedName in $requestedCheck) {
+            if (-not $requestedName -or -not ([string]$requestedName).Trim()) { $blankName = $true }
+        }
+        if ($blankName) {
+            Write-ChromaFailure -Code 2 -Message 'chroma: -Profiles needs a profile name.' -Json:$Json
+            return
+        }
+    }
     $record = Resolve-ChromaThemeRecord -Slug $Slug
     if (-not $record) {
         Write-ChromaFailure -Code 1 -Message "Theme '$Slug' was not found." -Json:$Json
@@ -301,6 +320,22 @@ function Set-ChromaTheme {
         $rawCache = Get-ChromaDictValue $state 'terminalVersions'
         if ($rawCache) { $versionCache = Get-ChromaCacheEntries $rawCache }
     }
+    $useRememberedProfiles = $false
+    $requestedProfiles = $null
+    if ($AllProfiles) {
+        $useRememberedProfiles = $false
+    }
+    elseif ($PSBoundParameters.ContainsKey('Profiles')) {
+        $requestedProfiles = @($Profiles)
+    }
+    else {
+        $useRememberedProfiles = $true
+    }
+    $rememberedProfiles = @()
+    if ($useRememberedProfiles -and $state) {
+        $rawExtra = Get-ChromaDictValue $state 'extraProfiles'
+        if ($null -ne $rawExtra) { $rememberedProfiles = @($rawExtra) }
+    }
     foreach ($settingsPath in $settingsPaths) {
         try {
             $file = Read-ChromaUtf8File $settingsPath
@@ -318,7 +353,24 @@ function Set-ChromaTheme {
                 }
             }
             $ownedWindowNames = @(Get-ChromaOwnedNamesFromList -OwnedList $ownedWindow -SettingsPath $settingsPath)
-            $plan = New-ChromaSettingsPlan -Record $record -SettingsPath $settingsPath -Text $baseline -Bom $file.Bom -CurrentOnly ([bool]$CurrentOnly) -State $state -NoWindowTheme:([bool]$NoWindowTheme) -OwnedWindowThemes $ownedWindowNames -VersionCache $versionCache
+            $planParams = @{
+                Record                 = $record
+                SettingsPath           = $settingsPath
+                Text                   = $baseline
+                Bom                    = $file.Bom
+                CurrentOnly            = [bool]$CurrentOnly
+                State                  = $state
+                NoWindowTheme          = [bool]$NoWindowTheme
+                OwnedWindowThemes      = $ownedWindowNames
+                VersionCache           = $versionCache
+                SelectAllProfiles      = [bool]$AllProfiles
+                UseRememberedProfiles  = [bool]$useRememberedProfiles
+                RememberedProfiles     = $rememberedProfiles
+            }
+            # An omitted -Profiles must stay unbound. Binding $null as a
+            # string array becomes empty and would hide the remembered set.
+            if ($null -ne $requestedProfiles) { $planParams['ProfileNames'] = @($requestedProfiles) }
+            $plan = New-ChromaSettingsPlan @planParams
             $versionCache = Get-ChromaCacheEntries $plan.VersionCache
             # Rollback must restore the bytes that were on disk, not the in-memory baseline.
             $plan.OriginalText = $file.Text
@@ -342,14 +394,48 @@ function Set-ChromaTheme {
         }
     }
     $matchedProfiles = 0
-    foreach ($plan in $plans) { $matchedProfiles += [int]$plan.MatchedProfiles }
-    if ($matchedProfiles -eq 0 -and -not $Force) {
+    $extraWrittenCount = 0
+    foreach ($plan in $plans) {
+        $matchedProfiles += [int]$plan.MatchedProfiles
+        $extraWrittenCount += @($plan.ExtraWritten | Where-Object { $_ }).Count
+    }
+    if ($matchedProfiles -eq 0 -and $extraWrittenCount -eq 0 -and -not $Force) {
         Write-ChromaFailure -Code 1 -Message 'No Windows PowerShell or PowerShell profile was found in settings.json. No changes were written. Pass -Force to write the color scheme anyway.' -Json:$Json
         return
     }
     $warnings = New-Object System.Collections.Generic.List[string]
-    if ($matchedProfiles -eq 0) {
+    if ($matchedProfiles -eq 0 -and $Force -and $extraWrittenCount -eq 0) {
         $warnings.Add('No Windows PowerShell or PowerShell profile was found in settings.json. The color scheme was written because -Force was specified.')
+    }
+    $extraProfiles = New-Object System.Collections.Generic.List[object]
+    $extraWrittenNames = New-Object System.Collections.Generic.List[string]
+    foreach ($plan in $plans) {
+        foreach ($extraWarning in @($plan.ExtraWarnings)) {
+            if ($extraWarning) { $warnings.Add([string]$extraWarning) }
+        }
+        foreach ($writtenName in @($plan.ExtraWritten)) {
+            if (-not $writtenName) { continue }
+            $knownName = $false
+            foreach ($existingName in @($extraWrittenNames)) {
+                if (Test-ChromaSameProfileName $existingName $writtenName) { $knownName = $true }
+            }
+            if (-not $knownName) { $extraWrittenNames.Add([string]$writtenName) }
+        }
+        foreach ($identity in @($plan.ExtraProfiles)) {
+            if ($null -eq $identity) { continue }
+            $knownIdentity = $false
+            # extraProfiles is List[object]. @() on that list throws.
+            foreach ($existingIdentity in $extraProfiles) {
+                if (Test-ChromaIdentitySame $existingIdentity $identity) { $knownIdentity = $true }
+            }
+            if (-not $knownIdentity) { $extraProfiles.Add($identity) }
+        }
+    }
+    $extraNote = ''
+    if ($extraWrittenNames.Count -gt 0) {
+        $extraVerb = 'get'
+        if ($extraWrittenNames.Count -eq 1) { $extraVerb = 'gets' }
+        $extraNote = (Format-ChromaEnglishList -Items @($extraWrittenNames.ToArray())) + ' ' + $extraVerb + ' the color scheme only: the 16 colors, background, foreground, and cursor. The prompt, PSReadLine, and PSStyle stay on PowerShell.'
     }
     foreach ($plan in $plans) {
         if ($plan.WindowThemeWarn -and $plan.WindowThemeReason) {
@@ -384,6 +470,7 @@ function Set-ChromaTheme {
     }
     $planLines = @()
     foreach ($plan in $plans) { $planLines += @($plan.Lines) }
+    if ($extraNote) { $planLines += $extraNote }
     foreach ($profilePlan in $profilePlans) {
         $planLines += ("Profile line in " + $profilePlan.Path)
     }
@@ -402,6 +489,7 @@ function Set-ChromaTheme {
             $payload.Add('slug', $record.Slug)
             $payload.Add('scheme', $record.Scheme)
             $payload.Add('plan', @($planLines))
+            $payload.Add('extraProfiles', @($extraWrittenNames.ToArray()))
             $payload.Add('windowTheme', (New-ChromaWindowThemeJson $plans))
             $payload.Add('psStyle', (ConvertTo-ChromaPsStyleJson $stylePlan))
             $payload.Add('warnings', @($warnings.ToArray()))
@@ -447,6 +535,7 @@ function Set-ChromaTheme {
     $newState.Add('ownedSchemes', @($owned))
     $newState.Add('ownedWindowThemes', @($ownedWindow))
     $newState.Add('terminalVersions', (Get-ChromaCacheEntries $versionCache))
+    $newState.Add('extraProfiles', @($extraProfiles.ToArray()))
     $newState.Add('files', $files.ToArray())
     if ($snapshot) { $newState.Add('psReadLinePrevious', $snapshot) } else { $newState.Add('psReadLinePrevious', $null) }
     if ($stylePlan.Previous) { $newState.Add('psStylePrevious', $stylePlan.Previous) } else { $newState.Add('psStylePrevious', $null) }
@@ -573,6 +662,7 @@ function Set-ChromaTheme {
         $payload.Add('scheme', $record.Scheme)
         $payload.Add('settings', @($plans | ForEach-Object { $_.Path }))
         $payload.Add('profiles', @($profilePlans | ForEach-Object { $_.Path }))
+        $payload.Add('extraProfiles', @($extraWrittenNames.ToArray()))
         $payload.Add('backups', @($backups.ToArray()))
         $payload.Add('windowTheme', (New-ChromaWindowThemeJson $plans))
         $payload.Add('psStyle', (ConvertTo-ChromaPsStyleJson $stylePlan))
@@ -583,6 +673,7 @@ function Set-ChromaTheme {
         return
     }
     Write-ChromaHostMessage -Message ("Applied " + $record.Slug + " (" + $record.Scheme + ")")
+    if ($extraNote) { Write-ChromaHostMessage -Message $extraNote }
     $wroteWindowTheme = $false
     foreach ($plan in $plans) {
         if ($plan.WindowThemeWritten) { $wroteWindowTheme = $true }
@@ -1019,6 +1110,10 @@ function chroma {
         [switch]$Force,
         [switch]$CurrentOnly,
         [switch]$NoWindowTheme,
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
+        [string[]]$Profiles,
+        [switch]$AllProfiles,
         [switch]$Uninstall,
         [switch]$RemoveThemes
     )
@@ -1027,16 +1122,17 @@ function chroma {
     $cliAction = Get-ChromaEffectiveErrorAction -Cmdlet $PSCmdlet -LocalAction ([string]$ErrorActionPreference)
     if (-not $name -or $name -eq 'help') {
         $help = @(
-            'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-WhatIf]',
+            'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-Profiles <name>] [-AllProfiles] [-WhatIf]',
             '  list                     List themes, dark then light, with a 16-color swatch',
             '  preview <slug>           Render a sample session and a 16-color swatch',
             '  apply <slug>             Apply a theme (-CurrentOnly for this edition, -NoWindowTheme to skip the tab row)',
-            '  <slug>                   Apply that theme. chroma linen is chroma apply linen',
+            '  <slug>                   Apply that theme. chroma linen is chroma apply linen. -Profiles and -AllProfiles pass through',
             '  import <file>            Validate and install a theme (-Force to replace)',
             '  install                  Copy Chroma into the user module folders',
             '  uninstall                Undo the theme and remove the installed module (-RemoveThemes also deletes imported themes)',
-            '  undo                     Revert keys Chroma wrote. Chroma stays installed',
+            '  undo                     Revert keys Chroma wrote, including color schemes on other profiles. Chroma stays installed',
             '  validate <file>          Check a theme file',
+            'Other Windows Terminal profiles get the color scheme only: the 16 colors, background, foreground, and cursor. The prompt, PSReadLine, and PSStyle stay on PowerShell. Git Bash in its own mintty window, outside Windows Terminal, is not supported yet.',
             'Exit codes: 0 success, 1 unknown slug, 2 unknown command or usage error or invalid theme, 3 file could not be read or written.'
         )
         if (-not $name) {
@@ -1084,6 +1180,17 @@ function chroma {
                 $name = 'apply'
             }
         }
+        $profilesBound = $PSBoundParameters.ContainsKey('Profiles')
+        if ($name -ne 'apply') {
+            if ($profilesBound -or $AllProfiles) {
+                $flag = '-Profiles'
+                if ($AllProfiles -and -not $profilesBound) { $flag = '-AllProfiles' }
+                Stop-Chroma 2 ($flag + ' is only valid with apply.')
+            }
+        }
+        elseif ($profilesBound -and $AllProfiles) {
+            Stop-Chroma 2 'Pass -Profiles or -AllProfiles, not both.'
+        }
         switch ($name) {
             'list' {
                 if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
@@ -1105,7 +1212,16 @@ function chroma {
             }
             'apply' {
                 if (-not $Target) { Stop-Chroma 2 'apply requires a theme slug.' }
-                Set-ChromaTheme -Slug $Target -CurrentOnly:$CurrentOnly -Force:$Force -NoWindowTheme:$NoWindowTheme -Json:$Json
+                $applyParams = @{
+                    Slug           = $Target
+                    CurrentOnly    = [bool]$CurrentOnly
+                    Force          = [bool]$Force
+                    NoWindowTheme  = [bool]$NoWindowTheme
+                    Json           = [bool]$Json
+                }
+                if ($AllProfiles) { $applyParams['AllProfiles'] = $true }
+                if ($PSBoundParameters.ContainsKey('Profiles')) { $applyParams['Profiles'] = @($Profiles) }
+                Set-ChromaTheme @applyParams
             }
             'import' {
                 if (-not $Target) { Stop-Chroma 2 'import requires a theme file.' }

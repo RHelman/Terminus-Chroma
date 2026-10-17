@@ -25,7 +25,7 @@ Approved cmdlets do the same work. `chroma` is the short form.
 
 `chroma` with no command, and `chroma help`, print usage. A missing command is a usage error and exits 2. `help` exits 0.
 
-A theme slug in place of a command applies that theme. `chroma linen` is `chroma apply linen`. `-Json`, `-WhatIf`, `-Force`, `-CurrentOnly`, and `-NoWindowTheme` pass through. An argument that is neither a command nor a theme exits 2. A name within two edits of a command or theme keeps the unknown-command text and names that match, for example `Did you mean chroma apply linen?` When nothing is that close, the line is `chroma: Unknown command 'xyzzy'. Run chroma help to see commands.` with the typed name in place of `xyzzy`, and there is no suggestion. On Windows PowerShell 5.1 that error is one line, with no CategoryInfo or FullyQualifiedErrorId trailer. A missing required argument and an extra argument are the same usage error and also exit 2. `$LASTEXITCODE` stays 2, the code in the table below. An unknown slug, such as `chroma apply missing-theme`, stays 1.
+A theme slug in place of a command applies that theme. `chroma linen` is `chroma apply linen`. `-Json`, `-WhatIf`, `-Force`, `-CurrentOnly`, `-NoWindowTheme`, `-Profiles`, and `-AllProfiles` pass through. An argument that is neither a command nor a theme exits 2. A name within two edits of a command or theme keeps the unknown-command text and names that match, for example `Did you mean chroma apply linen?` When nothing is that close, the line is `chroma: Unknown command 'xyzzy'. Run chroma help to see commands.` with the typed name in place of `xyzzy`, and there is no suggestion. On Windows PowerShell 5.1 that error is one line, with no CategoryInfo or FullyQualifiedErrorId trailer. A missing required argument and an extra argument are the same usage error and also exit 2. `$LASTEXITCODE` stays 2, the code in the table below. An unknown slug, such as `chroma apply missing-theme`, stays 1.
 
 ## Switches
 
@@ -38,6 +38,8 @@ A theme slug in place of a command applies that theme. `chroma linen` is `chroma
 | `-Force` | import, apply | Import: replace an installed slug. Without it, a collision exits 1. Apply: write the scheme even when `settings.json` has no PowerShell profile. |
 | `-CurrentOnly` | apply | Update only the Windows Terminal profile and `$PROFILE` for the edition that is running. The tab row color still applies to every profile. |
 | `-NoWindowTheme` | apply | Skip the Windows Terminal window theme. The color scheme is still written. |
+| `-Profiles <name>` | apply | Also set the color scheme on these Windows Terminal profiles. Names match without regard to case. A name that matches nothing is a usage error and exits 2. The next apply keeps this set unless `-Profiles` or `-AllProfiles` is passed again. |
+| `-AllProfiles` | apply | Also set the color scheme on every profile in `settings.json`, including dynamic profiles and hidden profiles. |
 | `-RemoveThemes` | uninstall | Also delete imported themes under the Chroma home `themes` folder. Without it, uninstall keeps that folder. |
 
 `-WhatIf` on an unknown slug, a schema failure, or a scheme name Chroma does not own still returns that error code. It does not turn a bad request into success.
@@ -83,7 +85,7 @@ Each chip is 3 cells wide with a 1-cell gap. The gap before `brightBlack` is two
 
 When `[Console]::IsOutputRedirected` is true, the command is piped (`chroma list | Select-String ember`, or `chroma list > themes.txt`), or `$env:NO_COLOR` is set, the listing is plain text. Plain chips are hex codes, two rows of eight. Escape sequences are built with `[char]27`. Plain rows follow the same width rule: the swatch drops to the next indented line when the slug row would exceed the window.
 
-`chroma list` takes no extra argument.
+`chroma list` takes no extra argument. It does not change Windows Terminal profiles. To put the color scheme on Git Bash, Command Prompt, WSL, or another profile, use `chroma apply -Profiles` or `chroma apply -AllProfiles`. Those profiles get the 16 colors, background, foreground, and cursor only, not the prompt, PSReadLine, or PSStyle. Git Bash's own mintty window, outside Windows Terminal, is not supported yet.
 
 ```json
 {
@@ -173,7 +175,11 @@ Settings files, when they exist:
 
 Chroma creates or replaces only schemes it owns. Built-in schemes stay untouched. A user scheme whose name is exactly `Chroma - <metadata.name>` stops the apply. `settings.json` and the profile are left as they were, and no backup is written.
 
-PowerShell profiles are the inbox profile named `Windows PowerShell` (or its well-known guid) and the profile whose source is `Windows.Terminal.PowershellCore`, when those entries already exist. Apply does not create a profile entry and does not change Command Prompt or WSL. If neither PowerShell profile is present, apply writes nothing and exits 1. `-Force` still writes the color scheme and adds a warning.
+PowerShell profiles are the inbox profile named `Windows PowerShell` (or its well-known guid) and the profile whose source is `Windows.Terminal.PowershellCore`, when those entries already exist. Apply does not create a profile entry. By default it does not change Command Prompt, Git Bash, WSL, or any other profile. If neither PowerShell profile is present, apply writes nothing and exits 1, unless `-Profiles` or `-AllProfiles` selected another profile. `-Force` still writes the color scheme and adds a warning.
+
+`-Profiles` sets `colorScheme` on the named profiles in addition to the PowerShell profiles. Matching ignores case, so `git bash` selects `Git Bash`. `-AllProfiles` does that for every object in `profiles.list`, including dynamic profiles that have a `source` (Git for Windows, WSL, and Azure Cloud Shell) and profiles with `"hidden": true`. `profiles.defaults` is never changed. A background image, font, opacity, acrylic, and cursor shape stay on the PowerShell profiles. Other shells get the color scheme only, which is the 16 colors, background, foreground, and cursor color. They do not get the PowerShell prompt, PSReadLine colors, or PSStyle. Git Bash's own mintty window, outside Windows Terminal, is not supported yet.
+
+A `-Profiles` name that matches nothing is a usage error and exits 2. The message lists the profile names in `settings.json` and, when the typed name is within two edits of one of them, suggests that name. Passing `-Profiles` and `-AllProfiles` together is the same usage error. Chroma remembers the extra profiles it changed, and the `colorScheme` value each had before. The next apply updates that same set. Pass `-Profiles` or `-AllProfiles` again to replace the set. A profile that has since been removed is left out, with a warning. `chroma undo` and uninstall restore each saved value, or remove the key when it was absent. If that profile's `colorScheme` was edited after apply, undo leaves the edit in place and warns.
 
 `-CurrentOnly` uses Windows PowerShell when the session is desktop (`PSEdition Desktop`, Windows PowerShell 5.1, or `CHROMA_EDITION=Desktop`). Otherwise it uses PowerShell 7. The tab row color still applies to every profile.
 
@@ -258,6 +264,7 @@ A timestamped backup is written under the Chroma home `backups` directory before
   "scheme": "Chroma - Ember",
   "settings": ["C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows Terminal\\settings.json"],
   "profiles": ["C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1"],
+  "extraProfiles": ["Git Bash", "Command Prompt"],
   "backups": ["C:\\Users\\me\\AppData\\Local\\Chroma\\backups\\20261011T120000000Z-settings.json"],
   "windowTheme": {
     "scope": "The tab row color applies to every Windows Terminal profile. Use -NoWindowTheme to leave it unchanged.",
@@ -285,7 +292,7 @@ A timestamped backup is written under the Chroma home `backups` directory before
 }
 ```
 
-`-WhatIf` returns `whatIf: true`, a `plan` array, a `windowTheme` object, a `psStyle` object, and does not include `settings` or `backups`. The plan states the window-theme scope, or the reason it was skipped. Missing `settings.json` is code 3. The `sgr` field is the ANSI parameter list without the ESC character, so `-Json` stays free of color sequences.
+`-WhatIf` returns `whatIf: true`, a `plan` array, a `windowTheme` object, a `psStyle` object, and does not include `settings` or `backups`. The plan states the window-theme scope, or the reason it was skipped, and names each extra profile that would receive the color scheme. Missing `settings.json` is code 3. The `sgr` field is the ANSI parameter list without the ESC character, so `-Json` stays free of color sequences. `extraProfiles` lists the profiles that received only the color scheme on this apply. It is empty when apply did not opt in to other profiles.
 
 A skipped window theme sets `written` to false and adds `reason`. Version skips and skips caused by a user theme are also listed in `warnings`. `-NoWindowTheme` is a `reason` only. It is not a warning.
 
@@ -313,7 +320,7 @@ A slug that is already installed fails with code 1 unless `-Force`. `-Force` bac
 
 Apply stores a hash of each file it wrote. When the current hash differs, undo warns and still reverts a key whose raw JSON text is exactly what Chroma wrote. A key the user changed is left in place and listed under `conflicts`. Unrelated edits, including edits inside other schemes, stay. The profile line is removed only when it still equals the recorded line.
 
-Undo also restores the PSReadLine colors captured at apply, when that snapshot exists, restores PSStyle properties from `psStylePrevious` when the live value is still the one Chroma wrote, and resets the prompt in this session. A PSStyle property the user changed after apply is left as they set it. Profile lines above the Chroma line come back on the next new session. On a host without PSStyle, undo skips that restore and still clears the record.
+Undo also restores `colorScheme` on each extra profile Chroma changed. The value from before the first apply in this record is written back. A key that was absent is removed. A value the user changed after apply is left in place and named under `conflicts`. Undo also restores the PSReadLine colors captured at apply, when that snapshot exists, restores PSStyle properties from `psStylePrevious` when the live value is still the one Chroma wrote, and resets the prompt in this session. A PSStyle property the user changed after apply is left as they set it. Profile lines above the Chroma line come back on the next new session. On a host without PSStyle, undo skips that restore and still clears the record.
 
 ```json
 {
@@ -363,7 +370,7 @@ Display names are trimmed before the empty check. A name that is only whitespace
 
 ## State and environment
 
-State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records the active slug, owned scheme names, owned window-theme names, the files Chroma wrote, the hash and raw text of each value, the previous PSReadLine colors, the previous PSStyle sequences (`psStylePrevious`) plus the sequences Chroma last wrote (`psStyleApplied`), and `terminalVersions`. That list caches a confirmed Windows Terminal version of 1.16 or newer for each settings file and install kind. The first PSStyle snapshot is kept when a later apply switches themes. The profile line does not contain the slug or any PSStyle assignment. New sessions pick up formatting colors when `Import-ChromaSession` reads that state. `chroma undo` clears the apply record and keeps `terminalVersions`.
+State is `CHROMA_STATE_PATH`, or `state.json` under the Chroma home. It records the active slug, owned scheme names, owned window-theme names, the files Chroma wrote, the hash and raw text of each value, the extra Windows Terminal profiles (`extraProfiles`) and the `colorScheme` each had before Chroma changed it, the previous PSReadLine colors, the previous PSStyle sequences (`psStylePrevious`) plus the sequences Chroma last wrote (`psStyleApplied`), and `terminalVersions`. That list caches a confirmed Windows Terminal version of 1.16 or newer for each settings file and install kind. The first PSStyle snapshot is kept when a later apply switches themes. The profile line does not contain the slug or any PSStyle assignment. New sessions pick up formatting colors when `Import-ChromaSession` reads that state. `chroma undo` clears the apply record and keeps `terminalVersions`.
 
 | Variable | Use |
 | --- | --- |

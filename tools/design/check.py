@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import pathlib
+import re
 import sys
 
 # This file lives at tools/design/check.py, so the repository root is parents[2].
@@ -183,14 +184,21 @@ def bright_name(hue: str) -> str:
     return "bright" + hue[0].upper() + hue[1:]
 
 
+# #RGB or #RRGGBB. #zz and #zzzzzz are not colors, and must not raise.
+_HEX_COLOR = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$")
+
+
 def token_value_failure(slug: str, name: str, value: object) -> str | None:
-    """Failure when a PSReadLine token is null or otherwise not a hex string.
+    """Failure when a PSReadLine token is null, not a string, or not hex.
 
     The summary line already leads with the theme slug; the text repeats it so
-    a failure still names the theme and the token on its own.
+    a failure still names the theme and the token on its own. Invalid hex such
+    as ``#zz`` or ``#zzzzzz`` is a failure, not a traceback.
     """
     if isinstance(value, str):
-        return None
+        if _HEX_COLOR.fullmatch(value):
+            return None
+        return f"{slug}: token {name} is not a hex color ({value})"
     if value is None:
         return f"{slug}: token {name} is null"
     return f"{slug}: token {name} is not a string ({type(value).__name__})"
