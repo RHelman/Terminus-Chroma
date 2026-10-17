@@ -4889,7 +4889,20 @@ Describe 'other Windows Terminal profiles' {
         $none.error | Should -Not -Match 'Did you mean'
         $both = chroma apply ember -Profiles 'Git Bash' -AllProfiles -Json | ConvertFrom-Json
         $both.code | Should -Be 2
-        $both.error | Should -Match 'Pass -Profiles or -AllProfiles, not both'
+        $both.error | Should -Be 'chroma: Pass -Profiles or -AllProfiles, not both.'
+        @([regex]::Matches([string]$both.error, 'chroma:')).Count | Should -Be 1
+        (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $before.Hash
+        Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+    }
+
+    It 'rejects -Profiles with no name and prints one chroma prefix' {
+        $before = Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH
+        $failed = chroma apply ember -Profiles '' -Json | ConvertFrom-Json
+        $failed.ok | Should -BeFalse
+        $failed.code | Should -Be 2
+        $failed.error | Should -Be 'chroma: -Profiles needs a profile name.'
+        @([regex]::Matches([string]$failed.error, 'chroma:')).Count | Should -Be 1
+        $LASTEXITCODE | Should -Be 2
         (Get-FileHash -LiteralPath $env:CHROMA_SETTINGS_PATH).Hash | Should -Be $before.Hash
         Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
     }
@@ -5203,6 +5216,72 @@ Describe 'other Windows Terminal profiles' {
             Remove-Item Env:CHROMA_LAB_STABLE -ErrorAction SilentlyContinue
             Remove-Item Env:CHROMA_LAB_PREVIEW -ErrorAction SilentlyContinue
         }
+    }
+
+    It 'does not warn when a remembered tab exists in only one settings file' {
+        $stableDir = Join-Path $script:Lab 'stable-remembered'
+        $previewDir = Join-Path $script:Lab 'preview-remembered'
+        New-Item -ItemType Directory -Force -Path $stableDir, $previewDir | Out-Null
+        $stable = Join-Path $stableDir 'settings.json'
+        $preview = Join-Path $previewDir 'settings.json'
+        $stableText = $script:ProfileSettings
+        $previewText = $script:ProfileSettings.Replace('"guid": "{2ece5bfe-50ed-5f3a-ab87-5cd4baafed2b}"', '"guid": "{8f3e1c2a-6b47-4d9e-9a10-2c5b7e4d6f80}"').Replace('"name": "Git Bash"', '"name": "Other Bash"')
+        [System.IO.File]::WriteAllText($stable, $stableText, $script:Utf8)
+        [System.IO.File]::WriteAllText($preview, $previewText, $script:Utf8)
+        $env:CHROMA_LAB_STABLE = $stable
+        $env:CHROMA_LAB_PREVIEW = $preview
+        Mock Get-ChromaSettingsPaths -ModuleName Chroma -MockWith {
+            return @($env:CHROMA_LAB_STABLE, $env:CHROMA_LAB_PREVIEW)
+        }
+        try {
+            $applied = chroma apply ember -Profiles 'Git Bash' -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            $printed = @()
+            $again = chroma apply moss -Json -WarningVariable printed | ConvertFrom-Json
+            $again.ok | Should -BeTrue
+            @($again.warnings | Where-Object { $_ -match 'no longer in settings.json' }).Count | Should -Be 0
+            $flat = ((@($printed) | ForEach-Object { [string]$_ }) -join ' ') -replace '\s+', ' '
+            $flat | Should -Not -Match 'no longer in settings.json'
+            (Get-ChromaLabProfileSlice (Read-ChromaLabText $stable) 'Git Bash') | Should -Match '"colorScheme": "Chroma - Moss"'
+            (Get-ChromaLabProfileSlice (Read-ChromaLabText $preview) 'Other Bash') | Should -Not -Match 'colorScheme'
+            @($again.extraProfiles) | Should -Contain 'Git Bash'
+        }
+        finally {
+            Remove-Item Env:CHROMA_LAB_STABLE -ErrorAction SilentlyContinue
+            Remove-Item Env:CHROMA_LAB_PREVIEW -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'themes a quoted tab from the printed re-theme hint' {
+        $text = $script:ProfileSettings.Replace('"name": "Git Bash"', '"name": "Bob''s Shell"')
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $text, $script:Utf8)
+        $applied = chroma apply ember -Profiles "Bob's Shell" -Json | ConvertFrom-Json
+        $applied.ok | Should -BeTrue
+        $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $slice = Get-ChromaLabProfileSlice $text "Bob's Shell"
+        $edited = $slice.Replace('"colorScheme": "Chroma - Ember"', '"colorScheme": "Solarized"')
+        $text = $text.Replace($slice, $edited)
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $text, $script:Utf8)
+        $switched = chroma apply moss -Json | ConvertFrom-Json
+        $switched.ok | Should -BeTrue
+        $left = "Left the 'Bob's Shell' tab's colors as they are, because they were changed after Chroma set them."
+        $hint = "To theme it again, run: chroma apply moss -Profiles 'Bob''s Shell'"
+        @($switched.warnings | Where-Object { $_ -eq $left }).Count | Should -Be 1
+        @($switched.warnings | Where-Object { $_ -eq $hint }).Count | Should -Be 1
+        (Get-ChromaLabProfileSlice (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) "Bob's Shell") | Should -Match '"colorScheme": "Solarized"'
+        $command = $hint.Substring('To theme it again, run: '.Length)
+        Invoke-Expression $command | Out-Null
+        (Get-ChromaLabProfileSlice (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) "Bob's Shell") | Should -Match '"colorScheme": "Chroma - Moss"'
+    }
+
+    It 'shows an apostrophe in an unknown profile name as it was typed' {
+        $text = $script:ProfileSettings.Replace('"name": "Git Bash"', '"name": "Bob''s Shell"')
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $text, $script:Utf8)
+        $failed = chroma apply ember -Profiles "Bob's Shel" -Json | ConvertFrom-Json
+        $failed.code | Should -Be 2
+        $failed.error | Should -Be "chroma: Unknown profile 'Bob's Shel'. Available profiles: Windows PowerShell, PowerShell, Command Prompt, Bob's Shell, Ubuntu, Azure Cloud Shell. Did you mean 'Bob's Shell'?"
+        $failed.error | Should -Not -Match "''"
+        $LASTEXITCODE | Should -Be 2
     }
 
     It 'keeps pwsh -File exit codes when ErrorAction is Stop' {

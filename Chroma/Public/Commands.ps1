@@ -370,6 +370,21 @@ function Set-ChromaTheme {
         }
     }
     $skippedExtraNames = New-Object System.Collections.Generic.List[string]
+    $knownProfiles = @()
+    if ($useRememberedProfiles) {
+        $knownList = New-Object System.Collections.Generic.List[object]
+        foreach ($settingsPath in $settingsPaths) {
+            try {
+                $knownFile = Read-ChromaUtf8File $settingsPath
+                $knownDoc = Read-ChromaJsonCDocument $knownFile.Text
+                foreach ($knownProfile in @(Get-ChromaSettingsProfiles $knownDoc.Root)) {
+                    if ($null -ne $knownProfile) { $knownList.Add($knownProfile) }
+                }
+            }
+            catch { }
+        }
+        $knownProfiles = $knownList.ToArray()
+    }
     foreach ($settingsPath in $settingsPaths) {
         try {
             $file = Read-ChromaUtf8File $settingsPath
@@ -414,6 +429,7 @@ function Set-ChromaTheme {
                 UseRememberedProfiles  = [bool]$useRememberedProfiles
                 RememberedProfiles     = $rememberedProfiles
                 SkipExtraNames         = @($skippedExtraNames.ToArray())
+                KnownProfiles          = $knownProfiles
             }
             # An omitted -Profiles must stay unbound. Binding $null as a
             # string array becomes empty and would hide the remembered set.
@@ -455,7 +471,8 @@ function Set-ChromaTheme {
     foreach ($tabName in $skippedExtraNames) {
         if (-not $tabName) { continue }
         $warnings.Add("Left the '$tabName' tab's colors as they are, because they were changed after Chroma set them.")
-        $warnings.Add("To theme it again, run: chroma apply $($record.Slug) -Profiles '$tabName'")
+        $quotedTab = $tabName.Replace("'", "''")
+        $warnings.Add("To theme it again, run: chroma apply $($record.Slug) -Profiles '$quotedTab'")
     }
     if ($matchedProfiles -eq 0 -and $Force -and $extraWrittenCount -eq 0) {
         $warnings.Add('No Windows PowerShell or PowerShell profile was found in settings.json. The color scheme was written because -Force was specified.')
@@ -464,7 +481,12 @@ function Set-ChromaTheme {
     $extraWrittenNames = New-Object System.Collections.Generic.List[string]
     foreach ($plan in $plans) {
         foreach ($extraWarning in @($plan.ExtraWarnings)) {
-            if ($extraWarning) { $warnings.Add([string]$extraWarning) }
+            if (-not $extraWarning) { continue }
+            $knownWarning = $false
+            foreach ($existingWarning in $warnings) {
+                if ([string]$existingWarning -eq [string]$extraWarning) { $knownWarning = $true }
+            }
+            if (-not $knownWarning) { $warnings.Add([string]$extraWarning) }
         }
         foreach ($writtenName in @($plan.ExtraWritten)) {
             if (-not $writtenName) { continue }
@@ -1247,7 +1269,7 @@ function chroma {
             }
         }
         elseif ($profilesBound -and $AllProfiles) {
-            Stop-Chroma 2 'Pass -Profiles or -AllProfiles, not both.'
+            Stop-Chroma 2 'chroma: Pass -Profiles or -AllProfiles, not both.'
         }
         switch ($name) {
             'list' {

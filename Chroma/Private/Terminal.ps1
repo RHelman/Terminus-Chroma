@@ -350,7 +350,8 @@ function Resolve-ChromaExtraProfileSelection {
         [bool]$SelectAllProfiles,
         [bool]$UseRememberedProfiles,
         $RememberedProfiles,
-        [AllowNull()][string[]]$SkipExtraNames
+        [AllowNull()][string[]]$SkipExtraNames,
+        [AllowNull()]$KnownProfiles
     )
     $write = New-Object System.Collections.Generic.List[object]
     $remember = New-Object System.Collections.Generic.List[object]
@@ -367,7 +368,7 @@ function Resolve-ChromaExtraProfileSelection {
             foreach ($requestedName in $requested) {
                 $wanted = [string]$requestedName
                 if (-not $wanted -or -not $wanted.Trim()) {
-                    Stop-Chroma 2 'chroma: -Profiles needs a profile name.'
+                    Stop-Chroma 2 '-Profiles needs a profile name.'
                 }
                 # A name missing from this file can still exist in another
                 # settings.json. The caller rejects a name that matches nowhere.
@@ -394,6 +395,10 @@ function Resolve-ChromaExtraProfileSelection {
             if ($skipped) { continue }
             $matches = @(Find-ChromaProfilesForIdentity -Profiles $Profiles -Identity $identity)
             if ($matches.Count -eq 0 -or $null -eq $matches[0]) {
+                # This file can be Preview while Stable still has the tab.
+                # Warn only when the tab is gone from every settings file.
+                $elsewhere = @(Find-ChromaProfilesForIdentity -Profiles $KnownProfiles -Identity $identity)
+                if ($elsewhere.Count -gt 0 -and $null -ne $elsewhere[0]) { continue }
                 $label = Get-ChromaProfileLabel $identity
                 $warnings.Add("Profile '$label' is no longer in settings.json, so this apply left it out.")
                 continue
@@ -426,7 +431,8 @@ function New-ChromaSettingsPlan {
         [bool]$SelectAllProfiles,
         [bool]$UseRememberedProfiles,
         $RememberedProfiles,
-        [AllowNull()][string[]]$SkipExtraNames
+        [AllowNull()][string[]]$SkipExtraNames,
+        [AllowNull()]$KnownProfiles
     )
     $newline = Get-ChromaNewline $Text
     $unit = Get-ChromaIndentUnit $Text
@@ -677,7 +683,7 @@ function New-ChromaSettingsPlan {
         }
     }
     $settingsProfiles = @(Get-ChromaSettingsProfiles $doc.Root)
-    $selection = Resolve-ChromaExtraProfileSelection -Profiles $settingsProfiles -HandledStarts $handledStarts -ProfileNames $ProfileNames -SelectAllProfiles $SelectAllProfiles -UseRememberedProfiles $UseRememberedProfiles -RememberedProfiles $RememberedProfiles -SkipExtraNames $SkipExtraNames
+    $selection = Resolve-ChromaExtraProfileSelection -Profiles $settingsProfiles -HandledStarts $handledStarts -ProfileNames $ProfileNames -SelectAllProfiles $SelectAllProfiles -UseRememberedProfiles $UseRememberedProfiles -RememberedProfiles $RememberedProfiles -SkipExtraNames $SkipExtraNames -KnownProfiles $KnownProfiles
     $extraWarnings = New-Object System.Collections.Generic.List[string]
     foreach ($extraWarning in @($selection.Warnings)) {
         if ($extraWarning) { $extraWarnings.Add([string]$extraWarning) }
