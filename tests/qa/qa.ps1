@@ -104,6 +104,6 @@ $names = @($c.CompletionMatches | ForEach-Object { $_.CompletionText })
 Rep 'S12b Set-ChromaTheme tab completes' ($names -contains 'neon-arcade') ($names -join ',')
 
 # S13 json output clean. [char]27, not `e, so Windows PowerShell 5.1 can parse this file.
-Reset; $o = chroma list -Json | Out-String; Rep 'S13 list -Json parses, no ESC' ((($o | ConvertFrom-Json).themes.Count -eq 9) -and ($o -notmatch [regex]::Escape([string][char]27))) 
+Reset; $o = chroma list -Json | Out-String; Rep 'S13 list -Json parses, no ESC' ((($o | ConvertFrom-Json).themes.Count -eq 10) -and ($o -notmatch [regex]::Escape([string][char]27))) 
 $o = chroma apply nope -Json 2>&1 | Out-String; Rep 'S13b error -Json parses' ($null -ne ($o | ConvertFrom-Json -ErrorAction SilentlyContinue)) ($o -replace '\s+',' ')
 }

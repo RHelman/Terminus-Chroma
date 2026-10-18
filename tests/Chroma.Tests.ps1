@@ -210,10 +210,10 @@ Describe 'list and preview' {
         $script:CommandBefore = (Get-PSReadLineOption).PSObject.Properties['CommandColor'].Value
     }
 
-    It 'lists the seven bundled themes and both examples' {
+    It 'lists the eight bundled themes and both examples' {
         $records = @(Get-ChromaTheme)
         $slugs = @($records | ForEach-Object { $_.Slug })
-        foreach ($slug in @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'linen', 'glacier')) {
+        foreach ($slug in @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'machine-cult', 'linen', 'glacier')) {
             $slugs | Should -Contain $slug
             $match = $records | Where-Object { $_.Slug -eq $slug }
             $match.Source | Should -Be 'bundled'
@@ -232,9 +232,9 @@ Describe 'list and preview' {
         $list | Should -Not -Match ([char]27)
         $listDoc = $list | ConvertFrom-Json
         $listDoc.ok | Should -BeTrue
-        @($listDoc.themes).Count | Should -Be 9
+        @($listDoc.themes).Count | Should -Be 10
 
-        foreach ($slug in @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'linen', 'glacier', 'harbor-night', 'paper-lantern')) {
+        foreach ($slug in @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'machine-cult', 'linen', 'glacier', 'harbor-night', 'paper-lantern')) {
             $preview = chroma preview $slug -Json
             $preview | Should -Not -Match ([char]27)
             $doc = $preview | ConvertFrom-Json
@@ -281,6 +281,7 @@ Describe 'apply, undo, and import' {
             moss          = 'Chroma - Moss'
             'neon-arcade' = 'Chroma - Neon Arcade'
             cyberpunk     = 'Chroma - Cyberpunk'
+            'machine-cult' = 'Chroma - Machine Cult'
             linen         = 'Chroma - Linen'
             glacier       = 'Chroma - Glacier'
             'harbor-night' = 'Chroma - Harbor Night'
@@ -357,8 +358,8 @@ if (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore) {
 Import-Module -Name $ModulePath -Force
 $module = Get-Module Chroma
 $records = @(& $module { @(Get-ChromaThemeRecords | Where-Object { $_.Source -ceq 'bundled' }) })
-if (@($records).Count -ne 7) {
-    throw ('expected 7 bundled themes, got ' + @($records).Count)
+if (@($records).Count -ne 8) {
+    throw ('expected 8 bundled themes, got ' + @($records).Count)
 }
 foreach ($record in $records) {
     & $module { param($Item) Set-ChromaPromptFromDocument $Item.Document } $record
@@ -1443,7 +1444,7 @@ Describe 'list and preview presentation' {
         InModuleScope Chroma {
             $esc = [string][char]27
             $problems = New-Object System.Collections.Generic.List[string]
-            $slugs = @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'linen', 'glacier', 'harbor-night', 'paper-lantern')
+            $slugs = @('ember', 'tidepool', 'moss', 'neon-arcade', 'cyberpunk', 'machine-cult', 'linen', 'glacier', 'harbor-night', 'paper-lantern')
             foreach ($width in @(80, 120)) {
                 foreach ($slug in $slugs) {
                     $record = Resolve-ChromaThemeRecord -Slug $slug
@@ -1650,7 +1651,7 @@ Describe 'list and preview presentation' {
             $esc = [string][char]27
             $tick = [string][char]0x258C
             $bundled = @(Get-ChromaThemeRecords | Where-Object { $_.Source -ceq 'bundled' })
-            $bundled.Count | Should -Be 7
+            $bundled.Count | Should -Be 8
             $problems = New-Object System.Collections.Generic.List[string]
             foreach ($width in @(80, 60, 40, 30)) {
                 foreach ($record in $bundled) {
@@ -3411,7 +3412,7 @@ exit 0
         $listed = @(& $script:InstallShell -NoProfile -Command $listCommand)
         $LASTEXITCODE | Should -Be 0
         $listing = $listed -join "`n"
-        foreach ($slug in @('ember', 'moss', 'linen', 'glacier', 'cyberpunk', 'tidepool', 'neon-arcade')) {
+        foreach ($slug in @('ember', 'moss', 'linen', 'glacier', 'cyberpunk', 'tidepool', 'neon-arcade', 'machine-cult')) {
             $listing | Should -Match $slug
         }
     }

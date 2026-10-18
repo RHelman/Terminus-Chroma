@@ -13,7 +13,7 @@ The module is the product. A WinUI gallery may exist later as an optional compan
 | [`schema/theme.schema.json`](schema/theme.schema.json) | JSON Schema (draft 2020-12) for one theme |
 | [`docs/theme-format.md`](docs/theme-format.md) | Field reference, Windows Terminal and PowerShell mapping, security model |
 | [`docs/cli.md`](docs/cli.md) | Every command, switch, exit code, and `-Json` shape |
-| [`themes/`](themes/) | Seven bundled starter themes. See [`themes/README.md`](themes/README.md) |
+| [`themes/`](themes/) | Eight bundled starter themes. See [`themes/README.md`](themes/README.md) |
 | [`docs/previews/`](docs/previews/) | Rendered previews of the starter themes and the retuned examples |
 | [`examples/`](examples/) | A dark theme and a light theme that validate |
 | [`tools/design/check.py`](tools/design/check.py) | Contrast and color-distance checks for bundled themes and examples |
