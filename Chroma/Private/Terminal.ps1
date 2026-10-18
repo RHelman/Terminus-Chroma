@@ -1800,14 +1800,91 @@ function Merge-ChromaUndoDeletions {
     return ,$edits.ToArray()
 }
 
+function Add-ChromaEmptyPropertyRemoval {
+    param(
+        [string]$Text,
+        $Document,
+        $Ranges,
+        [string]$Name
+    )
+    # Drop an array Chroma created once every element is already being deleted.
+    # Doing that on the document undo already parsed avoids a second read.
+    # A comment left inside the array keeps the old parse, which is the check
+    # that the brackets really are empty.
+    $unchanged = [pscustomobject]@{ Applied = $false; Ranges = $Ranges }
+    if ($null -eq $Document -or $null -eq $Document.Root) { return $unchanged }
+    $prop = Find-ChromaJsonProperty $Document.Root $Name
+    if (-not $prop -or $prop.Value.Kind -ne 'Array') { return $unchanged }
+    $elements = @($prop.Value.Elements)
+    if ($elements.Count -eq 0) { return $unchanged }
+    $valueStart = [int]$prop.Value.Start
+    $valueEnd = [int]$prop.Value.End
+    $covering = New-Object System.Collections.Generic.List[object]
+    foreach ($element in $elements) {
+        if ($null -eq $element) { return $unchanged }
+        $hit = $null
+        foreach ($range in $Ranges) {
+            if ($null -eq $range) { continue }
+            if ([int]$range.Start -le [int]$element.Start -and [int]$range.End -ge [int]$element.End) {
+                $hit = $range
+                break
+            }
+        }
+        if ($null -eq $hit) { return $unchanged }
+        $covering.Add($hit)
+    }
+    $rawLength = $valueEnd - $valueStart
+    if ($rawLength -lt 2) { return $unchanged }
+    $chars = New-Object char[] $rawLength
+    for ($i = 0; $i -lt $rawLength; $i++) { $chars[$i] = $Text[$valueStart + $i] }
+    foreach ($range in $covering) {
+        $from = [int]$range.Start
+        $to = [int]$range.End
+        if ($from -lt $valueStart) { $from = $valueStart }
+        if ($to -gt $valueEnd) { $to = $valueEnd }
+        for ($i = $from; $i -lt $to; $i++) { $chars[$i - $valueStart] = ' ' }
+    }
+    $left = [string]::new($chars)
+    if ($left -notmatch '^\s*\[\s*\]\s*$') { return $unchanged }
+    $kept = New-Object System.Collections.Generic.List[object]
+    foreach ($range in $Ranges) {
+        if ($null -eq $range) { continue }
+        $overlaps = ([int]$range.Start -lt $valueEnd -and [int]$range.End -gt $valueStart)
+        if ($overlaps) { continue }
+        $kept.Add($range)
+    }
+    $span = Get-ChromaRemoveMemberSpan -Text $Text -MemberStart ([int]$prop.NameStart) -MemberEnd $valueEnd
+    $kept.Add([pscustomobject]@{
+            Index   = -1
+            Start   = [int]$span.Start
+            End     = [int]$span.End
+            Edit    = $span
+            Ordinal = -1
+            Guid    = ''
+            Name    = ''
+        })
+    return [pscustomobject]@{ Applied = $true; Ranges = $kept }
+}
+
 function Invoke-ChromaSettingsEntryUndo {
-    param([string]$Text, $Entries, $Document = $null)
+    param(
+        [string]$Text,
+        $Entries,
+        $Document = $null,
+        [switch]$RemoveEmptySchemes,
+        [switch]$RemoveEmptyThemes
+    )
     $pending = New-Object System.Collections.Generic.List[object]
     foreach ($entry in $Entries) {
         if ($null -ne $entry) { $pending.Add($entry) }
     }
     if ($pending.Count -eq 0) {
-        return [pscustomobject]@{ Text = $Text; Results = @() }
+        return [pscustomobject]@{
+            Text                 = $Text
+            Results              = @()
+            RemovedEmptySchemes  = $false
+            RemovedEmptyThemes   = $false
+        }
     }
     $doc = $Document
     if (-not $doc) {
@@ -1819,7 +1896,12 @@ function Invoke-ChromaSettingsEntryUndo {
         foreach ($entry in $pending) {
             $results.Add((New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail 'settings.json could not be parsed'))
         }
-        return [pscustomobject]@{ Text = $Text; Results = @($results.ToArray()) }
+        return [pscustomobject]@{
+            Text                = $Text
+            Results             = @($results.ToArray())
+            RemovedEmptySchemes = $false
+            RemovedEmptyThemes  = $false
+        }
     }
     $assignments = $null
     try {
@@ -1932,6 +2014,22 @@ function Invoke-ChromaSettingsEntryUndo {
         }
         $ranges = $keptRanges
     }
+    $removedEmptySchemes = $false
+    $removedEmptyThemes = $false
+    if ($RemoveEmptySchemes) {
+        $foldedSchemes = Add-ChromaEmptyPropertyRemoval -Text $Text -Document $doc -Ranges $ranges -Name 'schemes'
+        if ($foldedSchemes.Applied) {
+            $ranges = $foldedSchemes.Ranges
+            $removedEmptySchemes = $true
+        }
+    }
+    if ($RemoveEmptyThemes) {
+        $foldedThemes = Add-ChromaEmptyPropertyRemoval -Text $Text -Document $doc -Ranges $ranges -Name 'themes'
+        if ($foldedThemes.Applied) {
+            $ranges = $foldedThemes.Ranges
+            $removedEmptyThemes = $true
+        }
+    }
     # One parse. Every removal is merged, including neighbors that only share
     # whitespace, then applied from the end. That eats the spaces between
     # single-line keys and does not parse the file again.
@@ -1945,20 +2043,24 @@ function Invoke-ChromaSettingsEntryUndo {
         if ($status -eq 'failed' -or $status -eq 'retained') { $keptEntries.Add($pending[$i]) }
     }
     return [pscustomobject]@{
-        Text        = $Text
-        Results     = $results
-        KeptEntries = @($keptEntries.ToArray())
+        Text                = $Text
+        Results             = $results
+        KeptEntries         = @($keptEntries.ToArray())
+        RemovedEmptySchemes = $removedEmptySchemes
+        RemovedEmptyThemes  = $removedEmptyThemes
     }
 }
 
 function Undo-ChromaRecordedSettings {
-    param([string]$Text, $FileRecord)
+    param([string]$Text, $FileRecord, $Document = $null)
     $removedSchemes = New-Object System.Collections.Generic.List[string]
     $removedWindowThemes = New-Object System.Collections.Generic.List[string]
     $conflicts = New-Object System.Collections.Generic.List[string]
     $colorSchemeConflicts = New-Object System.Collections.Generic.List[object]
     $failed = New-Object System.Collections.Generic.List[object]
-    $undo = Invoke-ChromaSettingsEntryUndo -Text $Text -Entries @(Get-ChromaDictValue $FileRecord 'entries')
+    $removeSchemes = [bool](Get-ChromaDictValue $FileRecord 'createdSchemesProperty')
+    $removeThemes = [bool](Get-ChromaDictValue $FileRecord 'createdThemesProperty')
+    $undo = Invoke-ChromaSettingsEntryUndo -Text $Text -Entries @(Get-ChromaDictValue $FileRecord 'entries') -Document $Document -RemoveEmptySchemes:$removeSchemes -RemoveEmptyThemes:$removeThemes
     $Text = [string]$undo.Text
     foreach ($result in @($undo.Results)) {
         if ($null -eq $result) { continue }
@@ -1980,12 +2082,12 @@ function Undo-ChromaRecordedSettings {
         }
     }
     $created = Get-ChromaDictValue $FileRecord 'createdSchemesProperty'
-    if ($created -and $removedSchemes.Count -gt 0) {
+    if ($created -and $removedSchemes.Count -gt 0 -and -not $undo.RemovedEmptySchemes) {
         $stripped = Remove-ChromaEmptyJsonArrayProperty -Text $Text -Name 'schemes'
         if ($null -ne $stripped) { $Text = $stripped }
     }
     $createdThemes = Get-ChromaDictValue $FileRecord 'createdThemesProperty'
-    if ($createdThemes -and $removedWindowThemes.Count -gt 0) {
+    if ($createdThemes -and $removedWindowThemes.Count -gt 0 -and -not $undo.RemovedEmptyThemes) {
         $strippedThemes = Remove-ChromaEmptyJsonArrayProperty -Text $Text -Name 'themes'
         if ($null -ne $strippedThemes) { $Text = $strippedThemes }
     }

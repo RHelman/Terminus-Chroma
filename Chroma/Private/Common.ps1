@@ -38,6 +38,9 @@ $script:ChromaInsideCli = $false
 $script:ChromaDirectCallDepth = 0
 $script:ChromaDirectErrorLine = ''
 $script:ChromaDirectErrorAction = ''
+$script:ChromaDirectErrorId = ''
+$script:ChromaDirectErrorCategory = [System.Management.Automation.ErrorCategory]::WriteError
+$script:ChromaDirectErrorTarget = $null
 $script:ChromaErrorCallFrames = New-Object System.Collections.Generic.List[object]
 
 function Stop-Chroma {
@@ -73,9 +76,11 @@ function Enter-ChromaErrorCall {
     if ($Cmdlet -and $Cmdlet.MyInvocation.BoundParameters.ContainsKey('ErrorVariable')) {
         $name = ([string]$Cmdlet.MyInvocation.BoundParameters['ErrorVariable']).TrimStart('+')
     }
+    $initial = Get-ChromaErrorVariableList -Cmdlet $Cmdlet -Name $name
     $script:ChromaErrorCallFrames.Add([pscustomobject]@{
-            Cmdlet       = $Cmdlet
-            VariableName = $name
+            Cmdlet         = $Cmdlet
+            VariableName   = $name
+            InitialRecords = $initial
         })
 }
 
@@ -241,6 +246,44 @@ function Get-ChromaEffectiveErrorAction {
     return $action
 }
 
+function Clear-ChromaExtraErrorVariableRecords {
+    param($Keep)
+    # -ErrorVariable collects every error written during the command, including
+    # an IOException this call already caught. Keep records that were there
+    # when the command started, and the one record this command reports.
+    foreach ($frame in $script:ChromaErrorCallFrames) {
+        if ($null -eq $frame) { continue }
+        $name = [string]$frame.VariableName
+        if (-not $name -or -not $frame.Cmdlet) { continue }
+        $variable = $frame.Cmdlet.SessionState.PSVariable.Get($name)
+        if (-not $variable -or $null -eq $variable.Value) { continue }
+        if ($variable.Value -isnot [System.Collections.IList]) { continue }
+        $stored = $variable.Value
+        if ($stored.IsFixedSize) { continue }
+        $initial = $frame.InitialRecords
+        for ($i = $stored.Count - 1; $i -ge 0; $i--) {
+            $item = $stored[$i]
+            if ($null -eq $item) { continue }
+            if (Test-ChromaSameErrorRecord $item $Keep) { continue }
+            if (Test-ChromaErrorRecordListed -Record $item -Listed $initial) { continue }
+            $stored.RemoveAt($i)
+        }
+    }
+}
+
+function Reset-ChromaUndoAttempt {
+    # A nested restore must keep a failure recorded earlier in this command.
+    # The outermost call starts clean, so a direct retry is not stuck on the
+    # previous attempt's flag.
+    if ($script:ChromaDirectCallDepth -gt 1) { return }
+    $script:ChromaUndoEntryFailed = $false
+    $script:ChromaDirectErrorLine = ''
+    $script:ChromaDirectErrorAction = ''
+    $script:ChromaDirectErrorId = ''
+    $script:ChromaDirectErrorCategory = [System.Management.Automation.ErrorCategory]::WriteError
+    $script:ChromaDirectErrorTarget = $null
+}
+
 function Enter-ChromaDirectCall {
     # chroma owns the error stream for a wrapper call. A direct cmdlet nests
     # when uninstall calls restore, and only the outer call writes the record.
@@ -257,6 +300,9 @@ function Exit-ChromaDirectCall {
         $script:ChromaDirectCallDepth = 0
         $script:ChromaDirectErrorLine = ''
         $script:ChromaDirectErrorAction = ''
+        $script:ChromaDirectErrorId = ''
+        $script:ChromaDirectErrorCategory = [System.Management.Automation.ErrorCategory]::WriteError
+        $script:ChromaDirectErrorTarget = $null
     }
 }
 
@@ -264,28 +310,34 @@ function Write-ChromaOrdinaryError {
     param(
         [Parameter(Mandatory = $true)][string]$Message,
         [AllowEmptyString()][string]$RecommendedAction,
-        $Cmdlet
+        $Cmdlet,
+        [string]$ErrorId = 'ChromaTabRestoreFailed',
+        [System.Management.Automation.ErrorCategory]$Category = [System.Management.Automation.ErrorCategory]::WriteError,
+        $TargetObject = $null
     )
     # An ordinary record, so -ErrorAction Stop throws and $? is false.
     # The message is the first chroma: line. The retry line is the
     # recommended action, not a second sentence in the message.
     # NativeCommandError is reserved for the chroma wrapper.
+    if (-not $ErrorId) { $ErrorId = 'ChromaTabRestoreFailed' }
     $ex = New-Object System.Exception $Message
     $record = New-Object System.Management.Automation.ErrorRecord(
         $ex,
-        'ChromaUndoEntryFailed',
-        ([System.Management.Automation.ErrorCategory]::NotSpecified),
-        $null
+        $ErrorId,
+        $Category,
+        $TargetObject
     )
     $details = New-Object System.Management.Automation.ErrorDetails $Message
     if ($RecommendedAction) { $details.RecommendedAction = $RecommendedAction }
     $record.ErrorDetails = $details
     $global:LASTEXITCODE = 3
     if ($Cmdlet) {
-        $Cmdlet.WriteError($record)
+        try { $Cmdlet.WriteError($record) }
+        finally { Clear-ChromaExtraErrorVariableRecords -Keep $record }
         return
     }
     Write-Error -ErrorRecord $record -ErrorAction Continue
+    Clear-ChromaExtraErrorVariableRecords -Keep $record
 }
 
 function Write-ChromaCliError {
