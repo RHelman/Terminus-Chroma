@@ -54,7 +54,9 @@ function New-ChromaEntry {
         [string]$ProfileName,
         [string]$Kind,
         [AllowNull()]$PriorText,
-        [string]$WrittenText
+        [string]$WrittenText,
+        $ProfileIndex = $null,
+        [bool]$SharedGuid = $false
     )
     $entry = New-Object System.Collections.Specialized.OrderedDictionary
     $entry.Add('type', $Type)
@@ -64,6 +66,10 @@ function New-ChromaEntry {
     if ($Source) { $entry.Add('source', $Source) }
     if ($ProfileName) { $entry.Add('profileName', $ProfileName) }
     if ($Kind) { $entry.Add('kind', $Kind) }
+    if ($null -ne $ProfileIndex -and [string]$ProfileIndex -ne '') {
+        $entry.Add('profileIndex', [int]$ProfileIndex)
+    }
+    if ($SharedGuid) { $entry.Add('sharedGuid', $true) }
     $entry.Add('priorText', $PriorText)
     $entry.Add('writtenText', $WrittenText)
     return ,$entry
@@ -95,14 +101,20 @@ function Add-ChromaValueEdits {
         else {
             $add += $pair
         }
+        $profileIndex = $null
+        $sharedGuid = $false
+        if ($EntryType -ne 'settingsProperty' -and $Identity) {
+            $profileIndex = Get-ChromaIdentityIndex $Identity
+            if ($Identity.PSObject.Properties['SharedGuid']) { $sharedGuid = [bool]$Identity.SharedGuid }
+        }
         if ($EntryType -eq 'settingsProperty') {
             $Entries.Add((New-ChromaEntry -Type 'settingsProperty' -Property $undoName -PriorText $prior -WrittenText $pair.Json))
         }
         elseif ($prop) {
-            $Entries.Add((New-ChromaEntry -Type 'profileProperty' -Property $undoName -Guid $Identity.Guid -Source $Identity.Source -ProfileName $Identity.Name -Kind $Identity.Kind -PriorText $prior -WrittenText $pair.Json))
+            $Entries.Add((New-ChromaEntry -Type 'profileProperty' -Property $undoName -Guid $Identity.Guid -Source $Identity.Source -ProfileName $Identity.Name -Kind $Identity.Kind -PriorText $prior -WrittenText $pair.Json -ProfileIndex $profileIndex -SharedGuid:$sharedGuid))
         }
         else {
-            $Entries.Add((New-ChromaEntry -Type 'profileProperty' -Property $undoName -Guid $Identity.Guid -Source $Identity.Source -ProfileName $Identity.Name -Kind $Identity.Kind -PriorText $null -WrittenText $pair.Json))
+            $Entries.Add((New-ChromaEntry -Type 'profileProperty' -Property $undoName -Guid $Identity.Guid -Source $Identity.Source -ProfileName $Identity.Name -Kind $Identity.Kind -PriorText $null -WrittenText $pair.Json -ProfileIndex $profileIndex -SharedGuid:$sharedGuid))
         }
     }
     $edits = @($replace)
@@ -117,15 +129,31 @@ function Get-ChromaSettingsProfiles {
     $list = Get-ChromaProfileListNode $Root
     $found = New-Object System.Collections.Generic.List[object]
     if (-not $list) { return @() }
+    $guidCounts = @{}
     foreach ($profile in @($list.Elements)) {
         if ($null -eq $profile -or $profile.Kind -ne 'Object') { continue }
+        $counted = Get-ChromaNormalizedGuid (Get-ChromaJsonPropertyString $profile 'guid')
+        if (-not $counted) { continue }
+        if (-not $guidCounts.ContainsKey($counted)) { $guidCounts[$counted] = 0 }
+        $guidCounts[$counted] = [int]$guidCounts[$counted] + 1
+    }
+    $index = 0
+    foreach ($profile in @($list.Elements)) {
+        if ($null -eq $profile -or $profile.Kind -ne 'Object') { $index++; continue }
+        $profileGuid = [string](Get-ChromaJsonPropertyString $profile 'guid')
+        $normalized = Get-ChromaNormalizedGuid $profileGuid
+        $shared = $false
+        if ($normalized -and $guidCounts.ContainsKey($normalized) -and [int]$guidCounts[$normalized] -gt 1) { $shared = $true }
         $found.Add([pscustomobject]@{
-            Node   = $profile
-            Name   = [string](Get-ChromaJsonPropertyString $profile 'name')
-            Guid   = [string](Get-ChromaJsonPropertyString $profile 'guid')
-            Source = [string](Get-ChromaJsonPropertyString $profile 'source')
-            Kind   = (Get-ChromaProfileKind $profile)
+            Node       = $profile
+            Name       = [string](Get-ChromaJsonPropertyString $profile 'name')
+            Guid       = $profileGuid
+            Source     = [string](Get-ChromaJsonPropertyString $profile 'source')
+            Kind       = (Get-ChromaProfileKind $profile)
+            Index      = $index
+            SharedGuid = $shared
         })
+        $index++
     }
     return @($found.ToArray())
 }
@@ -171,7 +199,18 @@ function Get-ChromaProfileIdentity {
     $item.Add('name', $name)
     $item.Add('guid', $guid)
     $item.Add('source', $source)
+    $index = Get-ChromaIdentityIndex $Record
+    if ($null -ne $index) { $item.Add('index', [int]$index) }
     if ($SettingsPath) { $item.Add('path', $SettingsPath) }
+    $shared = $false
+    if ($Record.PSObject -and $Record.PSObject.Properties['SharedGuid'] -and -not ($Record -is [System.Collections.IDictionary])) {
+        $shared = [bool]$Record.SharedGuid
+    }
+    else {
+        $rawShared = Get-ChromaDictValue $Record 'sharedGuid'
+        if ($rawShared) { $shared = $true }
+    }
+    if ($shared) { $item.Add('sharedGuid', $true) }
     return ,$item
 }
 
@@ -336,8 +375,48 @@ function Get-ChromaIdentityName {
     return [string](Get-ChromaDictValue $Identity 'name')
 }
 
+function Get-ChromaIdentityIndex {
+    param($Identity)
+    if ($null -eq $Identity) { return $null }
+    $raw = $null
+    $present = $false
+    if ($Identity -is [System.Collections.IDictionary]) {
+        if ($Identity.Contains('index')) {
+            $raw = $Identity['index']
+            $present = $true
+        }
+        elseif ($Identity.Contains('profileIndex')) {
+            $raw = $Identity['profileIndex']
+            $present = $true
+        }
+    }
+    elseif ($Identity.PSObject) {
+        if ($Identity.PSObject.Properties['Index']) {
+            $raw = $Identity.Index
+            $present = $true
+        }
+        elseif ($Identity.PSObject.Properties['ProfileIndex']) {
+            $raw = $Identity.ProfileIndex
+            $present = $true
+        }
+    }
+    if (-not $present -or $null -eq $raw) { return $null }
+    $text = [string]$raw
+    if ($text -eq '') { return $null }
+    $parsed = 0
+    if (-not [int]::TryParse($text, [ref]$parsed)) { return $null }
+    if ($parsed -lt 0) { return $null }
+    return $parsed
+}
+
 function Test-ChromaSameFileProfile {
     param($Left, $Right)
+    # Two tabs in one file can share a guid. A different list position is a
+    # different tab. A unique guid still matches after a rename, because that
+    # tab keeps its position and the guid check below still succeeds.
+    $leftIndex = Get-ChromaIdentityIndex $Left
+    $rightIndex = Get-ChromaIdentityIndex $Right
+    if ($null -ne $leftIndex -and $null -ne $rightIndex -and ($leftIndex -ne $rightIndex)) { return $false }
     $leftGuid = Get-ChromaIdentityGuid $Left
     $rightGuid = Get-ChromaIdentityGuid $Right
     if ($leftGuid -and $rightGuid) { return ($leftGuid -eq $rightGuid) }
@@ -359,6 +438,9 @@ function Test-ChromaIdentitySame {
     # A missing path must not let one file's guid select a tab in another.
     if ($leftPath -and $rightPath) {
         if (-not (Test-ChromaSameSettingsPath $leftPath $rightPath)) { return $false }
+        $leftIndex = Get-ChromaIdentityIndex $leftId
+        $rightIndex = Get-ChromaIdentityIndex $rightId
+        if ($null -ne $leftIndex -and $null -ne $rightIndex -and ($leftIndex -ne $rightIndex)) { return $false }
         if ($leftGuid -and $rightGuid) { return ($leftGuid -eq $rightGuid) }
         return (Test-ChromaSameProfileName (Get-ChromaIdentityName $leftId) (Get-ChromaIdentityName $rightId))
     }
@@ -437,26 +519,90 @@ function Get-ChromaUnknownProfileMessage {
     return ('chroma: ' + $line)
 }
 
+function Select-ChromaDuplicateGuidProfiles {
+    param($Hits, [AllowNull()][string]$Name, $Index)
+    # Several tabs in this file share a guid. The saved list position picks
+    # the tab Chroma wrote. A unique name is the fallback. The position still
+    # wins when that slot has the guid and the name still matches.
+    # Copy first. @() on List[object] throws "Argument types do not match".
+    $hitList = New-Object System.Collections.Generic.List[object]
+    if ($null -ne $Hits) {
+        foreach ($hit in $Hits) {
+            if ($null -ne $hit) { $hitList.Add($hit) }
+        }
+    }
+    if ($null -ne $Index) {
+        foreach ($hit in $hitList) {
+            $hitIndex = Get-ChromaIdentityIndex $hit
+            if ($null -eq $hitIndex -or $hitIndex -ne $Index) { continue }
+            $hitName = [string]$hit.Name
+            if (-not $Name -or (Test-ChromaSameProfileName $hitName $Name)) { return @($hit) }
+        }
+    }
+    if ($Name) {
+        $nameHits = New-Object System.Collections.Generic.List[object]
+        foreach ($hit in $hitList) {
+            if (Test-ChromaSameProfileName ([string]$hit.Name) $Name) { $nameHits.Add($hit) }
+        }
+        if ($nameHits.Count -eq 1) { return @($nameHits.ToArray()) }
+        if ($nameHits.Count -gt 1 -and $null -ne $Index) {
+            foreach ($hit in $nameHits) {
+                $hitIndex = Get-ChromaIdentityIndex $hit
+                if ($null -ne $hitIndex -and $hitIndex -eq $Index) { return @($hit) }
+            }
+        }
+    }
+    if ($null -ne $Index) {
+        foreach ($hit in $hitList) {
+            $hitIndex = Get-ChromaIdentityIndex $hit
+            if ($null -ne $hitIndex -and $hitIndex -eq $Index) { return @($hit) }
+        }
+    }
+    return @($hitList.ToArray())
+}
+
 function Find-ChromaProfilesForIdentity {
     param($Profiles, $Identity)
     $matches = New-Object System.Collections.Generic.List[object]
     if ($null -eq $Identity) { return @() }
     # Guid wins inside the profiles the caller passed, so a renamed tab in
-    # that settings file still matches. Callers pass one file.
+    # that settings file still matches. Callers pass one file. One guid hit
+    # is that renamed tab. Several hits are duplicate guids, tracked by
+    # position and then by name.
     $guid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $Identity 'guid'))
     if (-not $guid -and $Identity.PSObject -and $Identity.PSObject.Properties['Guid'] -and -not ($Identity -is [System.Collections.IDictionary])) {
         $guid = Get-ChromaNormalizedGuid ([string]$Identity.Guid)
     }
-    if ($guid) {
-        foreach ($profile in @($Profiles)) {
-            if ($null -eq $profile) { continue }
-            if ((Get-ChromaNormalizedGuid $profile.Guid) -eq $guid) { $matches.Add($profile) }
-        }
-    }
-    if ($matches.Count -gt 0) { return @($matches.ToArray()) }
     $name = [string](Get-ChromaDictValue $Identity 'name')
     if (-not $name -and $Identity.PSObject -and $Identity.PSObject.Properties['Name'] -and -not ($Identity -is [System.Collections.IDictionary])) {
         $name = [string]$Identity.Name
+    }
+    $wantedIndex = Get-ChromaIdentityIndex $Identity
+    if ($guid) {
+        $guidHits = New-Object System.Collections.Generic.List[object]
+        foreach ($profile in @($Profiles)) {
+            if ($null -eq $profile) { continue }
+            if ((Get-ChromaNormalizedGuid $profile.Guid) -eq $guid) { $guidHits.Add($profile) }
+        }
+        if ($guidHits.Count -eq 1) {
+            # A guid that was shared at apply time is not a rename. The other
+            # tab is still here, and the saved name was deleted.
+            $shared = $false
+            if ($Identity.PSObject -and $Identity.PSObject.Properties['SharedGuid'] -and -not ($Identity -is [System.Collections.IDictionary])) {
+                $shared = [bool]$Identity.SharedGuid
+            }
+            else {
+                $rawShared = Get-ChromaDictValue $Identity 'sharedGuid'
+                if ($rawShared) { $shared = $true }
+            }
+            if ($shared -and $name -and -not (Test-ChromaSameProfileName ([string]$guidHits[0].Name) $name)) {
+                return @()
+            }
+            return @($guidHits.ToArray())
+        }
+        if ($guidHits.Count -gt 1) {
+            return @(Select-ChromaDuplicateGuidProfiles -Hits @($guidHits.ToArray()) -Name $name -Index $wantedIndex)
+        }
     }
     if ($name) {
         foreach ($profile in @($Profiles)) {
@@ -612,6 +758,22 @@ function Resolve-ChromaExtraProfileSelection {
                 continue
             }
             $matches = @(Find-ChromaProfilesForIdentity -Profiles $Profiles -Identity $identity)
+            # One remaining guid hit is a rename only when no saved sibling still
+            # has that guid and the hit's name. A hand-deleted duplicate must use
+            # the deleted-tab line, not the sibling that slid into its place.
+            if ($matches.Count -eq 1 -and $null -ne $matches[0] -and $label -and -not (Test-ChromaSameProfileName ([string]$matches[0].Name) $label)) {
+                $hitName = [string]$matches[0].Name
+                $thisGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $identity 'guid'))
+                $sibling = $false
+                foreach ($other in @($RememberedProfiles)) {
+                    if ($null -eq $other) { continue }
+                    if (Test-ChromaSameProfileName (Get-ChromaProfileLabel $other) $label) { continue }
+                    $otherGuid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $other 'guid'))
+                    if (-not $thisGuid -or $otherGuid -ne $thisGuid) { continue }
+                    if (Test-ChromaSameProfileName (Get-ChromaProfileLabel $other) $hitName) { $sibling = $true }
+                }
+                if ($sibling) { $matches = @() }
+            }
             if ($matches.Count -eq 0 -or $null -eq $matches[0]) {
                 $warnings.Add((Get-ChromaDeletedProfileMessage -Label $label -SettingsPath $SettingsPath))
                 continue
@@ -841,7 +1003,18 @@ function New-ChromaSettingsPlan {
             }
         }
     }
+    $insertedCommentComma = $false
     if ($rootPairs.Count -gt 0) {
+        $rootProps = @($doc.Root.Properties)
+        if ($rootProps.Count -gt 0) {
+            $rootClose = [int]$doc.Root.End - 1
+            $rootAfter = [int]$rootProps[$rootProps.Count - 1].Value.End
+            $rootNext = Get-ChromaNextSignificantIndex $Text $rootAfter
+            $rootNeedsComma = -not ($rootNext -lt $Text.Length -and $Text[$rootNext] -eq ',')
+            if ($rootNeedsComma -and (Get-ChromaSameLineCommentEnd -Text $Text -From $rootAfter -Limit $rootClose) -ge 0) {
+                $insertedCommentComma = $true
+            }
+        }
         $edits += @(Get-ChromaPropertyInsertEdits -Text $Text -ObjectNode $doc.Root -Pairs $rootPairs -IndentUnit $unit -Newline $newline)
     }
 
@@ -853,21 +1026,39 @@ function New-ChromaSettingsPlan {
     # PowerShell profiles get the full theme. Other profiles, when opted in,
     # get colorScheme only. profiles.defaults is never a list entry.
     $handledStarts = @{}
+    $sharedGuidCounts = @{}
     if ($list) {
         foreach ($profile in @($list.Elements)) {
-            if ($profile.Kind -ne 'Object') { continue }
+            if ($null -eq $profile -or $profile.Kind -ne 'Object') { continue }
+            $countedGuid = Get-ChromaNormalizedGuid (Get-ChromaJsonPropertyString $profile 'guid')
+            if (-not $countedGuid) { continue }
+            if (-not $sharedGuidCounts.ContainsKey($countedGuid)) { $sharedGuidCounts[$countedGuid] = 0 }
+            $sharedGuidCounts[$countedGuid] = [int]$sharedGuidCounts[$countedGuid] + 1
+        }
+        $profileIndex = 0
+        foreach ($profile in @($list.Elements)) {
+            if ($profile.Kind -ne 'Object') { $profileIndex++; continue }
             $kind = Get-ChromaProfileKind $profile
-            if ($kind -eq 'desktop' -and -not $wantDesktop) { continue }
-            if ($kind -eq 'core' -and -not $wantCore) { continue }
-            if (-not $kind) { continue }
+            if ($kind -eq 'desktop' -and -not $wantDesktop) { $profileIndex++; continue }
+            if ($kind -eq 'core' -and -not $wantCore) { $profileIndex++; continue }
+            if (-not $kind) { $profileIndex++; continue }
             $matched++
             $handledStarts[[string][int]$profile.Start] = $true
-            $identity = [pscustomobject]@{
-                Guid   = (Get-ChromaJsonPropertyString $profile 'guid')
-                Source = (Get-ChromaJsonPropertyString $profile 'source')
-                Name   = (Get-ChromaJsonPropertyString $profile 'name')
-                Kind   = $kind
+            $identityGuid = Get-ChromaJsonPropertyString $profile 'guid'
+            $identityNormalized = Get-ChromaNormalizedGuid $identityGuid
+            $identityShared = $false
+            if ($identityNormalized -and $sharedGuidCounts.ContainsKey($identityNormalized) -and [int]$sharedGuidCounts[$identityNormalized] -gt 1) {
+                $identityShared = $true
             }
+            $identity = [pscustomobject]@{
+                Guid       = $identityGuid
+                Source     = (Get-ChromaJsonPropertyString $profile 'source')
+                Name       = (Get-ChromaJsonPropertyString $profile 'name')
+                Kind       = $kind
+                Index      = $profileIndex
+                SharedGuid = $identityShared
+            }
+            $profileIndex++
             $pairs = New-Object System.Collections.Generic.List[psobject]
             $pairs.Add([pscustomobject]@{ Name = 'colorScheme'; Json = (ConvertTo-ChromaJsonString $schemeName) })
             $font = Get-ChromaDictValue $appearance 'font'
@@ -912,11 +1103,15 @@ function New-ChromaSettingsPlan {
         # colorScheme only. Font, acrylic, background image, and cursor shape
         # stay on the PowerShell profiles. The scheme itself carries the 16
         # colors, background, foreground, and cursor color.
+        $extraShared = $false
+        if ($extra.PSObject.Properties['SharedGuid']) { $extraShared = [bool]$extra.SharedGuid }
         $extraIdentity = [pscustomobject]@{
-            Guid   = $extra.Guid
-            Source = $extra.Source
-            Name   = $extra.Name
-            Kind   = 'extra'
+            Guid       = $extra.Guid
+            Source     = $extra.Source
+            Name       = $extra.Name
+            Kind       = 'extra'
+            Index      = $extra.Index
+            SharedGuid = $extraShared
         }
         $extraPairs = New-Object System.Collections.Generic.List[psobject]
         $extraPairs.Add([pscustomobject]@{ Name = 'colorScheme'; Json = (ConvertTo-ChromaJsonString $schemeName) })
@@ -924,6 +1119,7 @@ function New-ChromaSettingsPlan {
         $extraWritten.Add((Get-ChromaProfileLabel $extra))
     }
     $newText = Invoke-ChromaTextEdits -Text $Text -Edits $edits
+    Set-ChromaEntryProfileStamps -Text $Text -Document $doc -Entries $entries -Edits $edits
     $lines = @(
         ("Update " + $SettingsPath),
         ("Scheme " + $schemeName)
@@ -949,6 +1145,7 @@ function New-ChromaSettingsPlan {
         Entries                = @($entries.ToArray())
         CreatedSchemesProperty = $createdSchemesProperty
         CreatedThemesProperty  = $createdThemesProperty
+        InsertedCommentComma   = $insertedCommentComma
         WindowThemeWritten     = $windowThemeWritten
         WindowThemeReason      = $windowThemeReason
         WindowThemeWarn        = $windowThemeWarn
@@ -972,16 +1169,32 @@ function Find-ChromaProfileForEntry {
     $guid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $Entry 'guid'))
     $source = [string](Get-ChromaDictValue $Entry 'source')
     $name = [string](Get-ChromaDictValue $Entry 'profileName')
-    foreach ($profile in @($list.Elements)) {
-        if ($profile.Kind -ne 'Object') { continue }
+    $wantedIndex = Get-ChromaIdentityIndex $Entry
+    $elements = @($list.Elements)
+    $guidHits = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $elements.Count; $i++) {
+        $profile = $elements[$i]
+        if ($null -eq $profile -or $profile.Kind -ne 'Object') { continue }
         if ($guid) {
             $pg = Get-ChromaNormalizedGuid (Get-ChromaJsonPropertyString $profile 'guid')
-            if ($pg -eq $guid) { return $profile }
+            if ($pg -eq $guid) {
+                $guidHits.Add([pscustomobject]@{
+                    Node  = $profile
+                    Name  = [string](Get-ChromaJsonPropertyString $profile 'name')
+                    Index = $i
+                })
+            }
             continue
         }
         if ($source -and (Get-ChromaJsonPropertyString $profile 'source') -ceq $source) { return $profile }
         if ($name -and (Get-ChromaJsonPropertyString $profile 'name') -ceq $name) { return $profile }
     }
+    if (-not $guid) { return $null }
+    # One guid in the file is that tab, including after a rename.
+    if ($guidHits.Count -eq 1) { return $guidHits[0].Node }
+    if ($guidHits.Count -eq 0) { return $null }
+    $chosen = @(Select-ChromaDuplicateGuidProfiles -Hits @($guidHits.ToArray()) -Name $name -Index $wantedIndex)
+    if ($chosen.Count -ge 1 -and $null -ne $chosen[0]) { return $chosen[0].Node }
     return $null
 }
 
@@ -999,7 +1212,16 @@ function Find-ChromaPropertyByPath {
 }
 
 function Undo-ChromaSettingsEntry {
-    param([string]$Text, $Entry, $Document)
+    param(
+        [string]$Text,
+        $Entry,
+        $Document,
+        [switch]$ProfileResolved,
+        $ResolvedNode = $null,
+        [string]$AnchorGuid = '',
+        [string]$AnchorName = '',
+        [int]$AnchorOrdinal = -1
+    )
     $doc = $Document
     if (-not $doc) {
         try {
@@ -1064,7 +1286,15 @@ function Undo-ChromaSettingsEntry {
     else {
         $profileName = [string](Get-ChromaDictValue $Entry 'profileName')
         $entryKind = [string](Get-ChromaDictValue $Entry 'kind')
-        $profile = Find-ChromaProfileForEntry $doc.Root $Entry
+        if ($ProfileResolved) {
+            $profile = $ResolvedNode
+        }
+        elseif ($AnchorOrdinal -ge 0) {
+            $profile = Find-ChromaProfileByOrdinal -Root $doc.Root -Guid $AnchorGuid -Name $AnchorName -Ordinal $AnchorOrdinal
+        }
+        else {
+            $profile = Find-ChromaProfileForEntry $doc.Root $Entry
+        }
         if (-not $profile) {
             # The tab was removed. That is not a hand edit of its colorScheme,
             # even when Chroma had saved the previous value.
@@ -1105,7 +1335,8 @@ function New-ChromaUndoResult {
         [string]$EntryKind = '',
         [switch]$RemovedScheme,
         [switch]$RemovedWindowTheme,
-        $Edit = $null
+        $Edit = $null,
+        [string]$EntryType = ''
     )
     return [pscustomobject]@{
         Text                = $Text
@@ -1113,10 +1344,101 @@ function New-ChromaUndoResult {
         Detail              = $Detail
         ProfileName         = $ProfileName
         EntryKind           = $EntryKind
+        EntryType           = $EntryType
         RemovedScheme       = [bool]$RemovedScheme
         RemovedWindowTheme  = [bool]$RemovedWindowTheme
         Edit                = $Edit
     }
+}
+
+function Test-ChromaUndoHasName {
+    param([AllowEmptyString()][string]$Name)
+    if (-not $Name) { return $false }
+    $trimmed = $Name.Trim()
+    if (-not $trimmed) { return $false }
+    # Get-ChromaProfileLabel and the old failure sentences used these words
+    # when a tab or scheme had no name of its own.
+    if ($trimmed -eq 'profile') { return $false }
+    if ($trimmed -eq 'color scheme') { return $false }
+    if ($trimmed -eq 'window theme') { return $false }
+    return $true
+}
+
+function Get-ChromaUndoEntryTabLabel {
+    param($Entry)
+    $name = [string](Get-ChromaDictValue $Entry 'profileName')
+    if (Test-ChromaUndoHasName $name) { return $name }
+    $name = [string](Get-ChromaDictValue $Entry 'name')
+    if (Test-ChromaUndoHasName $name) { return $name }
+    return ''
+}
+
+function Get-ChromaUndoTabKey {
+    param($Entry)
+    $guid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $Entry 'guid'))
+    $name = [string](Get-ChromaDictValue $Entry 'profileName')
+    $index = Get-ChromaIdentityIndex $Entry
+    $indexText = ''
+    if ($null -ne $index) { $indexText = [string][int]$index }
+    return ($guid + '|' + $indexText + '|' + $name)
+}
+
+function Get-ChromaWrittenSchemeName {
+    param([AllowNull()][string]$WrittenText)
+    if (-not $WrittenText) { return '' }
+    try {
+        $value = Read-ChromaStrictJson $WrittenText
+        if ($value -is [string]) { return $value }
+    }
+    catch { }
+    return ''
+}
+
+function Add-ChromaOrphanCommentCommaEdits {
+    param([string]$Text, $Ranges)
+    # A comma inserted in front of an end-of-line comment is not inside the new
+    # member's span. When the added tail has no comma of its own, that comma
+    # has to go too, and the comment stays.
+    $deletions = New-Object System.Collections.Generic.List[object]
+    foreach ($range in $Ranges) {
+        if ($null -eq $range -or $null -eq $range.Edit) { continue }
+        if ([string]$range.Edit.Text -ne '') { continue }
+        $deletions.Add($range)
+    }
+    $extra = New-Object System.Collections.Generic.List[object]
+    foreach ($range in $deletions) {
+        $end = [int]$range.End
+        $p = $end - 1
+        while ($p -ge [int]$range.Start -and $p -ge 0 -and [char]::IsWhiteSpace($Text[$p])) { $p-- }
+        if ($p -ge [int]$range.Start -and $Text[$p] -eq ',') { continue }
+        $left = [int]$range.Start
+        $changed = $true
+        while ($changed) {
+            $changed = $false
+            foreach ($other in $deletions) {
+                $os = [int]$other.Start
+                $oe = [int]$other.End
+                if ($os -ge $left) { continue }
+                $connect = $false
+                if ($oe -ge $left) { $connect = $true }
+                elseif ($oe -lt $left) {
+                    $gap = $Text.Substring($oe, $left - $oe)
+                    if ($gap -notmatch '[^\s]') { $connect = $true }
+                }
+                if ($connect) { $left = $os; $changed = $true }
+            }
+        }
+        $prev = Get-ChromaPreviousSignificantIndex $Text $left
+        if ($prev -lt 0 -or $Text[$prev] -ne ',') { continue }
+        if (-not (Test-ChromaCommentBetween -Text $Text -Start ($prev + 1) -End $left)) { continue }
+        $known = $false
+        foreach ($have in $extra) {
+            if ([int]$have.Start -eq $prev) { $known = $true }
+        }
+        if ($known) { continue }
+        $extra.Add([pscustomobject]@{ Start = $prev; End = ($prev + 1); Text = '' })
+    }
+    return ,$extra.ToArray()
 }
 
 function Test-ChromaTextEditsOverlap {
@@ -1128,48 +1450,505 @@ function Test-ChromaTextEditsOverlap {
     return $false
 }
 
-function Invoke-ChromaSettingsEntryUndo {
-    param([string]$Text, $Entries)
+function Get-ChromaEditedSlice {
+    param([string]$Text, [int]$Start, [int]$End, $Edits)
+    $local = New-Object System.Collections.Generic.List[object]
+    if ($null -ne $Edits) {
+        foreach ($edit in $Edits) {
+            if ($null -eq $edit) { continue }
+            $editStart = [int]$edit.Start
+            $editEnd = [int]$edit.End
+            if ($editStart -lt $Start -or $editEnd -gt $End) { continue }
+            $local.Add([pscustomobject]@{
+                Start = ($editStart - $Start)
+                End   = ($editEnd - $Start)
+                Text  = [string]$edit.Text
+            })
+        }
+    }
+    $slice = ''
+    if ($Start -ge 0 -and $End -gt $Start -and $End -le $Text.Length) {
+        $slice = $Text.Substring($Start, $End - $Start)
+    }
+    if ($local.Count -eq 0) { return $slice }
+    return (Invoke-ChromaTextEdits -Text $slice -Edits $local.ToArray())
+}
+
+function Set-ChromaEntryProfileStamps {
+    param([string]$Text, $Document, $Entries, $Edits)
+    if ($null -eq $Document -or $null -eq $Entries) { return }
+    $list = Get-ChromaProfileListNode $Document.Root
+    if (-not $list) { return }
+    $stamps = @{}
+    $index = 0
+    foreach ($element in $list.Elements) {
+        if ($null -ne $element -and $element.Kind -eq 'Object') {
+            $slice = Get-ChromaEditedSlice -Text $Text -Start ([int]$element.Start) -End ([int]$element.End) -Edits $Edits
+            $stamps["$index"] = Get-ChromaSha256Text -Text $slice
+        }
+        $index++
+    }
+    foreach ($entry in $Entries) {
+        if ($null -eq $entry) { continue }
+        if ([string](Get-ChromaDictValue $entry 'type') -ne 'profileProperty') { continue }
+        if (-not ($entry -is [System.Collections.IDictionary])) { continue }
+        $profileIndex = Get-ChromaIdentityIndex $entry
+        if ($null -eq $profileIndex) { continue }
+        $key = [string][int]$profileIndex
+        if (-not $stamps.ContainsKey($key)) { continue }
+        if ($entry.Contains('profileStamp')) { $entry['profileStamp'] = [string]$stamps[$key] }
+        else { $entry.Add('profileStamp', [string]$stamps[$key]) }
+    }
+}
+
+function Find-ChromaProfileByOrdinal {
+    param($Root, [string]$Guid, [string]$Name, [int]$Ordinal)
+    $list = Get-ChromaProfileListNode $Root
+    if (-not $list) { return $null }
+    $seen = 0
+    foreach ($element in $list.Elements) {
+        if ($null -eq $element -or $element.Kind -ne 'Object') { continue }
+        $guid = Get-ChromaNormalizedGuid (Get-ChromaJsonPropertyString $element 'guid')
+        if ($Guid -and $guid -ne $Guid) { continue }
+        $name = [string](Get-ChromaJsonPropertyString $element 'name')
+        if ($Name -and -not (Test-ChromaSameProfileName $name $Name)) { continue }
+        if ($seen -eq $Ordinal) { return $element }
+        $seen++
+    }
+    return $null
+}
+
+function Test-ChromaUndoGuidIsShared {
+    param($Groups, $Group)
+    if (-not $Group -or -not $Group.Guid) { return $false }
+    $count = 0
+    foreach ($other in $Groups) {
+        if ($null -eq $other) { continue }
+        if ($other.Guid -eq $Group.Guid) { $count++ }
+        if ($count -gt 1) { return $true }
+    }
+    return $false
+}
+
+function Get-ChromaUndoProfileNodes {
+    param([string]$Text, $Document, $Entries)
+    $count = 0
+    foreach ($entry in $Entries) { if ($null -ne $entry) { $count++ } }
+    $nodes = New-Object object[] $count
+    $hits = New-Object System.Collections.Generic.List[object]
+    $list = $null
+    if ($Document) { $list = Get-ChromaProfileListNode $Document.Root }
+    if ($list) {
+        $index = 0
+        foreach ($element in $list.Elements) {
+            if ($null -ne $element -and $element.Kind -eq 'Object') {
+                $slice = Get-ChromaJsonSlice $Text ([int]$element.Start) ([int]$element.End)
+                $hits.Add([pscustomobject]@{
+                    Node    = $element
+                    Name    = [string](Get-ChromaJsonPropertyString $element 'name')
+                    Guid    = (Get-ChromaNormalizedGuid (Get-ChromaJsonPropertyString $element 'guid'))
+                    Index   = $index
+                    Stamp   = (Get-ChromaSha256Text -Text $slice)
+                    Claimed = $false
+                })
+            }
+            $index++
+        }
+    }
+    $groups = New-Object System.Collections.Generic.List[object]
+    $at = 0
+    foreach ($entry in $Entries) {
+        $slot = [pscustomobject]@{
+            Resolved = $false
+            Node     = $null
+            Guid     = ''
+            Name     = ''
+            Ordinal  = -1
+        }
+        $nodes[$at] = $slot
+        $type = [string](Get-ChromaDictValue $entry 'type')
+        if ($type -eq 'profileProperty') {
+            $slot.Resolved = $true
+            $guid = Get-ChromaNormalizedGuid ([string](Get-ChromaDictValue $entry 'guid'))
+            $name = [string](Get-ChromaDictValue $entry 'profileName')
+            $savedIndex = Get-ChromaIdentityIndex $entry
+            $stamp = [string](Get-ChromaDictValue $entry 'profileStamp')
+            $sharedGuid = $false
+            $rawShared = Get-ChromaDictValue $entry 'sharedGuid'
+            if ($rawShared) { $sharedGuid = $true }
+            $groupKey = $guid + '|' + [string]$savedIndex + '|' + $name
+            $group = $null
+            foreach ($existing in $groups) {
+                if ([string]$existing.Key -ceq $groupKey) { $group = $existing }
+            }
+            if (-not $group) {
+                $group = [pscustomobject]@{
+                    Key      = $groupKey
+                    Guid     = $guid
+                    Name     = $name
+                    Index    = $savedIndex
+                    Stamp      = $stamp
+                    SharedGuid = $sharedGuid
+                    Slots      = (New-Object System.Collections.Generic.List[object])
+                    Hit        = $null
+                }
+                $groups.Add($group)
+            }
+            if (-not $group.Stamp -and $stamp) { $group.Stamp = $stamp }
+            if ($sharedGuid) { $group.SharedGuid = $true }
+            $group.Slots.Add($slot)
+        }
+        $at++
+    }
+    foreach ($group in $groups) {
+        if (-not $group.Stamp) { continue }
+        $chosen = $null
+        $found = 0
+        foreach ($hit in $hits) {
+            if ($hit.Claimed) { continue }
+            if ([string]$hit.Stamp -ne [string]$group.Stamp) { continue }
+            $chosen = $hit
+            $found++
+        }
+        if ($found -eq 1) {
+            $chosen.Claimed = $true
+            $group.Hit = $chosen
+        }
+    }
+    foreach ($group in $groups) {
+        if ($group.Hit -or $null -eq $group.Index) { continue }
+        $guidHits = 0
+        foreach ($hit in $hits) {
+            if ($group.Guid -and $hit.Guid -eq $group.Guid) { $guidHits++ }
+        }
+        foreach ($hit in $hits) {
+            if ($hit.Claimed) { continue }
+            if ($group.Guid -and $hit.Guid -ne $group.Guid) { continue }
+            if ([int]$hit.Index -ne [int]$group.Index) { continue }
+            $nameOk = (-not $group.Name) -or (Test-ChromaSameProfileName ([string]$hit.Name) ([string]$group.Name))
+            if (-not $nameOk) {
+                # One guid in the file is a rename of that tab. A duplicate
+                # that was deleted must not take the sibling that remains.
+                $lone = ($guidHits -eq 1) -and -not (Test-ChromaUndoGuidIsShared $groups $group) -and -not $group.SharedGuid
+                if (-not $lone) { continue }
+            }
+            $hit.Claimed = $true
+            $group.Hit = $hit
+            break
+        }
+    }
+    foreach ($group in $groups) {
+        if ($group.Hit -or -not $group.Name) { continue }
+        $chosen = $null
+        $found = 0
+        foreach ($hit in $hits) {
+            if ($hit.Claimed) { continue }
+            if ($group.Guid -and $hit.Guid -ne $group.Guid) { continue }
+            if (-not (Test-ChromaSameProfileName ([string]$hit.Name) ([string]$group.Name))) { continue }
+            $chosen = $hit
+            $found++
+        }
+        if ($found -eq 1) {
+            $chosen.Claimed = $true
+            $group.Hit = $chosen
+        }
+    }
+    $buckets = @{}
+    foreach ($group in $groups) {
+        if ($group.Hit) { continue }
+        $bucketKey = [string]$group.Guid + '|' + [string]$group.Name
+        if (-not $buckets.ContainsKey($bucketKey)) {
+            $buckets[$bucketKey] = (New-Object System.Collections.Generic.List[object])
+        }
+        $buckets[$bucketKey].Add($group)
+    }
+    foreach ($bucketKey in @($buckets.Keys)) {
+        $bucket = $buckets[$bucketKey]
+        $openHits = New-Object System.Collections.Generic.List[object]
+        $sample = $bucket[0]
+        foreach ($hit in $hits) {
+            if ($hit.Claimed) { continue }
+            if ($sample.Guid -and $hit.Guid -ne $sample.Guid) { continue }
+            if ($sample.Name -and -not (Test-ChromaSameProfileName ([string]$hit.Name) ([string]$sample.Name))) { continue }
+            $openHits.Add($hit)
+        }
+        if ($openHits.Count -ne $bucket.Count -or $openHits.Count -eq 0) { continue }
+        $orderedHits = @($openHits | Sort-Object { [int]$_.Index })
+        $orderedGroups = @($bucket | Sort-Object { if ($null -eq $_.Index) { [int]::MaxValue } else { [int]$_.Index } })
+        $delta = $null
+        $constant = $true
+        for ($n = 0; $n -lt $orderedGroups.Count; $n++) {
+            if ($null -eq $orderedGroups[$n].Index) { $constant = $false; break }
+            $step = [int]$orderedHits[$n].Index - [int]$orderedGroups[$n].Index
+            if ($null -eq $delta) { $delta = $step }
+            elseif ($step -ne $delta) { $constant = $false; break }
+        }
+        if (-not $constant) { continue }
+        for ($n = 0; $n -lt $orderedGroups.Count; $n++) {
+            $orderedHits[$n].Claimed = $true
+            $orderedGroups[$n].Hit = $orderedHits[$n]
+        }
+    }
+    foreach ($group in $groups) {
+        if ($group.Hit) { continue }
+        $openGroups = 0
+        foreach ($other in $groups) {
+            if ($other.Hit) { continue }
+            if ($group.Guid -and $other.Guid -eq $group.Guid) { $openGroups++ }
+        }
+        $openHits = New-Object System.Collections.Generic.List[object]
+        foreach ($hit in $hits) {
+            if ($hit.Claimed) { continue }
+            if ($group.Guid -and $hit.Guid -ne $group.Guid) { continue }
+            $openHits.Add($hit)
+        }
+        if ($openGroups -eq 1 -and $openHits.Count -eq 1) {
+            $hitName = [string]$openHits[0].Name
+            $nameOk = (-not $group.Name) -or (Test-ChromaSameProfileName $hitName ([string]$group.Name))
+            $guidShared = (Test-ChromaUndoGuidIsShared $groups $group) -or [bool]$group.SharedGuid
+            if ($nameOk -or -not $guidShared) {
+                $openHits[0].Claimed = $true
+                $group.Hit = $openHits[0]
+            }
+        }
+    }
+    foreach ($group in $groups) {
+        $ordinal = -1
+        $anchorGuid = [string]$group.Guid
+        $anchorName = [string]$group.Name
+        if ($group.Hit) {
+            $anchorGuid = [string]$group.Hit.Guid
+            $anchorName = [string]$group.Hit.Name
+            $ordinal = 0
+            foreach ($hit in $hits) {
+                if ($anchorGuid -and $hit.Guid -ne $anchorGuid) { continue }
+                if ($anchorName -and -not (Test-ChromaSameProfileName ([string]$hit.Name) $anchorName)) { continue }
+                if ($hit -eq $group.Hit) { break }
+                $ordinal++
+            }
+        }
+        foreach ($slot in $group.Slots) {
+            $slot.Node = $(if ($group.Hit) { $group.Hit.Node } else { $null })
+            $slot.Guid = $anchorGuid
+            $slot.Name = $anchorName
+            $slot.Ordinal = $ordinal
+        }
+    }
+    return ,$nodes
+}
+
+function Merge-ChromaUndoDeletions {
+    param([string]$Text, $Ranges)
+    # Added properties overlap on the comma of the previous one. Re-parsing the
+    # whole file for that chain is what made undo slow. One deletion covering
+    # the added block, plus the comma that chain would eat, restores the same
+    # bytes. A comment between that comma and the block stays put.
+    $deletions = New-Object System.Collections.Generic.List[object]
+    $others = New-Object System.Collections.Generic.List[object]
+    foreach ($range in $Ranges) {
+        if ($null -eq $range -or $null -eq $range.Edit) { continue }
+        if ([string]$range.Edit.Text -eq '') { $deletions.Add($range) }
+        else { $others.Add($range.Edit) }
+    }
     $pending = New-Object System.Collections.Generic.List[object]
-    foreach ($entry in @($Entries)) {
+    foreach ($range in $deletions) {
+        $pending.Add([pscustomobject]@{ Start = [int]$range.Start; End = [int]$range.End })
+    }
+    $ordered = @($pending | Sort-Object { [int]$_.Start }, { [int]$_.End })
+    $pending = New-Object System.Collections.Generic.List[object]
+    foreach ($item in $ordered) { $pending.Add($item) }
+    $index = 0
+    while ($index -lt ($pending.Count - 1)) {
+        $left = $pending[$index]
+        $right = $pending[$index + 1]
+        $join = $false
+        if ($right.Start -le $left.End) { $join = $true }
+        elseif ($right.Start -gt $left.End) {
+            $between = $Text.Substring($left.End, $right.Start - $left.End)
+            if ($between -notmatch '[^\s]') { $join = $true }
+        }
+        if (-not $join) { $index++; continue }
+        $left.End = [Math]::Max([int]$left.End, [int]$right.End)
+        if ($right.Start -lt $left.Start) { $left.Start = [int]$right.Start }
+        $pending.RemoveAt($index + 1)
+    }
+    $edits = New-Object System.Collections.Generic.List[object]
+    foreach ($block in $pending) {
+        $start = [int]$block.Start
+        $end = [int]$block.End
+        $endsOnComma = $false
+        $p = $end - 1
+        while ($p -ge $start -and [char]::IsWhiteSpace($Text[$p])) { $p-- }
+        if ($p -ge $start -and $Text[$p] -eq ',') { $endsOnComma = $true }
+        if (-not $endsOnComma) {
+            $prev = Get-ChromaPreviousSignificantIndex $Text $start
+            if ($prev -ge 0 -and $Text[$prev] -eq ',' -and $prev -lt $start) {
+                $next = Get-ChromaNextSignificantIndex $Text $end
+                if ($next -lt $Text.Length -and ($Text[$next] -eq '}' -or $Text[$next] -eq ']')) {
+                    # Whitespace after that comma was inserted with the block.
+                    # Eat it too. A comment between the comma and the block stays.
+                    $commaEnd = $prev + 1
+                    $between = $Text.Substring($commaEnd, $start - $commaEnd)
+                    if ($between -notmatch '[^\s]') { $commaEnd = $start }
+                    $edits.Add([pscustomobject]@{ Start = $prev; End = $commaEnd; Text = '' })
+                }
+            }
+        }
+        $edits.Add([pscustomobject]@{ Start = $start; End = $end; Text = '' })
+    }
+    foreach ($other in $others) { $edits.Add($other) }
+    return ,$edits.ToArray()
+}
+
+function Invoke-ChromaSettingsEntryUndo {
+    param([string]$Text, $Entries, $Document = $null)
+    $pending = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in $Entries) {
         if ($null -ne $entry) { $pending.Add($entry) }
     }
-    $results = New-Object System.Collections.Generic.List[object]
     if ($pending.Count -eq 0) {
         return [pscustomobject]@{ Text = $Text; Results = @() }
     }
-    $doc = $null
-    try { $doc = Read-ChromaJsonCDocument $Text }
-    catch { $doc = $null }
+    $doc = $Document
     if (-not $doc) {
+        try { $doc = Read-ChromaJsonCDocument $Text }
+        catch { $doc = $null }
+    }
+    if (-not $doc) {
+        $results = New-Object System.Collections.Generic.List[object]
         foreach ($entry in $pending) {
             $results.Add((New-ChromaUndoResult -Text $Text -Status 'conflict' -Detail 'settings.json could not be parsed'))
         }
         return [pscustomobject]@{ Text = $Text; Results = @($results.ToArray()) }
     }
+    $assignments = $null
+    try {
+        $assignments = Get-ChromaUndoProfileNodes -Text $Text -Document $doc -Entries $pending
+    }
+    catch {
+        $assignments = $null
+    }
     # One parse for the file. Each entry contributes a span in that document.
-    # Applying those spans from the end keeps the offsets valid.
-    $edits = New-Object System.Collections.Generic.List[object]
-    foreach ($entry in $pending) {
-        $result = Undo-ChromaSettingsEntry -Text $Text -Entry $entry -Document $doc
-        if ($result.Edit) { $edits.Add($result.Edit) }
-        $results.Add($result)
-    }
-    if ($edits.Count -gt 0 -and (Test-ChromaTextEditsOverlap -Edits @($edits.ToArray()))) {
-        # A removal that takes the following comma can share that comma with
-        # the next member. Re-parse between those edits so the bytes stay exact.
-        $results = New-Object System.Collections.Generic.List[object]
-        foreach ($entry in $pending) {
-            $result = Undo-ChromaSettingsEntry -Text $Text -Entry $entry
-            if ($result.Status -eq 'reverted') { $Text = [string]$result.Text }
-            $results.Add($result)
+    # A failure on one tab stays on that tab.
+    $results = New-Object object[] $pending.Count
+    $ranges = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $pending.Count; $i++) {
+        $result = $null
+        # A caught file or JSON error stays on this entry. Drop those
+        # ErrorRecord objects by reference. A count saved by an earlier
+        # command would erase errors the user recorded in between.
+        $errorBefore = Get-ChromaErrorReferenceList
+        $framesBefore = Get-ChromaErrorFrameSnapshots
+        try {
+            $undoParams = @{ Text = $Text; Entry = $pending[$i]; Document = $doc }
+            if ($assignments -and $assignments[$i].Resolved) {
+                $undoParams['ProfileResolved'] = $true
+                $undoParams['ResolvedNode'] = $assignments[$i].Node
+            }
+            $result = Undo-ChromaSettingsEntry @undoParams
         }
-        return [pscustomobject]@{ Text = $Text; Results = @($results.ToArray()) }
+        catch {
+            if (-not (Test-ChromaCaughtUndoError $_)) { throw }
+            Remove-ChromaCaughtErrorRecords -ErrorBefore $errorBefore -FramesBefore $framesBefore
+            $entryType = [string](Get-ChromaDictValue $pending[$i] 'type')
+            $label = ''
+            if ($entryType -eq 'scheme' -or $entryType -eq 'windowTheme') {
+                $label = [string](Get-ChromaDictValue $pending[$i] 'name')
+            }
+            if (-not (Test-ChromaUndoHasName $label)) { $label = Get-ChromaUndoEntryTabLabel $pending[$i] }
+            if (-not (Test-ChromaUndoHasName $label)) { $label = '' }
+            $detail = ''
+            if ($_.Exception -and $_.Exception.Message) { $detail = [string]$_.Exception.Message }
+            $result = New-ChromaUndoResult -Text $Text -Status 'failed' -Detail $detail -ProfileName $label -EntryType $entryType
+        }
+        $results[$i] = $result
+        if ($result.Edit) {
+            $ordinal = -1
+            $anchorGuid = ''
+            $anchorName = ''
+            if ($assignments -and $assignments[$i].Resolved) {
+                $ordinal = [int]$assignments[$i].Ordinal
+                $anchorGuid = [string]$assignments[$i].Guid
+                $anchorName = [string]$assignments[$i].Name
+            }
+            $ranges.Add([pscustomobject]@{
+                Index   = $i
+                Start   = [int]$result.Edit.Start
+                End     = [int]$result.Edit.End
+                Edit    = $result.Edit
+                Ordinal = $ordinal
+                Guid    = $anchorGuid
+                Name    = $anchorName
+            })
+        }
     }
-    if ($edits.Count -gt 0) {
-        $Text = Invoke-ChromaTextEdits -Text $Text -Edits @($edits.ToArray())
+    # A failed property leaves that whole tab in place, including the scheme
+    # the tab still names. Successful tabs stay in the edit list.
+    $failedTabs = @{}
+    for ($i = 0; $i -lt $pending.Count; $i++) {
+        if ($results[$i].Status -ne 'failed') { continue }
+        if ([string](Get-ChromaDictValue $pending[$i] 'type') -ne 'profileProperty') { continue }
+        $failedTabs[(Get-ChromaUndoTabKey $pending[$i])] = $true
     }
-    return [pscustomobject]@{ Text = $Text; Results = @($results.ToArray()) }
+    $neededSchemes = New-Object System.Collections.Generic.List[string]
+    if ($failedTabs.Count -gt 0) {
+        for ($i = 0; $i -lt $pending.Count; $i++) {
+            $entry = $pending[$i]
+            if ([string](Get-ChromaDictValue $entry 'type') -ne 'profileProperty') { continue }
+            if (-not $failedTabs.ContainsKey((Get-ChromaUndoTabKey $entry))) { continue }
+            if ([string](Get-ChromaDictValue $entry 'property') -ne 'colorScheme') { continue }
+            $schemeName = Get-ChromaWrittenSchemeName ([string](Get-ChromaDictValue $entry 'writtenText'))
+            if (-not $schemeName) { continue }
+            $knownScheme = $false
+            foreach ($existingScheme in $neededSchemes) {
+                if ($existingScheme -ceq $schemeName) { $knownScheme = $true }
+            }
+            if (-not $knownScheme) { $neededSchemes.Add($schemeName) }
+        }
+    }
+    $drop = @{}
+    for ($i = 0; $i -lt $pending.Count; $i++) {
+        $entry = $pending[$i]
+        $type = [string](Get-ChromaDictValue $entry 'type')
+        $hold = $false
+        if ($type -eq 'profileProperty' -and $failedTabs.ContainsKey((Get-ChromaUndoTabKey $entry))) { $hold = $true }
+        if ($type -eq 'scheme') {
+            $schemeName = [string](Get-ChromaDictValue $entry 'name')
+            foreach ($needed in $neededSchemes) {
+                if ($needed -ceq $schemeName) { $hold = $true }
+            }
+        }
+        if (-not $hold) { continue }
+        $drop["$i"] = $true
+        if ($results[$i].Status -eq 'reverted') {
+            $results[$i] = New-ChromaUndoResult -Text $Text -Status 'retained' -Detail ([string]$results[$i].Detail) -ProfileName ([string]$results[$i].ProfileName) -EntryKind ([string]$results[$i].EntryKind)
+        }
+    }
+    if ($drop.Count -gt 0) {
+        $keptRanges = New-Object System.Collections.Generic.List[object]
+        foreach ($range in $ranges) {
+            if ($drop.ContainsKey([string][int]$range.Index)) { continue }
+            $keptRanges.Add($range)
+        }
+        $ranges = $keptRanges
+    }
+    # One parse. Every removal is merged, including neighbors that only share
+    # whitespace, then applied from the end. That eats the spaces between
+    # single-line keys and does not parse the file again.
+    if ($ranges.Count -gt 0) {
+        $merged = Merge-ChromaUndoDeletions -Text $Text -Ranges $ranges
+        $Text = Invoke-ChromaTextEdits -Text $Text -Edits $merged
+    }
+    $keptEntries = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $pending.Count; $i++) {
+        $status = [string]$results[$i].Status
+        if ($status -eq 'failed' -or $status -eq 'retained') { $keptEntries.Add($pending[$i]) }
+    }
+    return [pscustomobject]@{
+        Text        = $Text
+        Results     = $results
+        KeptEntries = @($keptEntries.ToArray())
+    }
 }
 
 function Undo-ChromaRecordedSettings {
@@ -1178,6 +1957,7 @@ function Undo-ChromaRecordedSettings {
     $removedWindowThemes = New-Object System.Collections.Generic.List[string]
     $conflicts = New-Object System.Collections.Generic.List[string]
     $colorSchemeConflicts = New-Object System.Collections.Generic.List[object]
+    $failed = New-Object System.Collections.Generic.List[object]
     $undo = Invoke-ChromaSettingsEntryUndo -Text $Text -Entries @(Get-ChromaDictValue $FileRecord 'entries')
     $Text = [string]$undo.Text
     foreach ($result in @($undo.Results)) {
@@ -1185,6 +1965,9 @@ function Undo-ChromaRecordedSettings {
         if ($result.Status -eq 'reverted') {
             if ($result.RemovedScheme) { $removedSchemes.Add([string]$result.Detail) }
             if ($result.RemovedWindowTheme) { $removedWindowThemes.Add([string]$result.Detail) }
+        }
+        elseif ($result.Status -eq 'failed') {
+            $failed.Add($result)
         }
         elseif ($result.Status -eq 'conflict') {
             $conflicts.Add([string]$result.Detail)
@@ -1206,13 +1989,48 @@ function Undo-ChromaRecordedSettings {
         $strippedThemes = Remove-ChromaEmptyJsonArrayProperty -Text $Text -Name 'themes'
         if ($null -ne $strippedThemes) { $Text = $strippedThemes }
     }
+    if (Get-ChromaDictValue $FileRecord 'insertedCommentComma') {
+        $strippedComma = Remove-ChromaInsertedCommentComma -Text $Text
+        if ($null -ne $strippedComma) { $Text = $strippedComma }
+    }
     return [pscustomobject]@{
         Text                 = $Text
         RemovedSchemes       = @($removedSchemes.ToArray())
         RemovedWindowThemes  = @($removedWindowThemes.ToArray())
         Conflicts            = @($conflicts.ToArray())
         ColorSchemeConflicts = @($colorSchemeConflicts.ToArray())
+        Failed               = @($failed.ToArray())
     }
+}
+
+function Remove-ChromaInsertedCommentComma {
+    param([string]$Text)
+    # A root key added after an end-of-line comment puts its comma in front of
+    # that comment. Once those keys are gone, the comma is the only leftover.
+    try { $doc = Read-ChromaJsonCDocument $Text }
+    catch { return $Text }
+    if ($null -eq $doc -or $doc.Root.Kind -ne 'Object') { return $Text }
+    $props = @($doc.Root.Properties)
+    if ($props.Count -eq 0) { return $Text }
+    $last = $props[$props.Count - 1]
+    $after = [int]$last.Value.End
+    $close = [int]$doc.Root.End - 1
+    if ($close -le $after) { return $Text }
+    $i = $after
+    while ($i -lt $close -and ($Text[$i] -eq ' ' -or $Text[$i] -eq "`t")) { $i++ }
+    if ($i -ge $close -or $Text[$i] -ne ',') { return $Text }
+    $commaAt = $i
+    $j = $i + 1
+    while ($j -lt $close -and ($Text[$j] -eq ' ' -or $Text[$j] -eq "`t")) { $j++ }
+    if (($j + 1) -ge $close -or $Text[$j] -ne '/') { return $Text }
+    $mark = $Text[$j + 1]
+    if ($mark -ne '/' -and $mark -ne '*') { return $Text }
+    $line = $after
+    while ($line -lt $j) {
+        if ($Text[$line] -eq "`n" -or $Text[$line] -eq "`r") { return $Text }
+        $line++
+    }
+    return $Text.Remove($commaAt, 1)
 }
 
 function Remove-ChromaEmptySchemesProperty {

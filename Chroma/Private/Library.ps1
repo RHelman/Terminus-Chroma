@@ -30,17 +30,124 @@ function Get-ChromaThemeFilesIn {
     return $found
 }
 
+function Get-ChromaBundledThemesRoot {
+    if ($env:CHROMA_THEMES_PATH) { return $env:CHROMA_THEMES_PATH }
+    return (Join-Path (Get-ChromaRepoRoot) 'themes')
+}
+
+function Get-ChromaExamplesRoot {
+    if ($env:CHROMA_EXAMPLES_PATH) { return $env:CHROMA_EXAMPLES_PATH }
+    return (Join-Path (Get-ChromaRepoRoot) 'examples')
+}
+
 function Get-ChromaDiscoverableFiles {
     $files = @()
-    $contentRoot = Get-ChromaRepoRoot
-    $bundled = $env:CHROMA_THEMES_PATH
-    if (-not $bundled) { $bundled = Join-Path $contentRoot 'themes' }
-    $examples = $env:CHROMA_EXAMPLES_PATH
-    if (-not $examples) { $examples = Join-Path $contentRoot 'examples' }
-    $files += @(Get-ChromaThemeFilesIn -Root $examples -Source 'example' -Nested $false)
-    $files += @(Get-ChromaThemeFilesIn -Root $bundled -Source 'bundled' -Nested $true)
+    $files += @(Get-ChromaThemeFilesIn -Root (Get-ChromaExamplesRoot) -Source 'example' -Nested $false)
+    $files += @(Get-ChromaThemeFilesIn -Root (Get-ChromaBundledThemesRoot) -Source 'bundled' -Nested $true)
     $files += @(Get-ChromaThemeFilesIn -Root (Get-ChromaLibraryPath) -Source 'installed' -Nested $true)
     return $files
+}
+
+function Get-ChromaSlugThemePath {
+    param(
+        [string]$Root,
+        [Parameter(Mandatory = $true)][string]$Slug,
+        [bool]$Nested
+    )
+    if (-not $Root) { return $null }
+    if ($Slug -notmatch $script:ChromaSlugRegex) { return $null }
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return $null }
+    if (-not $Nested) {
+        $flat = Join-Path $Root ($Slug + '.tctheme.json')
+        if (Test-Path -LiteralPath $flat -PathType Leaf) { return $flat }
+        return $null
+    }
+    $dir = Join-Path $Root $Slug
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return $null }
+    $files = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.tctheme.json' -ErrorAction SilentlyContinue)
+    $preferred = $null
+    foreach ($file in $files) {
+        if ($file.BaseName -ceq $Slug) { $preferred = $file; break }
+    }
+    if (-not $preferred -and $files.Count -gt 0) { $preferred = $files[0] }
+    if ($preferred) { return [string]$preferred.FullName }
+    return $null
+}
+
+function Find-ChromaCurrentThemeName {
+    param([Parameter(Mandatory = $true)][string]$Slug)
+    # Installed replaces bundled, which replaces examples. Stop at the first
+    # path whose metadata slug matches, and parse only that file. A miss does
+    # not hash or read the rest of the catalog.
+    $exitVariable = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
+    $hadExit = $null -ne $exitVariable
+    $savedExit = $null
+    if ($hadExit) { $savedExit = $exitVariable.Value }
+    $roots = @(
+        @{ Root = (Get-ChromaLibraryPath); Nested = $true },
+        @{ Root = (Get-ChromaBundledThemesRoot); Nested = $true },
+        @{ Root = (Get-ChromaExamplesRoot); Nested = $false }
+    )
+    try {
+        foreach ($root in $roots) {
+            $path = $null
+            try {
+                $path = Get-ChromaSlugThemePath -Root ([string]$root.Root) -Slug $Slug -Nested ([bool]$root.Nested)
+            }
+            catch { continue }
+            if (-not $path) { continue }
+            $errorBefore = Get-ChromaErrorReferenceList
+            $framesBefore = Get-ChromaErrorFrameSnapshots
+            $doc = $null
+            try {
+                $doc = Read-ChromaThemeDocument -Path $path -RequireAsset
+            }
+            catch {
+                Remove-ChromaCaughtErrorRecords -ErrorBefore $errorBefore -FramesBefore $framesBefore
+                # The first file for this slug is the one chroma current would use.
+                # A later copy must not supply a name or tone for it.
+                $message = ''
+                if ($_.Exception) { $message = [string]$_.Exception.Message }
+                $kind = 'other'
+                if (Test-ChromaInvalidThemeError $_) { $kind = 'invalid' }
+                elseif ($message -like "Can't read '*") { $kind = 'read' }
+                $detail = ''
+                if ($_.Exception -and $_.Exception.Data -and $_.Exception.Data.Contains('ChromaVerbose')) {
+                    $detail = [string]$_.Exception.Data['ChromaVerbose']
+                }
+                if (-not $detail) { $detail = $message }
+                $failedPath = $path
+                if ($message -match "^Can't read '(.+)'\.$") { $failedPath = $Matches[1] }
+                return [pscustomobject]@{
+                    Name       = ''
+                    Tone       = ''
+                    Unreadable = $true
+                    Kind       = $kind
+                    Path       = $path
+                    FailedPath = $failedPath
+                    Message    = $message
+                    Detail     = $detail
+                }
+            }
+            $meta = Get-ChromaDictValue $doc 'metadata'
+            $fileSlug = [string](Get-ChromaDictValue $meta 'slug')
+            if ($fileSlug -cne $Slug) { continue }
+            return [pscustomobject]@{
+                Name       = [string](Get-ChromaDictValue $meta 'name')
+                Tone       = [string](Get-ChromaDictValue $meta 'tone')
+                Unreadable = $false
+            }
+        }
+        return $null
+    }
+    finally {
+        if ($hadExit) {
+            $global:LASTEXITCODE = $savedExit
+        }
+        elseif (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore) {
+            Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function ConvertTo-ChromaThemeRecord {
@@ -92,13 +199,107 @@ function Test-ChromaThemeFileMatchesSlug {
     param([AllowNull()][string]$Path, [AllowNull()][string]$Slug)
     if (-not $Path -or -not $Slug) { return $false }
     $name = [System.IO.Path]::GetFileName($Path)
-    return $name.Equals($Slug + '.tctheme.json', [System.StringComparison]::Ordinal)
+    if ($name.Equals($Slug + '.tctheme.json', [System.StringComparison]::Ordinal)) { return $true }
+    # A file that cannot be read has no slug inside it. The directory name is
+    # the other identity the catalog uses when the file name is not the slug.
+    $directory = [System.IO.Path]::GetDirectoryName($Path)
+    if (-not $directory) { return $false }
+    $parent = [System.IO.Path]::GetFileName($directory)
+    if (-not $parent) { return $false }
+    return $parent.Equals($Slug, [System.StringComparison]::Ordinal)
+}
+
+function Test-ChromaInvalidThemeError {
+    param($ErrorRecord)
+    # Strict JSON and schema failures are marked. Matching the sentence misses
+    # "Expected true." and "Expected ':' after JSON key", and those then skip
+    # the warning and -Json.
+    if (-not $ErrorRecord -or -not $ErrorRecord.Exception) { return $false }
+    if (Test-ChromaExceptionKind $ErrorRecord.Exception 'StrictJson') { return $true }
+    if (Test-ChromaExceptionKind $ErrorRecord.Exception 'ThemeSchema') { return $true }
+    return $false
+}
+
+function Get-ChromaSkippedThemeLine {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Kind,
+        [AllowEmptyString()][string]$Detail,
+        [AllowEmptyString()][string]$FailedPath
+    )
+    if ($Kind -eq 'read') {
+        if ($FailedPath -and ($FailedPath -cne $Path)) {
+            return ("Skipped theme file '" + $Path + "' because its file '" + $FailedPath + "' couldn't be read.")
+        }
+        return ("Skipped theme file '" + $Path + "' because it couldn't be read.")
+    }
+    if ($Kind -eq 'invalid') {
+        $shown = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Path)
+        return ("Skipped theme file '" + $Path + "' because it isn't a valid theme. For details, run chroma validate '" + $shown + "'.")
+    }
+    return ("Skipped theme file " + $Path + ": " + $Detail)
+}
+
+function Get-ChromaSkippedThemeHostLine {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Kind,
+        [AllowEmptyString()][string]$Detail,
+        [AllowEmptyString()][string]$FailedPath
+    )
+    # -Json uses these same words on one line. The host warning puts the
+    # command on the next line, and both escape the path inside the command.
+    if ($Kind -eq 'invalid') {
+        $shown = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Path)
+        return ("Skipped theme file '" + $Path + "' because it isn't a valid theme. For details, run:`n  chroma validate '" + $shown + "'")
+    }
+    return (Get-ChromaSkippedThemeLine -Path $Path -Kind $Kind -Detail $Detail -FailedPath $FailedPath)
+}
+
+function Write-ChromaSkippedThemeDetail {
+    param([AllowEmptyString()][string]$Detail)
+    if (-not $Detail) { return }
+    if (Test-ChromaVerboseRequested) { Write-Verbose -Message $Detail -Verbose }
+}
+
+function Add-ChromaSkippedThemeFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$FailedPath,
+        [AllowEmptyString()][string]$Detail,
+        [Parameter(Mandatory = $true)][string]$Kind,
+        [switch]$Quiet
+    )
+    $line = Get-ChromaSkippedThemeLine -Path $Path -Kind $Kind -Detail $Detail -FailedPath $FailedPath
+    $hostLine = Get-ChromaSkippedThemeHostLine -Path $Path -Kind $Kind -Detail $Detail -FailedPath $FailedPath
+    # Encoding and missing-asset skips keep the old sentence and stay off the
+    # list that feeds -Json. Read and invalid skips are stored so list and
+    # apply can print the same line once.
+    if ($Kind -eq 'read' -or $Kind -eq 'invalid') {
+        $script:ChromaUnreadableThemeFiles.Add([pscustomobject]@{
+                Path       = $Path
+                FailedPath = $FailedPath
+                Detail     = $Detail
+                Kind       = $Kind
+                Line       = $line
+                HostLine   = $hostLine
+            })
+    }
+    if ($Quiet) { return }
+    Write-Warning $hostLine
+    if ($Kind -eq 'read' -or $Kind -eq 'invalid') {
+        Write-ChromaSkippedThemeDetail $Detail
+    }
 }
 
 function Get-ChromaUnreadableThemeFailure {
     param([Parameter(Mandatory = $true)][string]$Slug)
     foreach ($item in $script:ChromaUnreadableThemeFiles) {
         if ($null -eq $item) { continue }
+        $kind = ''
+        $kindProp = $item.PSObject.Properties['Kind']
+        if ($kindProp) { $kind = [string]$kindProp.Value }
+        if ($kind -and $kind -ne 'read') { continue }
         if (-not (Test-ChromaThemeFileMatchesSlug -Path ([string]$item.Path) -Slug $Slug)) { continue }
         $failedPath = [string]$item.FailedPath
         if (-not $failedPath) { $failedPath = [string]$item.Path }
@@ -138,9 +339,10 @@ function Get-ChromaThemeRecords {
         foreach ($file in $discovered) {
             # A theme or asset that cannot be read is skipped. The other themes
             # still list and apply. Hashing sits in this try so one bad file
-            # does not throw out of the whole catalog. The warning text is the
-            # same sentence the catalog printed before the hash was added.
+            # does not throw out of the whole catalog.
             $failedPath = [string]$file.Path
+            $errorBefore = Get-ChromaErrorReferenceList
+            $framesBefore = Get-ChromaErrorFrameSnapshots
             try {
                 $themeBytes = [System.IO.File]::ReadAllBytes([string]$file.Path)
                 $themeHash = Get-ChromaSha256Bytes -Bytes $themeBytes
@@ -161,15 +363,9 @@ function Get-ChromaThemeRecords {
                 $payloads.Add([pscustomobject]@{ File = $file; Bytes = $themeBytes })
             }
             catch {
+                Remove-ChromaCaughtErrorRecords -ErrorBefore $errorBefore -FramesBefore $framesBefore
                 $failed = $true
-                $script:ChromaUnreadableThemeFiles.Add([pscustomobject]@{
-                        Path       = [string]$file.Path
-                        FailedPath = $failedPath
-                        Detail     = [string]$_.Exception.Message
-                    })
-                if (-not $Quiet) {
-                    Write-Warning ("Skipped theme file " + $file.Path + ": " + $_.Exception.Message)
-                }
+                Add-ChromaSkippedThemeFile -Path ([string]$file.Path) -FailedPath $failedPath -Detail ([string]$_.Exception.Message) -Kind 'read' -Quiet:$Quiet
             }
         }
         $cacheKey = [string]::Join("`n", $keyParts.ToArray())
@@ -180,14 +376,18 @@ function Get-ChromaThemeRecords {
         }
         foreach ($payload in $payloads) {
             $file = $payload.File
+            $errorBefore = Get-ChromaErrorReferenceList
+            $framesBefore = Get-ChromaErrorFrameSnapshots
             try {
                 $doc = Read-ChromaThemeDocument -Path $file.Path -Content $payload.Bytes -RequireAsset
             }
             catch {
+                Remove-ChromaCaughtErrorRecords -ErrorBefore $errorBefore -FramesBefore $framesBefore
                 $failed = $true
-                if (-not $Quiet) {
-                    Write-Warning ("Skipped theme file " + $file.Path + ": " + $_.Exception.Message)
-                }
+                $detail = [string]$_.Exception.Message
+                $kind = 'other'
+                if (Test-ChromaInvalidThemeError $_) { $kind = 'invalid' }
+                Add-ChromaSkippedThemeFile -Path ([string]$file.Path) -FailedPath ([string]$file.Path) -Detail $detail -Kind $kind -Quiet:$Quiet
                 continue
             }
             $record = ConvertTo-ChromaThemeRecord -Document $doc -Source $file.Source -Path $file.Path -Directory $file.Directory
@@ -251,12 +451,17 @@ function Read-ChromaState {
     $path = Get-ChromaStatePath
     if (-not (Test-Path -LiteralPath $path)) { return $null }
     $file = Read-ChromaUtf8File $path
+    $parsed = $null
     try {
-        return (Read-ChromaStrictJson $file.Text)
+        $parsed = Read-ChromaStrictJson $file.Text
     }
     catch {
         Stop-Chroma 3 ("Chroma state file is invalid: " + $path + " " + $_.Exception.Message)
     }
+    if (-not ($parsed -is [System.Collections.IDictionary])) {
+        Stop-Chroma 3 ("Chroma state file is invalid: " + $path)
+    }
+    return $parsed
 }
 
 function Write-ChromaState {

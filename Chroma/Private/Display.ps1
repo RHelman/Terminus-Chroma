@@ -114,7 +114,9 @@ function Get-ChromaActiveSlug {
     if (-not $state) { return '' }
     $slug = Get-ChromaDictValue $state 'activeSlug'
     if (-not $slug) { return '' }
-    return [string]$slug
+    $text = [string]$slug
+    if ($text -notmatch $script:ChromaSlugRegex) { return '' }
+    return $text
 }
 
 function Get-ChromaPreviewTokenHex {
