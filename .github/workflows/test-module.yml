@@ -129,17 +129,26 @@ jobs:
           & .\tests\windows-terminal-detect.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install Pester 5.7.1
+      - name: Use Pester 5
         run: |
           if ($PSVersionTable.PSVersion.Major -lt 6) {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           }
-          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          $installed = @(Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version.Major -eq 5 })
+          if ($installed.Count -gt 0) {
+            $chosen = $installed | Sort-Object Version -Descending | Select-Object -First 1
+            Write-Host ("Using installed Pester " + $chosen.Version)
+          }
+          else {
+            Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+            Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          }
 
       - name: Run Pester
         run: |
-          Import-Module Pester -RequiredVersion 5.7.1
+          $pester = @(Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version.Major -eq 5 } | Sort-Object Version -Descending | Select-Object -First 1)
+          if (-not $pester) { throw 'Pester 5.x is not installed.' }
+          Import-Module Pester -RequiredVersion $pester.Version
           $cfg = New-PesterConfiguration
           $cfg.Run.Path = 'tests/Chroma.Tests.ps1'
           $cfg.Run.Exit = $true

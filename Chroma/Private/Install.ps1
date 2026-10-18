@@ -1038,6 +1038,23 @@ function Get-ChromaUninstallParentProbeFailure {
     return ''
 }
 
+function Get-ChromaRecordedFolderPath {
+    param($State, [string]$StatePath)
+    if ($State) {
+        foreach ($recordedFile in @(Get-ChromaDictValue $State 'files')) {
+            if ($null -eq $recordedFile) { continue }
+            $recordedPath = [string](Get-ChromaDictValue $recordedFile 'path')
+            if ($recordedPath -and (Test-Path -LiteralPath $recordedPath -PathType Container)) {
+                return $recordedPath
+            }
+        }
+    }
+    if ($StatePath -and (Test-Path -LiteralPath $StatePath -PathType Container)) {
+        return $StatePath
+    }
+    return ''
+}
+
 function Get-ChromaUninstallWritableFailure {
     param($State, $ModuleDirs, [string]$StatePath, [string]$LibraryPath, [bool]$RemoveThemes)
     $parentFailure = Get-ChromaUninstallParentProbeFailure -State $State -ModuleDirs $ModuleDirs -StatePath $StatePath
@@ -1286,6 +1303,11 @@ function Uninstall-ChromaModule {
         }
         $plan.Add('Remove ' + $moduleDir)
     }
+    # A recorded settings file that is a folder fails before -WhatIf prints a plan.
+    $recordedFolder = Get-ChromaRecordedFolderPath -State $state -StatePath $statePath
+    if ($recordedFolder) {
+        Stop-Chroma 3 ("Can't read '" + $recordedFolder + "' because it's a folder, not a file.")
+    }
     if (-not $PSCmdlet.ShouldProcess('Chroma', 'Uninstall')) {
         $global:LASTEXITCODE = 0
         if ($Json) {
@@ -1306,6 +1328,10 @@ function Uninstall-ChromaModule {
     }
     $blocked = Get-ChromaUninstallWritableFailure -State $state -ModuleDirs $moduleDirs -StatePath $statePath -LibraryPath $libraryPath -RemoveThemes ([bool]$RemoveThemes)
     if ($blocked) {
+        $blockedFolder = Get-ChromaRecordedFolderPath -State $state -StatePath $statePath
+        if ($blockedFolder -and (Test-ChromaSameSettingsPath $blockedFolder $blocked)) {
+            Stop-Chroma 3 ("Can't read '" + $blocked + "' because it's a folder, not a file.")
+        }
         Stop-Chroma 3 ("Could not uninstall because '" + $blocked + "' cannot be written. Chroma was left in place.")
     }
     $stamps = @{}
@@ -1318,7 +1344,7 @@ function Uninstall-ChromaModule {
     }
     if ($hasApply) {
         try {
-            Restore-ChromaTheme -Confirm:$false -SuppressModuleWarning | Out-Null
+            $null = Restore-ChromaTheme -Confirm:$false -SuppressModuleWarning -GoneSettingsAction uninstall
         }
         catch {
             $changed = @(Get-ChromaUninstallDoneLines -Stamps $stamps -ProfilePaths $profilePaths)

@@ -11,13 +11,21 @@ function Get-ChromaThemeFilesIn {
             }
             if (-not $preferred -and $files.Count -gt 0) { $preferred = $files[0] }
             if ($preferred) {
-                $found += [pscustomobject]@{ Source = $Source; Path = $preferred.FullName; Directory = $dir.FullName }
+                $found += [pscustomobject]@{
+                    Source    = $Source
+                    Path      = $preferred.FullName
+                    Directory = $dir.FullName
+                }
             }
         }
         return $found
     }
     foreach ($file in @(Get-ChildItem -LiteralPath $Root -File -Filter '*.tctheme.json' -ErrorAction SilentlyContinue)) {
-        $found += [pscustomobject]@{ Source = $Source; Path = $file.FullName; Directory = $Root }
+        $found += [pscustomobject]@{
+            Source    = $Source
+            Path      = $file.FullName
+            Directory = $Root
+        }
     }
     return $found
 }
@@ -68,8 +76,52 @@ function ConvertTo-ChromaThemeRecord {
     return $record
 }
 
+$script:ChromaThemeRecordCacheKey = $null
+$script:ChromaThemeRecordCache = $null
+$script:ChromaUnreadableThemeFiles = @()
+# One chroma command may look the catalog up more than once. The first lookup
+# hashes each theme and asset. Later lookups in that same command reuse the
+# result, including a catalog that skipped an unreadable file. Calls from
+# outside chroma still hash, so a direct read sees a new CHROMA_THEMES_PATH.
+$script:ChromaCatalogStamp = 0
+$script:ChromaCatalogDepth = 0
+$script:ChromaCatalogCommandResult = $null
+$script:ChromaCatalogCommandStamp = -1
+
+function Test-ChromaThemeFileMatchesSlug {
+    param([AllowNull()][string]$Path, [AllowNull()][string]$Slug)
+    if (-not $Path -or -not $Slug) { return $false }
+    $name = [System.IO.Path]::GetFileName($Path)
+    return $name.Equals($Slug + '.tctheme.json', [System.StringComparison]::Ordinal)
+}
+
+function Get-ChromaUnreadableThemeFailure {
+    param([Parameter(Mandatory = $true)][string]$Slug)
+    foreach ($item in $script:ChromaUnreadableThemeFiles) {
+        if ($null -eq $item) { continue }
+        if (-not (Test-ChromaThemeFileMatchesSlug -Path ([string]$item.Path) -Slug $Slug)) { continue }
+        $failedPath = [string]$item.FailedPath
+        if (-not $failedPath) { $failedPath = [string]$item.Path }
+        $ex = New-Object System.Exception ([string]$item.Detail)
+        return (Get-ChromaFileAccessMessage -Action 'read' -Path $failedPath -Exception $ex)
+    }
+    return $null
+}
+
+function Save-ChromaCatalogCommandResult {
+    param($Records)
+    if ($script:ChromaCatalogDepth -le 0) { return }
+    $script:ChromaCatalogCommandStamp = $script:ChromaCatalogStamp
+    $script:ChromaCatalogCommandResult = @($Records)
+}
+
 function Get-ChromaThemeRecords {
     param([switch]$Quiet)
+    # Reuse this command's catalog before clearing the unreadable-file list.
+    # A second lookup must not hash again or drop the warning detail.
+    if ($script:ChromaCatalogDepth -gt 0 -and $script:ChromaCatalogCommandStamp -eq $script:ChromaCatalogStamp -and $null -ne $script:ChromaCatalogCommandResult) {
+        return @($script:ChromaCatalogCommandResult)
+    }
     # A skipped file calls Stop-Chroma before the catch. That must not leak
     # into the command that is only looking up a tone or a suggestion.
     $exitVariable = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
@@ -77,12 +129,62 @@ function Get-ChromaThemeRecords {
     $savedExit = $null
     if ($hadExit) { $savedExit = $exitVariable.Value }
     $map = New-Object System.Collections.Specialized.OrderedDictionary
+    $failed = $false
+    $script:ChromaUnreadableThemeFiles = New-Object System.Collections.Generic.List[object]
     try {
-        foreach ($file in @(Get-ChromaDiscoverableFiles)) {
+        $discovered = @(Get-ChromaDiscoverableFiles)
+        $keyParts = New-Object System.Collections.Generic.List[string]
+        $payloads = New-Object System.Collections.Generic.List[object]
+        foreach ($file in $discovered) {
+            # A theme or asset that cannot be read is skipped. The other themes
+            # still list and apply. Hashing sits in this try so one bad file
+            # does not throw out of the whole catalog. The warning text is the
+            # same sentence the catalog printed before the hash was added.
+            $failedPath = [string]$file.Path
             try {
-                $doc = Read-ChromaThemeDocument -Path $file.Path -RequireAsset
+                $themeBytes = [System.IO.File]::ReadAllBytes([string]$file.Path)
+                $themeHash = Get-ChromaSha256Bytes -Bytes $themeBytes
+                $keyParts.Add([string]$file.Source + '|' + [string]$file.Path + '|' + $themeHash)
+                $assetDir = ''
+                if ($file.PSObject.Properties['Directory']) { $assetDir = [string]$file.Directory }
+                if ($assetDir) { $assetDir = Join-Path $assetDir 'assets' }
+                if ($assetDir -and (Test-Path -LiteralPath $assetDir -PathType Container)) {
+                    $assets = @(Get-ChildItem -LiteralPath $assetDir -Recurse -File -ErrorAction SilentlyContinue | Sort-Object -Property FullName)
+                    foreach ($asset in $assets) {
+                        if ($null -eq $asset) { continue }
+                        $failedPath = [string]$asset.FullName
+                        $assetBytes = [System.IO.File]::ReadAllBytes($asset.FullName)
+                        $assetHash = Get-ChromaSha256Bytes -Bytes $assetBytes
+                        $keyParts.Add([string]$file.Source + '|' + [string]$asset.FullName + '|' + $assetHash)
+                    }
+                }
+                $payloads.Add([pscustomobject]@{ File = $file; Bytes = $themeBytes })
             }
             catch {
+                $failed = $true
+                $script:ChromaUnreadableThemeFiles.Add([pscustomobject]@{
+                        Path       = [string]$file.Path
+                        FailedPath = $failedPath
+                        Detail     = [string]$_.Exception.Message
+                    })
+                if (-not $Quiet) {
+                    Write-Warning ("Skipped theme file " + $file.Path + ": " + $_.Exception.Message)
+                }
+            }
+        }
+        $cacheKey = [string]::Join("`n", $keyParts.ToArray())
+        if ($script:ChromaThemeRecordCacheKey -eq $cacheKey -and $null -ne $script:ChromaThemeRecordCache) {
+            $cached = @($script:ChromaThemeRecordCache)
+            Save-ChromaCatalogCommandResult $cached
+            return $cached
+        }
+        foreach ($payload in $payloads) {
+            $file = $payload.File
+            try {
+                $doc = Read-ChromaThemeDocument -Path $file.Path -Content $payload.Bytes -RequireAsset
+            }
+            catch {
+                $failed = $true
                 if (-not $Quiet) {
                     Write-Warning ("Skipped theme file " + $file.Path + ": " + $_.Exception.Message)
                 }
@@ -97,7 +199,7 @@ function Get-ChromaThemeRecords {
             }
         }
         $records = @($map.Values)
-        return @(
+        $sorted = @(
             $records | Sort-Object @{ Expression = {
                     if ($_.Tone -ceq 'dark') { 0 }
                     elseif ($_.Tone -ceq 'light') { 1 }
@@ -105,6 +207,15 @@ function Get-ChromaThemeRecords {
                 }
             }, @{ Expression = { $_.Slug } }
         )
+        # Reuse the parsed themes until a theme file or one of its assets changes.
+        # The key is a SHA256 of those bytes, so a rewrite that keeps the same
+        # length and timestamp still misses.
+        if (-not $failed) {
+            $script:ChromaThemeRecordCacheKey = $cacheKey
+            $script:ChromaThemeRecordCache = $sorted
+        }
+        Save-ChromaCatalogCommandResult $sorted
+        return $sorted
     }
     finally {
         if ($hadExit) {

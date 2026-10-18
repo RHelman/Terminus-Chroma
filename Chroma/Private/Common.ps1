@@ -573,6 +573,18 @@ function Get-ChromaSha256Text {
     }
 }
 
+function Get-ChromaSha256Bytes {
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][byte[]]$Bytes)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($Bytes)
+        return ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
 function Get-ChromaFileAccessMessage {
     param(
         [Parameter(Mandatory = $true)][string]$Action,
@@ -592,6 +604,10 @@ function Read-ChromaUtf8File {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) {
         Stop-Chroma 3 "File not found: $Path"
+    }
+    # A directory passes Test-Path. ReadAllBytes then reports access denied.
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        Stop-Chroma 3 ("Can't read '" + $Path + "' because it's a folder, not a file.")
     }
     try {
         $bytes = [System.IO.File]::ReadAllBytes($Path)
