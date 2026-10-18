@@ -6,8 +6,9 @@ function ConvertTo-ChromaResultJson {
 }
 
 function Write-ChromaFailure {
-    param([int]$Code, [string]$Message, [object[]]$Errors, [switch]$Json, [switch]$Valid, [string[]]$Warnings)
+    param([int]$Code, [string]$Message, [object[]]$Errors, [switch]$Json, [switch]$Valid, [string[]]$Warnings, $Exception)
     $global:LASTEXITCODE = $Code
+    $script:ChromaKeepExitCode = $true
     if ($Json) {
         # Same rule as Write-ChromaCliError: one chroma: prefix, and only when
         # the message does not already start with it.
@@ -39,7 +40,7 @@ function Write-ChromaFailure {
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
-    Stop-Chroma -Code $Code -Message $Message -Errors $Errors
+    Stop-Chroma -Code $Code -Message $Message -Errors $Errors -Exception $Exception
 }
 
 function Get-ChromaTheme {
@@ -49,6 +50,8 @@ function Get-ChromaTheme {
     #>
     [CmdletBinding()]
     param([switch]$Json)
+    $script:ChromaKeepExitCode = $false
+    $global:LASTEXITCODE = 0
     Enter-ChromaErrorCall -Cmdlet $PSCmdlet
     try {
     $records = @(Get-ChromaThemeRecords)
@@ -84,6 +87,9 @@ function Get-ChromaTheme {
             }
             $skipWarnings.Add($skipLine)
         }
+        if ($themes.Count -eq 0) {
+            $skipWarnings.Add((Get-ChromaEmptyThemeListMessage))
+        }
         if ($skipWarnings.Count -gt 0) {
             $payload.Add('warnings', @($skipWarnings.ToArray()))
         }
@@ -101,6 +107,7 @@ function Get-ChromaTheme {
 
 # Sentences for chroma current.
 $script:ChromaCurrentNoTheme = 'No Chroma theme is applied. Run chroma list to pick one.'
+$script:ChromaDesktopPromptHint = "Windows PowerShell 5.1 tabs won't get this theme's prompt colors until you run chroma install."
 $script:ChromaCurrentNotFoundSuffix = ' (its theme file is no longer installed)'
 $script:ChromaCurrentUnreadableSuffix = " (its theme file couldn't be read)"
 $script:ChromaCurrentInvalidSuffix = " (its theme file isn't a valid theme)"
@@ -133,6 +140,8 @@ function Get-ChromaCurrentTheme {
     #>
     [CmdletBinding()]
     param([switch]$Json)
+    $script:ChromaKeepExitCode = $false
+    $global:LASTEXITCODE = 0
     # A missing state file is no theme. A theme file that cannot be read, or
     # that is not a valid theme, names that fact and leaves the raw detail for
     # -Verbose. The name and tone stay empty.
@@ -141,7 +150,8 @@ function Get-ChromaCurrentTheme {
         $state = Read-ChromaState
     }
     catch {
-        Stop-Chroma 3 (Get-ChromaCurrentStateMessage -Path (Get-ChromaStatePath))
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+        Stop-Chroma 3 (Get-ChromaCurrentStateMessage -Path (Get-ChromaStatePath)) -Exception $_.Exception
     }
     $slug = ''
     if ($state -and ($state -is [System.Collections.IDictionary]) -and $state.Contains('activeSlug')) {
@@ -179,13 +189,7 @@ function Get-ChromaCurrentTheme {
             $kind = [string]$found.Kind
             if ($kind -eq 'invalid') { $broken = 'invalid' }
             else { $broken = 'read' }
-            $warningKind = $kind
-            # A BOM, UTF-16, or any other encoding skip is not a raw parser
-            # sentence. The -Json warning uses the quoted couldn't-be-read line.
-            if ($warningKind -ne 'invalid' -and $warningKind -ne 'read') {
-                $warningKind = 'read'
-            }
-            $brokenWarning = Get-ChromaSkippedThemeLine -Path ([string]$found.Path) -Kind $warningKind -Detail ([string]$found.Message) -FailedPath ([string]$found.FailedPath)
+            $brokenWarning = Get-ChromaSkippedThemeLine -Path ([string]$found.Path) -Kind $kind -Detail ([string]$found.Message) -FailedPath ([string]$found.FailedPath)
             $brokenDetail = [string]$found.Detail
         }
         else {
@@ -196,6 +200,8 @@ function Get-ChromaCurrentTheme {
     $global:LASTEXITCODE = 0
     $line = Format-ChromaCurrentText -Slug $slug -Name ([string]$name) -Tone ([string]$tone) -Missing:$missing -Broken $broken
     if ($brokenDetail) { Write-ChromaSkippedThemeDetail $brokenDetail }
+    $versionNote = Get-ChromaEditionVersionMismatchMessage
+    if ($versionNote) { Write-ChromaSkippedThemeDetail $versionNote }
     if ($Json) {
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
         $payload.Add('ok', $true)
@@ -209,8 +215,11 @@ function Get-ChromaCurrentTheme {
             $payload.Add('name', $null)
             $payload.Add('tone', $null)
         }
-        if ($missing) { $payload.Add('warnings', @($line)) }
-        elseif ($broken) { $payload.Add('warnings', @($brokenWarning)) }
+        $warningList = New-Object System.Collections.Generic.List[string]
+        if ($missing) { $warningList.Add($line) }
+        elseif ($broken) { $warningList.Add($brokenWarning) }
+        if ($versionNote) { $warningList.Add($versionNote) }
+        if ($warningList.Count -gt 0) { $payload.Add('warnings', @($warningList.ToArray())) }
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
@@ -230,6 +239,11 @@ function Show-ChromaTheme {
     )
     $record = Resolve-ChromaThemeRecord -Slug $Slug
     if (-not $record) {
+        $unreadableTheme = Get-ChromaUnreadableThemeFailure -Slug $Slug
+        if ($unreadableTheme) {
+            Write-ChromaFailure -Code 3 -Message ([string]$unreadableTheme.Message) -Json:$Json -Exception $unreadableTheme.Exception
+            return
+        }
         Write-ChromaFailure -Code 1 -Message "Theme '$Slug' was not found." -Json:$Json
         return
     }
@@ -301,6 +315,26 @@ function Show-ChromaTheme {
     $global:LASTEXITCODE = 0
 }
 
+function Assert-ChromaImportStageClear {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Slug
+    )
+    # -Force would hide a directory that is already there. A dangling link
+    # fails Test-Path, so Get-Item -Force is what counts as existing.
+    $occupied = $false
+    try {
+        $null = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        $occupied = $true
+    }
+    catch { $occupied = $false }
+    if ($occupied) {
+        $message = "Couldn't import '" + $Slug + "' because '" + $Path + "' already exists. No changes were written."
+        $occupiedEx = New-Object System.ArgumentException $message, 'path'
+        Stop-Chroma 3 $message -Exception $occupiedEx
+    }
+}
+
 function Import-ChromaTheme {
     <#
     .SYNOPSIS
@@ -324,12 +358,20 @@ function Import-ChromaTheme {
     catch {
         $code = Get-ChromaErrorCode $_
         $details = Get-ChromaErrorDetails $_
-        Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json:$Json -Valid:($code -eq 2)
+        Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json:$Json -Valid:($code -eq 2) -Exception $_.Exception
         return
     }
     $slug = [string](Get-ChromaDictValue (Get-ChromaDictValue $doc 'metadata') 'slug')
-    $destDir = Join-Path (Get-ChromaLibraryPath) $slug
-    $destFile = Join-Path $destDir ($slug + '.tctheme.json')
+    # Directory.CreateDirectory resolves a relative path against the process
+    # directory. Turn a PowerShell-relative library path into a full provider
+    # path first, then normalize it. An absolute path is left as that path.
+    $library = Get-ChromaLibraryPath
+    if (-not [System.IO.Path]::IsPathRooted($library)) {
+        $library = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($library)
+    }
+    $library = [System.IO.Path]::GetFullPath($library)
+    $destDir = [System.IO.Path]::Combine($library, $slug)
+    $destFile = [System.IO.Path]::Combine($destDir, ($slug + '.tctheme.json'))
     $exists = Test-Path -LiteralPath $destDir
     if ($exists -and -not $Force) {
         Write-ChromaFailure -Code 1 -Message "Theme '$slug' is already installed. Use -Force to replace it." -Json:$Json
@@ -359,29 +401,102 @@ function Import-ChromaTheme {
         return
     }
     $backup = $null
-    if ($exists) {
-        if (Test-Path -LiteralPath $destFile) { $backup = Backup-ChromaFile $destFile }
-        Remove-Item -LiteralPath $destDir -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
-    $themeText = ConvertTo-ChromaJsonText -Value $doc -Pretty
-    if (-not $themeText.EndsWith("`n")) { $themeText += "`n" }
-    Write-ChromaUtf8File -Path $destFile -Text $themeText -Bom $false
-    $sourceAssets = Join-Path (Split-Path -Parent $full) 'assets'
-    if (Test-Path -LiteralPath $sourceAssets) {
-        $destAssets = Join-Path $destDir 'assets'
-        New-Item -ItemType Directory -Path $destAssets -Force | Out-Null
-        $seen = @{}
-        foreach ($file in @(Get-ChildItem -LiteralPath $sourceAssets -File)) {
-            $name = $file.BaseName + $file.Extension.ToLowerInvariant()
-            if ($seen.ContainsKey($name)) {
-                Stop-Chroma 2 "Asset names collide after normalizing extensions: $name"
+    # Tests pin this so a pre-existing stage or aside path can be planted.
+    # Import leaves it alone. An empty value keeps the random name.
+    $token = [guid]::NewGuid().ToString('n')
+    if ($script:ChromaImportNameToken) { $token = [string]$script:ChromaImportNameToken }
+    $stageName = '.' + $slug + '.staging-' + $token
+    $asideName = '.' + $slug + '.aside-' + $token
+    $stage = [System.IO.Path]::Combine($library, $stageName)
+    $aside = [System.IO.Path]::Combine($library, $asideName)
+    $displaced = $false
+    $swapped = $false
+    $restored = $false
+    $restoreFailed = $false
+    $createdStage = $false
+    $createdAside = $false
+    $cleanupWarning = ''
+    try {
+        if (-not [System.IO.Directory]::Exists($library)) {
+            $null = [System.IO.Directory]::CreateDirectory($library)
+        }
+        Assert-ChromaImportStageClear -Path $stage -Slug $slug
+        if ($exists -and (Test-Path -LiteralPath $destFile)) { $backup = Backup-ChromaFile $destFile }
+        # New-Item -Path treats *, ?, and [ as wildcards, so a library path
+        # like "Sam [Work]" would create the stage beside the library.
+        $null = [System.IO.Directory]::CreateDirectory($stage)
+        $createdStage = $true
+        $themeText = ConvertTo-ChromaJsonText -Value $doc -Pretty
+        if (-not $themeText.EndsWith("`n")) { $themeText += "`n" }
+        $stageFile = [System.IO.Path]::Combine($stage, ($slug + '.tctheme.json'))
+        Write-ChromaUtf8File -Path $stageFile -Text $themeText -Bom $false
+        $sourceAssets = Join-Path (Split-Path -Parent $full) 'assets'
+        if (Test-Path -LiteralPath $sourceAssets) {
+            $destAssets = [System.IO.Path]::Combine($stage, 'assets')
+            $null = [System.IO.Directory]::CreateDirectory($destAssets)
+            $seen = @{}
+            foreach ($file in @(Get-ChildItem -LiteralPath $sourceAssets -File -ErrorAction Stop)) {
+                $name = $file.BaseName + $file.Extension.ToLowerInvariant()
+                if ($seen.ContainsKey($name)) {
+                    Stop-Chroma 2 "Asset names collide after normalizing extensions: $name"
+                }
+                $seen[$name] = $true
+                Copy-Item -LiteralPath $file.FullName -Destination ([System.IO.Path]::Combine($destAssets, $name)) -ErrorAction Stop
             }
-            $seen[$name] = $true
-            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $destAssets $name)
+        }
+        if ($exists -and (Test-Path -LiteralPath $destDir)) {
+            Rename-Item -LiteralPath $destDir -NewName $asideName -ErrorAction Stop
+            $displaced = $true
+            $createdAside = $true
+        }
+        Rename-Item -LiteralPath $stage -NewName $slug -ErrorAction Stop
+        $swapped = $true
+        if ($createdAside -and (Test-Path -LiteralPath $aside)) {
+            Remove-Item -LiteralPath $aside -Recurse -Force -ErrorAction Stop
+        }
+    }
+    catch {
+        $already = $_.Exception
+        # The swap flag, not the step that threw, picks the outcome. Once the
+        # staged copy is in place, keep it. A failed delete of the old copy
+        # is a warning and exit 0.
+        if ($swapped) {
+            $cleanupWarning = "Imported " + $slug + ", but couldn't delete the old copy in '" + $aside + "'. You can delete that folder."
+        }
+        else {
+            if ($displaced -and -not (Test-Path -LiteralPath $destDir) -and (Test-Path -LiteralPath $aside)) {
+                try {
+                    Rename-Item -LiteralPath $aside -NewName $slug -ErrorAction Stop
+                    $restored = $true
+                }
+                catch {
+                    $restored = $false
+                    $restoreFailed = $true
+                }
+            }
+            elseif (-not $displaced) { $restored = $true }
+            # Only a folder this run created may be removed. A refused
+            # pre-existing stage or aside path stays byte for byte.
+            if ($createdStage -and (Test-Path -LiteralPath $stage)) {
+                Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if ($restoreFailed) {
+                Stop-Chroma 3 ("Couldn't replace theme '" + $slug + "' or put the old copy back. The old copy is in '" + $aside + "'. To get it back, rename that folder to '" + $slug + "'.") -Exception $already
+            }
+            if ($already -and $already.Data -and $already.Data.Contains('ChromaExitCode')) { throw }
+            Set-ChromaExceptionOp -Exception $already -Op 'write'
+            # Nothing removed, or the old copy put back, is unchanged.
+            $unchanged = (-not $displaced) -or $restored
+            if ($unchanged) {
+                Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $destDir -Exception $already) -Exception $already
+            }
+            $because = 'the file could not be accessed'
+            if (Test-ChromaAccessDeniedException $already) { $because = 'access was denied' }
+            Stop-Chroma 3 ("Could not write '" + $destDir + "' because " + $because + ".") -Exception $already
         }
     }
     $global:LASTEXITCODE = 0
+    if ($cleanupWarning) { Write-ChromaHostMessage -Warning -Message $cleanupWarning -Literal }
     if ($Json) {
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
         $payload.Add('ok', $true)
@@ -390,10 +505,33 @@ function Import-ChromaTheme {
         $payload.Add('slug', $slug)
         $payload.Add('destination', $destDir)
         if ($backup) { $payload.Add('backup', $backup) }
+        if ($cleanupWarning) { $payload.Add('warnings', @($cleanupWarning)) }
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
     Write-Output ("Imported " + $slug + " to " + $destDir)
+}
+
+function Get-ChromaUndoFailureCategory {
+    param($Failure)
+    # The operation flag decides read versus write for I/O exceptions.
+    # Access and argument exceptions have their own categories. The message
+    # text and the settings path do not.
+    $typeName = ''
+    $kind = ''
+    $op = ''
+    if ($Failure) {
+        $typeProp = $Failure.PSObject.Properties['ExceptionType']
+        if ($typeProp) { $typeName = [string]$typeProp.Value }
+        $kindProp = $Failure.PSObject.Properties['ExceptionKind']
+        if ($kindProp) { $kind = [string]$kindProp.Value }
+        $opProp = $Failure.PSObject.Properties['ChromaOp']
+        if ($opProp -and $null -ne $opProp.Value) { $op = [string]$opProp.Value }
+    }
+    if (-not $typeName -and $kind -ne 'StrictJson' -and $kind -ne 'ThemeSchema') {
+        return [System.Management.Automation.ErrorCategory]::WriteError
+    }
+    return (Get-ChromaCategoryFromTypeName -TypeName $typeName -Op $op -Kind $kind)
 }
 
 function Write-ChromaUndoEntryFailures {
@@ -459,6 +597,7 @@ function Write-ChromaUndoEntryFailures {
         return
     }
     $global:LASTEXITCODE = 3
+    $script:ChromaKeepExitCode = $true
     if ($script:ChromaInsideCli) {
         # The wrapper keeps every line in one record and then drops that
         # record from $Error. -ErrorVariable still has it.
@@ -485,15 +624,7 @@ function Write-ChromaUndoEntryFailures {
     if ($entryType -eq 'scheme') { $errorId = 'ChromaSchemeRestoreFailed' }
     elseif ($entryType -eq 'windowTheme') { $errorId = 'ChromaWindowThemeRestoreFailed' }
     elseif ($RetryCommand -eq 'apply') { $errorId = 'ChromaTabUpdateFailed' }
-    $detail = ''
-    $detailProp = $firstFailure.PSObject.Properties['Detail']
-    if ($detailProp) { $detail = [string]$detailProp.Value }
-    if ($detail -match 'access was denied' -or $detail -match 'Access to the path' -or $detail -match 'could not be read' -or $detail -match 'Could not read' -or $detail -match "Can't read") {
-        $category = [System.Management.Automation.ErrorCategory]::ReadError
-    }
-    elseif ($detail -match 'JSON' -or $detail -match 'parse' -or $detail -match 'not valid') {
-        $category = [System.Management.Automation.ErrorCategory]::InvalidData
-    }
+    $category = Get-ChromaUndoFailureCategory $firstFailure
     $pathProp = $firstFailure.PSObject.Properties['SettingsPath']
     if ($pathProp -and $pathProp.Value) { $target = [string]$pathProp.Value }
     if ($script:ChromaDirectCallDepth -gt 1) {
@@ -559,9 +690,9 @@ function Set-ChromaTheme {
     # Quiet here so a theme that cannot be read does not warn before apply
     # decides whether that theme is the one being requested.
     $loadedThemes = @(Get-ChromaThemeRecords -Quiet)
-    $unreadableMessage = Get-ChromaUnreadableThemeFailure -Slug $Slug
-    if ($unreadableMessage) {
-        Stop-Chroma 3 $unreadableMessage
+    $unreadableTheme = Get-ChromaUnreadableThemeFailure -Slug $Slug
+    if ($unreadableTheme) {
+        Stop-Chroma 3 ([string]$unreadableTheme.Message) -Exception $unreadableTheme.Exception
     }
     $skippedThemeWarnings = New-Object System.Collections.Generic.List[string]
     foreach ($skippedTheme in $script:ChromaUnreadableThemeFiles) {
@@ -581,7 +712,7 @@ function Set-ChromaTheme {
         $kind = ''
         $kindProp = $skippedTheme.PSObject.Properties['Kind']
         if ($kindProp) { $kind = [string]$kindProp.Value }
-        if ($kind -eq 'read' -or $kind -eq 'invalid') {
+        if ($kind -eq 'read' -or $kind -eq 'invalid' -or $kind -eq 'encoding' -or $kind -eq 'other') {
             Write-ChromaSkippedThemeDetail ([string]$skippedTheme.Detail)
         }
     }
@@ -596,12 +727,16 @@ function Set-ChromaTheme {
     }
     $settingsPaths = @(Get-ChromaSettingsPaths)
     if ($settingsPaths.Count -eq 0) {
-        Write-ChromaFailure -Code 3 -Message 'Windows Terminal settings.json was not found. No changes were written.' -Json:$Json
+        $missingSettings = New-Object System.IO.FileNotFoundException 'Windows Terminal settings.json was not found. No changes were written.'
+        Set-ChromaExceptionOp -Exception $missingSettings -Op 'read'
+        Write-ChromaFailure -Code 3 -Message 'Windows Terminal settings.json was not found. No changes were written.' -Json:$Json -Exception $missingSettings
         return
     }
     foreach ($settingsPath in $settingsPaths) {
         if (-not (Test-Path -LiteralPath $settingsPath)) {
-            Write-ChromaFailure -Code 3 -Message "Could not read settings.json: $settingsPath" -Json:$Json
+            $missingSettings = New-Object System.IO.FileNotFoundException ("Could not read settings.json: " + $settingsPath), $settingsPath
+            Set-ChromaExceptionOp -Exception $missingSettings -Op 'read'
+            Write-ChromaFailure -Code 3 -Message "Could not read settings.json: $settingsPath" -Json:$Json -Exception $missingSettings
             return
         }
     }
@@ -609,7 +744,8 @@ function Set-ChromaTheme {
     $statePath = Get-ChromaStatePath
     if (Test-Path -LiteralPath $statePath) {
         try { $state = Read-ChromaState } catch {
-            Write-ChromaFailure -Code 3 -Message $_.Exception.Message -Json:$Json
+            Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+            Write-ChromaFailure -Code 3 -Message $_.Exception.Message -Json:$Json -Exception $_.Exception
             return
         }
     }
@@ -622,7 +758,9 @@ function Set-ChromaTheme {
             if ([string](Get-ChromaDictValue $recordedFile 'kind') -ne 'settings') { continue }
             $recordedPath = [string](Get-ChromaDictValue $recordedFile 'path')
             if ($recordedPath -and (Test-Path -LiteralPath $recordedPath -PathType Container)) {
-                Write-ChromaFailure -Code 3 -Message ("Can't read '" + $recordedPath + "' because it's a folder, not a file.") -Json:$Json
+                $folderEx = New-Object System.IO.IOException ("Can't read '" + $recordedPath + "' because it's a folder, not a file.")
+                Set-ChromaExceptionOp -Exception $folderEx -Op 'read'
+                Write-ChromaFailure -Code 3 -Message ("Can't read '" + $recordedPath + "' because it's a folder, not a file.") -Json:$Json -Exception $folderEx
                 return
             }
         }
@@ -725,7 +863,7 @@ function Set-ChromaTheme {
                 $parsed = Read-ChromaJsonCDocument $baseline
             }
             catch {
-                Stop-Chroma 3 ("Could not parse settings.json: " + $_.Exception.Message)
+                Stop-Chroma 3 ("Could not parse settings.json: " + $_.Exception.Message) -Exception $_.Exception -Kind StrictJson
             }
             if ($needsKnownProfiles) {
                 foreach ($knownProfile in @(Get-ChromaSettingsProfiles $parsed.Root)) {
@@ -752,7 +890,7 @@ function Set-ChromaTheme {
                 $code = 3
                 $message = Get-ChromaFileAccessMessage -Action 'read' -Path $settingsPath -Exception $_.Exception
             }
-            Write-ChromaFailure -Code $code -Message $message -Json:$Json
+            Write-ChromaFailure -Code $code -Message $message -Json:$Json -Exception $_.Exception
             return
         }
     }
@@ -865,9 +1003,10 @@ function Set-ChromaTheme {
             if ($_.Exception -and $_.Exception.Data -and $_.Exception.Data.Contains('ChromaExitCode')) { $isChroma = $true }
             if (-not $isChroma) {
                 $code = 3
+                Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
                 $message = Get-ChromaFileAccessMessage -Action 'read' -Path $settingsPath -Exception $_.Exception
             }
-            Write-ChromaFailure -Code $code -Message $message -Json:$Json
+            Write-ChromaFailure -Code $code -Message $message -Json:$Json -Exception $_.Exception
             return
         }
     }
@@ -1051,6 +1190,21 @@ function Set-ChromaTheme {
         # Record the line just written, including a migrated replacement of an older marked line.
         $file.Add('line', $profilePlan.Line)
         $file.Add('existed', [bool]$profilePlan.Existed)
+        # A theme switch sees the profile Chroma created last time, so the file
+        # exists now. Keep the creation record so undo can still delete it.
+        $carryCreated = -not [bool]$profilePlan.Existed
+        if (-not $carryCreated -and $state) {
+            foreach ($oldFile in @(Get-ChromaDictValue $state 'files')) {
+                if ($null -eq $oldFile) { continue }
+                if ([string](Get-ChromaDictValue $oldFile 'kind') -ne 'profile') { continue }
+                $oldPath = [string](Get-ChromaDictValue $oldFile 'path')
+                if (-not (Test-ChromaSameSettingsPath $oldPath ([string]$profilePlan.Path))) { continue }
+                $oldCreated = Get-ChromaDictValue $oldFile 'created'
+                if ($null -ne $oldCreated -and [bool]$oldCreated) { $carryCreated = $true }
+                break
+            }
+        }
+        if ($carryCreated) { $file.Add('created', $true) }
         $files.Add($file)
     }
     # Keep the first pre-Chroma PSReadLine snapshot across later applies.
@@ -1069,6 +1223,22 @@ function Set-ChromaTheme {
     if ($snapshot) { $newState.Add('psReadLinePrevious', $snapshot) } else { $newState.Add('psReadLinePrevious', $null) }
     if ($stylePlan.Previous) { $newState.Add('psStylePrevious', $stylePlan.Previous) } else { $newState.Add('psStylePrevious', $null) }
     if ($stylePlan.Applied) { $newState.Add('psStyleApplied', $stylePlan.Applied) } else { $newState.Add('psStyleApplied', $null) }
+    $hintAlready = $false
+    if ($state) {
+        $rawHint = Get-ChromaDictValue $state 'desktopPromptHintShown'
+        if ($null -ne $rawHint -and [bool]$rawHint) { $hintAlready = $true }
+    }
+    $wroteDesktop = $false
+    foreach ($profilePlan in $profilePlans) {
+        if ([string]$profilePlan.Edition -eq 'Desktop') { $wroteDesktop = $true }
+    }
+    $desktopHint = ''
+    if ($wroteDesktop -and -not $hintAlready -and -not (Test-ChromaDesktopCanLoadByName)) {
+        $desktopHint = $script:ChromaDesktopPromptHint
+    }
+    $showDesktopHint = $false
+    if ($desktopHint) { $showDesktopHint = $true }
+    $newState.Add('desktopPromptHintShown', [bool]($hintAlready -or $showDesktopHint))
     $previousState = $null
     if (Test-Path -LiteralPath $statePath) {
         $previousState = Read-ChromaUtf8File $statePath
@@ -1081,7 +1251,8 @@ function Set-ChromaTheme {
         if ($message -notmatch 'No changes were written') {
             $message = Get-ChromaFileAccessMessage -Action 'write' -Path $statePath -Exception $_.Exception
         }
-        Write-ChromaFailure -Code 3 -Message $message -Json:$Json
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+        Write-ChromaFailure -Code 3 -Message $message -Json:$Json -Exception $_.Exception
         return
     }
     $imageCopies = New-Object System.Collections.Generic.List[psobject]
@@ -1116,6 +1287,7 @@ function Set-ChromaTheme {
             }
             Write-ChromaUtf8File -Path $profilePlan.Path -Text $profilePlan.NewText -Bom ([bool]$profilePlan.Bom)
         }
+        Update-ChromaCreatedProfileStamps -State $newState
     }
     catch {
         foreach ($plan in $plans) {
@@ -1169,7 +1341,7 @@ function Set-ChromaTheme {
         if ($message -notmatch 'No changes were written' -and $message -notmatch 'unable to read it') {
             $message = 'Could not write the theme because a file could not be updated. No changes were written.'
         }
-        Write-ChromaFailure -Code 3 -Message $message -Json:$Json
+        Write-ChromaFailure -Code 3 -Message $message -Json:$Json -Exception $caughtFailure.Exception
         return
     }
     try {
@@ -1210,13 +1382,19 @@ function Set-ChromaTheme {
         $payload.Add('backups', @($backups.ToArray()))
         $payload.Add('windowTheme', (New-ChromaWindowThemeJson $plans))
         $payload.Add('psStyle', (ConvertTo-ChromaPsStyleJson $stylePlan))
-        $payload.Add('warnings', @($warnings.ToArray()))
-        if ($checkoutTip) { $payload.Add('tip', $checkoutTip) }
+            $reportedWarnings = New-Object System.Collections.Generic.List[string]
+            foreach ($warning in @($warnings)) {
+                if ($warning) { $reportedWarnings.Add([string]$warning) }
+            }
+            if ($desktopHint) { $reportedWarnings.Add($desktopHint) }
+            $payload.Add('warnings', @($reportedWarnings.ToArray()))
+            if ($checkoutTip) { $payload.Add('tip', $checkoutTip) }
         if ($clearTip) { $payload.Add('clearTip', $clearTip) }
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
     Write-ChromaHostMessage -Message ("Applied " + $record.Slug + " (" + $record.Scheme + ")")
+    if ($desktopHint) { Write-ChromaHostMessage -Message $desktopHint }
     if ($extraNote) { Write-ChromaHostMessage -Message $extraNote }
     $wroteWindowTheme = $false
     foreach ($plan in $plans) {
@@ -1234,6 +1412,27 @@ function Set-ChromaTheme {
         Exit-ChromaDirectCall
         Exit-ChromaErrorCall
     }
+}
+
+function Update-ChromaCreatedProfileStamps {
+    param($State)
+    if (-not $State) { return }
+    $changed = $false
+    foreach ($file in @(Get-ChromaDictValue $State 'files')) {
+        if ($null -eq $file) { continue }
+        if ([string](Get-ChromaDictValue $file 'kind') -ne 'profile') { continue }
+        $created = Get-ChromaDictValue $file 'created'
+        if ($null -eq $created -or -not [bool]$created) { continue }
+        $path = [string](Get-ChromaDictValue $file 'path')
+        if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $item = Get-Item -LiteralPath $path
+        if ($file -is [System.Collections.IDictionary]) {
+            $file['size'] = [int64]$item.Length
+            $file['writtenAt'] = [int64]$item.LastWriteTimeUtc.Ticks
+            $changed = $true
+        }
+    }
+    if ($changed) { Write-ChromaState $State }
 }
 
 function Update-ChromaRecordedFileHash {
@@ -1277,7 +1476,8 @@ function Restore-ChromaTheme {
     if (Test-Path -LiteralPath (Get-ChromaStatePath)) {
         try { $state = Read-ChromaState }
         catch {
-            Write-ChromaFailure -Code 3 -Message $_.Exception.Message -Json:$Json
+            Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+            Write-ChromaFailure -Code 3 -Message $_.Exception.Message -Json:$Json -Exception $_.Exception
             return
         }
     }
@@ -1300,7 +1500,9 @@ function Restore-ChromaTheme {
         if ($null -eq $folderFile) { continue }
         $folderPath = [string](Get-ChromaDictValue $folderFile 'path')
         if ($folderPath -and (Test-Path -LiteralPath $folderPath -PathType Container)) {
-            Write-ChromaFailure -Code 3 -Message ("Can't read '" + $folderPath + "' because it's a folder, not a file.") -Json:$Json
+            $folderEx = New-Object System.IO.IOException ("Can't read '" + $folderPath + "' because it's a folder, not a file.")
+            Set-ChromaExceptionOp -Exception $folderEx -Op 'read'
+            Write-ChromaFailure -Code 3 -Message ("Can't read '" + $folderPath + "' because it's a folder, not a file.") -Json:$Json -Exception $folderEx
             return
         }
     }
@@ -1332,13 +1534,15 @@ function Restore-ChromaTheme {
             $detail = ''
             if ($_.Exception -and $_.Exception.Message) { $detail = [string]$_.Exception.Message }
             if ($detail -match 'folder, not a file') {
-                Write-ChromaFailure -Code 3 -Message $detail -Json:$Json
+                Write-ChromaFailure -Code 3 -Message $detail -Json:$Json -Exception $_.Exception
                 return
             }
             $why = 'it could not be read'
             if ($detail -match 'access was denied') { $why = 'access was denied' }
             elseif ($detail -match 'UTF-16') { $why = 'it is UTF-16 and cannot be edited safely' }
-            Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because " + $why + ". The installed module was left in place.") -Json:$Json
+            $leftInPlace = ''
+            if ($GoneSettingsAction -eq 'uninstall') { $leftInPlace = ' The installed module was left in place.' }
+            Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because " + $why + "." + $leftInPlace) -Json:$Json -Exception $_.Exception
             return
         }
         if ($probeKind -ne 'settings') { continue }
@@ -1349,8 +1553,11 @@ function Restore-ChromaTheme {
             }
         }
         catch {
-            Write-ChromaHostMessage -Warning -Message 'Left settings.json could not be parsed unchanged'
-            Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because it could not be parsed. The installed module was left in place.") -Json:$Json
+            $parseWarning = "Left settings.json unchanged because Chroma couldn't read it as JSON."
+            Write-ChromaHostMessage -Warning -Message $parseWarning
+            $leftInPlace = ''
+            if ($GoneSettingsAction -eq 'uninstall') { $leftInPlace = ' The installed module was left in place.' }
+            Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because Chroma couldn't read it as JSON." + $leftInPlace) -Json:$Json -Warnings @($parseWarning)
             return
         }
     }
@@ -1414,8 +1621,11 @@ function Restore-ChromaTheme {
             }
             if ($removed.Removed -and ($removed.Text -cne $current.Text)) {
                 $null = Backup-ChromaFile $path
-                $existedBefore = Get-ChromaDictValue $file 'existed'
-                if ($null -ne $existedBefore -and -not [bool]$existedBefore -and [string]::IsNullOrWhiteSpace($removed.Text)) {
+                $deleteCreated = $false
+                if (-not $mismatch) {
+                    $deleteCreated = Test-ChromaCreatedProfileUntouched -File $file -Path $path -RemovedText ([string]$removed.Text)
+                }
+                if ($deleteCreated) {
                     Remove-Item -LiteralPath $path -Force
                 }
                 else {
@@ -1455,7 +1665,7 @@ function Restore-ChromaTheme {
                     if (-not $unparsedPath) { $unparsedPath = $path }
                     if (-not $parseWarned) {
                         $parseWarned = $true
-                        $warnings.Add('Left settings.json could not be parsed unchanged')
+                        $warnings.Add("Left settings.json unchanged because Chroma couldn't read it as JSON.")
                     }
                 }
                 else {
@@ -1510,7 +1720,9 @@ function Restore-ChromaTheme {
     if ($parseFailed) {
         foreach ($warning in @($warnings)) { Write-ChromaHostMessage -Warning -Message $warning }
         if (-not $unparsedPath) { $unparsedPath = 'settings.json' }
-        Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $unparsedPath + "' because it could not be parsed. The installed module was left in place.") -Json:$Json
+        $leftInPlace = ''
+        if ($GoneSettingsAction -eq 'uninstall') { $leftInPlace = ' The installed module was left in place.' }
+        Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $unparsedPath + "' because Chroma couldn't read it as JSON." + $leftInPlace) -Json:$Json -Warnings @($warnings.ToArray())
         return
     }
     $newState = New-Object System.Collections.Specialized.OrderedDictionary
@@ -1629,10 +1841,8 @@ function Test-ChromaTheme {
         [string]$Path,
         [switch]$Json
     )
-    $full = $Path
-    if (-not [System.IO.Path]::IsPathRooted($full)) {
-        $full = Join-Path (Get-Location) $Path
-    }
+    # GetFullPath follows the process directory, which Set-Location does not update.
+    $full = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     try {
         $null = Read-ChromaThemeDocument -Path $full -RequireAsset -AuditAssets
     }
@@ -1645,10 +1855,10 @@ function Test-ChromaTheme {
         }
         if ($verbose) { Write-ChromaSkippedThemeDetail $verbose }
         if ($Json) {
-            Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json -Valid:$false
+            Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json -Valid:$false -Exception $_.Exception
             return
         }
-        Stop-Chroma -Code $code -Message $_.Exception.Message -Errors $details
+        Stop-Chroma -Code $code -Message $_.Exception.Message -Errors $details -Exception $_.Exception
     }
     $global:LASTEXITCODE = 0
     if ($Json) {
@@ -1789,7 +1999,8 @@ function chroma {
         [string[]]$Profiles,
         [switch]$AllProfiles,
         [switch]$Uninstall,
-        [switch]$RemoveThemes
+        [switch]$RemoveThemes,
+        [switch]$RemoveBackups
     )
     $name = ''
     if ($Command) { $name = $Command.ToLowerInvariant() }
@@ -1804,7 +2015,7 @@ function chroma {
             '  <slug>                   Apply that theme. chroma linen is chroma apply linen. -Profiles and -AllProfiles pass through',
             '  import <file>            Validate and install a theme (-Force to replace)',
             '  install                  Copy Chroma into the user module folders',
-            '  uninstall                Undo the theme and remove the installed module (-RemoveThemes also deletes imported themes)',
+            '  uninstall                Undo the theme and remove the installed module (-RemoveThemes also deletes imported themes, -RemoveBackups deletes older backups and keeps backups this uninstall just made)',
             '  undo                     Revert keys Chroma wrote, including color schemes on other profiles. Chroma stays installed',
             '  validate <file>          Check a theme file',
             'Other Windows Terminal profiles get the color scheme only: the 16 colors, background, foreground, and cursor. The prompt, PSReadLine, and PSStyle stay on PowerShell. Git Bash in its own mintty window, outside Windows Terminal, is not supported yet. chroma undo is the only way back to PowerShell-only.',
@@ -1857,8 +2068,8 @@ function chroma {
                 $name = 'apply'
             }
             else {
-                $unreadableMessage = Get-ChromaUnreadableThemeFailure -Slug $name
-                if ($unreadableMessage) { Stop-Chroma 3 $unreadableMessage }
+                $unreadableTheme = Get-ChromaUnreadableThemeFailure -Slug $name
+                if ($unreadableTheme) { Stop-Chroma 3 ([string]$unreadableTheme.Message) -Exception $unreadableTheme.Exception }
             }
         }
         $profilesBound = $PSBoundParameters.ContainsKey('Profiles')
@@ -1872,6 +2083,10 @@ function chroma {
         elseif ($profilesBound -and $AllProfiles) {
             Stop-Chroma 2 'Pass -Profiles or -AllProfiles, not both.'
         }
+        # Nested catalog lookups restore LASTEXITCODE. Capture 0 first so a
+        # leftover code cannot come back, then set 0 again after success.
+        $script:ChromaKeepExitCode = $false
+        $global:LASTEXITCODE = 0
         switch ($name) {
             'current' {
                 if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
@@ -1916,14 +2131,14 @@ function chroma {
                 if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 if ($Uninstall) {
                     Write-ChromaHostMessage -Warning -Message 'chroma install -Uninstall is deprecated. Use chroma uninstall.'
-                    Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes
+                    Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes -RemoveBackups:$RemoveBackups
                     break
                 }
                 Install-ChromaModule -Json:$Json
             }
             'uninstall' {
                 if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
-                Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes
+                Uninstall-ChromaModule -Json:$Json -RemoveThemes:$RemoveThemes -RemoveBackups:$RemoveBackups
             }
             'undo' {
                 if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
@@ -1935,6 +2150,7 @@ function chroma {
             }
             default { Stop-Chroma 2 (Get-ChromaUnknownCommandMessage -Command $Command) }
         }
+        if (-not $script:ChromaKeepExitCode) { $global:LASTEXITCODE = 0 }
     }
     catch {
         $code = Get-ChromaErrorCode $_
@@ -1942,11 +2158,13 @@ function chroma {
         $message = $_.Exception.Message
         $global:LASTEXITCODE = $code
         Remove-ChromaCaughtErrorRecords -ErrorBefore $errorBefore -FramesBefore $framesBefore
+        $caughtCategory = [System.Management.Automation.ErrorCategory]::NotSpecified
+        if ($_.CategoryInfo) { $caughtCategory = $_.CategoryInfo.Category }
         if ($Json) {
-            Write-ChromaFailure -Code $code -Message $message -Errors $details -Json
+            Write-ChromaFailure -Code $code -Message $message -Errors $details -Json -Exception $_.Exception
             return
         }
-        Write-ChromaCliError -Message $message -Cmdlet $PSCmdlet -Action $cliAction
+        Write-ChromaCliError -Message $message -Cmdlet $PSCmdlet -Action $cliAction -Category $caughtCategory
         }
     }
     finally {

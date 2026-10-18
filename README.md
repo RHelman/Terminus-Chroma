@@ -24,7 +24,39 @@ The module is the product. A WinUI gallery may exist later as an optional compan
 
 ## Install
 
-From a clone of this repository, install is step 1. It copies Chroma into your Documents module folders for Windows PowerShell 5.1 and PowerShell 7. Documents is `[Environment]::GetFolderPath('MyDocuments')`, so a OneDrive or redirected Documents folder is used. No administrator is required. `chroma install` does the same copy.
+### PowerShell Gallery
+
+```powershell
+Install-Module Chroma -Scope CurrentUser
+```
+
+`Install-PSResource Chroma -Scope CurrentUser` does the same install when PSResourceGet is the installer.
+
+If Windows PowerShell 5.1 says running scripts is disabled, run this once, then open a new tab:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+Open a new tab, then run `chroma list` to pick a theme. After a Gallery install, PowerShell 7 does not need `chroma install`. Windows PowerShell 5.1 does not see a module that was installed only into the PowerShell 7 module folder. From PowerShell 7, run `chroma install` so Windows PowerShell 5.1 gets a copy.
+
+To update a Gallery install, run `Update-PSResource Chroma` when PSResourceGet installed it, or `Update-Module Chroma` when PowerShellGet did. After updating, run `chroma install` again so Windows PowerShell 5.1 matches. `Update-Module` and `Update-PSResource` do not update each other's installs.
+
+An `install.ps1` copy is not a Gallery install. Neither `Update-Module` nor `Update-PSResource` will update an `install.ps1` copy. Uninstall it, then install from the Gallery. `chroma uninstall` also removes the applied theme, so apply it again after reinstalling.
+
+```powershell
+chroma uninstall
+Install-Module Chroma -Scope CurrentUser
+chroma apply <slug>
+```
+
+Run `chroma uninstall` before `Uninstall-Module` or `Uninstall-PSResource`. Otherwise `settings.json` stays themed, and the profile line, Chroma's state, and Chroma's backups are left behind.
+
+`chroma uninstall -RemoveBackups` deletes older backups and keeps the backups this uninstall just made. It prints `Deleted 1 backup.` or `Deleted N backups.` When some older backups were kept, the next line is `Kept 1 backup in '<path>'.` or `Kept N backups in '<path>'.` When every older backup was declined, it prints only the kept line. `There were no backups to delete.` means there were no older backups, and it is printed before the line for backups this uninstall just made. After those count lines, when this uninstall made backups, it prints `Also kept the backup this uninstall just made.` or `Also kept the N backups this uninstall just made.` when a kept-count line was just printed, and otherwise `Kept the backup this uninstall just made, in '<path>'.` or `Kept the N backups this uninstall just made, in '<path>'.` Without `-RemoveBackups`, uninstall keeps every backup and prints `Kept Chroma's backups of settings.json and your PowerShell profiles in '<path>'. Delete that folder if you don't need them.` It does not add a second line for backups this uninstall just made. When the backups folder is a link, that kept line says the path is a link to another location. `chroma uninstall -RemoveBackups -WhatIf` lists each backup and deletes nothing. When the backups folder is a link, `-RemoveBackups` leaves it untouched and prints `Didn't delete the backups in '<path>', because that folder is a link to another location.` When the Chroma home itself is the link, it names that home: `Didn't delete the backups in '<backups path>', because '<chroma home>' is a link to another location.`
+
+### From a clone
+
+From a clone of this repository, install copies Chroma into your Documents module folders for Windows PowerShell 5.1 and PowerShell 7. Documents is `[Environment]::GetFolderPath('MyDocuments')`, so a OneDrive or redirected Documents folder is used. No administrator is required. `chroma install` does the same copy.
 
 ```powershell
 .\install.ps1
@@ -32,18 +64,18 @@ From a clone of this repository, install is step 1. It copies Chroma into your D
 
 Open a new tab, then run `chroma list` to pick a theme.
 
-To update after you have already installed:
+To update a clone after you have already installed:
 
 ```powershell
 git pull
 .\install.ps1
 ```
 
-`install.ps1` always copies from this repository. `chroma install` from a session that loaded the installed module does not delete that copy. It tells you to update from the repository instead. `.\install.ps1 -WhatIf` prints the copy and writes nothing. A failed copy exits 3 and leaves the previous install in place.
+`install.ps1` always copies from this repository. A clone counts only when `.git` sits directly beside `install.ps1` and `Chroma/`. A `.git` farther up, such as a dotfiles repository, does not. That copy, and a `chroma install` from that repository root, records `.chroma-copied-from.json` with kind `git`, so the update hint is `git pull` and `.\install.ps1` even though the installed folder has no `.git` directory. A copy of a Gallery install records that source's kind and edition. Kind `psresourceget` says `To update, open <edition> and run Update-PSResource Chroma, then chroma install.` Kind `powershellget` uses `Update-Module`. Kind `gallery` names both tools. `<edition>` is `PowerShell 7` when the marker says `Core` and `Windows PowerShell 5.1` when it says `Desktop`. The Gallery folder you copied from still says `Update-PSResource` or `Update-Module`, because its `PSGetModuleInfo.xml` is still there. Only a copy whose source is unknown says to get the latest Chroma the same way you got this copy, then run `chroma install`. `chroma install` does not write over an edition that already holds a recognized Gallery install, including a different version folder in that module directory. It leaves that edition as it is and tells you to open it and run `Update-PSResource Chroma` or `Update-Module Chroma`. That left-alone line is for the other edition. `chroma install` from a session that loaded the installed module does not delete that copy. It keeps the `(running copy)` note and that copy's own update line: `Update-PSResource` or `Update-Module` when the folder has Gallery metadata, `git pull` and `.\install.ps1` for a repository root, or the same-way line when the source is unknown. `.\install.ps1 -WhatIf` prints the copy and writes nothing. A failed copy exits 3 and leaves the previous install in place.
 
-`chroma uninstall`, or `.\install.ps1 -Uninstall`, undoes the theme and then removes the installed module. The profile line goes with the theme, so a new tab does not look for Chroma. Imported themes stay in the theme library. It finishes with `Chroma and its theme are gone. Your terminal is back to how it was.` When imported themes were kept, the next line tells you where they are and how to delete them with `chroma uninstall -RemoveThemes`. `chroma undo` only removes the theme. Chroma stays installed. `chroma install -Uninstall` is deprecated. Use `chroma uninstall`.
+`chroma uninstall`, or `.\install.ps1 -Uninstall`, undoes the theme and then removes the installed module. The profile line goes with the theme, so a new tab does not look for Chroma. Imported themes stay in the theme library. When a theme was applied, it finishes with `Chroma and its theme are gone. Your terminal is back to how it was.` When the terminal was already back to how it was, it finishes with `Chroma is uninstalled. Your terminal was already back to how it was, so its settings weren't changed.` That covers a theme that was never applied and a theme that was undone earlier. Declining the uninstall prompt prints `Didn't uninstall Chroma. Nothing was changed.` and changes nothing. When imported themes were kept, the next line tells you where they are and how to delete them with `chroma uninstall -RemoveThemes`. `chroma undo` only removes the theme. Chroma stays installed. `chroma install -Uninstall` is deprecated. Use `chroma uninstall`.
 
-The manifest is ready for the PowerShell Gallery (`PowerShellVersion` 5.1, editions Desktop and Core). This repository does not publish the package. To load the theme in every new session, `chroma apply` writes one marked line into the PowerShell profile. That line imports the module and calls `Import-ChromaSession`. When Chroma is on `PSModulePath`, the line is `Import-Module Chroma`. When this checkout is not on `PSModulePath`, apply keeps a path import and suggests `.\install.ps1` or `chroma install`.
+The manifest is ready for the PowerShell Gallery (`PowerShellVersion` 5.1, editions Desktop and Core). To load the theme in every new session, `chroma apply` writes one marked line into the PowerShell profile. That line imports the module and calls `Import-ChromaSession`. When Chroma is on `PSModulePath`, the line is `Import-Module Chroma`. When this checkout is not on `PSModulePath`, apply keeps a path import and suggests `.\install.ps1` or `chroma install`. When that write is the Windows PowerShell 5.1 profile and Windows PowerShell 5.1 cannot load Chroma by name from its Documents, Program Files, or Windows PowerShell module folder, apply prints a reminder. The reminder stays quiet when this session is already Windows PowerShell 5.1, and when an AllUsers copy is installed. Chroma shows this reminder once, and again after `chroma undo` or `chroma uninstall`.
 
 Windows PowerShell 5.1 and PowerShell 7 share the theme library at `$env:LOCALAPPDATA\Chroma\themes\<slug>`.
 
@@ -77,6 +109,8 @@ The field contract is in [docs/theme-format.md](docs/theme-format.md). Every swi
 
 A theme is one strict JSON file (no comments, no trailing commas) with the extension `.tctheme.json`. The command-line name is `metadata.slug`, for example `harbor-night`.
 
+New to themes? [Make your own theme](docs/make-a-theme.md) walks you through it in five minutes.
+
 ## Architecture
 
 Chroma is a PowerShell script module (`CompatiblePSEditions` Desktop and Core, `PowerShellVersion` 5.1). Both editions share one theme library at `$env:LOCALAPPDATA\Chroma\themes\<slug>`. Theme files are data. Import validates them against the schema and never runs their contents. Import fails when the slug is already installed, unless `-Force` is passed.
@@ -100,13 +134,15 @@ Tab completion offers installed slugs (`metadata.slug`), not display names.
 | Command | Cmdlet | What it does |
 | --- | --- | --- |
 | `chroma list` | `Get-ChromaTheme` | Prints each theme on one line (slug, name, tone, 16-color swatch) with the description underneath. Dark themes come first |
+| `chroma current` | `Get-ChromaCurrentTheme` | Shows which theme is applied |
 | `chroma preview <slug>` | `Show-ChromaTheme` | Renders a tokenized sample session on the theme background, then a 16-color swatch. Does not apply |
 | `chroma apply <slug>` | `Set-ChromaTheme` | Writes the scheme, a global window theme on Windows Terminal 1.16 or newer, and every PowerShell profile. `-CurrentOnly` writes only the current edition's profile. The tab row color applies to every profile. Use `-NoWindowTheme` to leave it unchanged. `-Profiles` and `-AllProfiles` also select the color scheme on other Windows Terminal profiles. Those profiles get the 16 colors, background, foreground, and cursor, not the prompt, PSReadLine, or PSStyle. `chroma <slug>` does the same when the slug is a theme. Updates PSReadLine, PSStyle formatting colors on PowerShell 7.2 and newer, and the prompt in this session |
 | `chroma import <file>` | `Import-ChromaTheme` | Validates a `.tctheme.json` and copies it, plus any `assets/` directory, into the theme library. `-Force` replaces an existing slug |
-| `chroma install` | `Install-ChromaModule` | Copies Chroma into the user module folders for Windows PowerShell 5.1 and PowerShell 7. Names only the editions it wrote |
-| `chroma uninstall` | `Uninstall-ChromaModule` | Undoes the theme, then removes both installed copies and Chroma's state. Keeps imported themes unless `-RemoveThemes` is set. `install.ps1 -Uninstall` does the same. Does not delete the repository |
+| `chroma install` | `Install-ChromaModule` | Copies Chroma into the user module folders for Windows PowerShell 5.1 and PowerShell 7. Names only the editions it wrote. Leaves a Gallery install of the other edition as it is |
+| `chroma uninstall` | `Uninstall-ChromaModule` | Undoes the theme, then removes both installed copies and Chroma's state. Keeps imported themes unless `-RemoveThemes` is set. Keeps backups of `settings.json` and your profiles unless `-RemoveBackups` is set. `-RemoveBackups` still keeps backups this uninstall just made. `install.ps1 -Uninstall` does the same theme and module removal. Does not delete the repository |
 | `chroma undo` | `Restore-ChromaTheme` | Reverts only the keys Chroma wrote. Chroma stays installed. A hash mismatch warns and keeps later user edits. If Chroma is not on `PSModulePath`, undo warns before removing the profile line |
-| `Test-ChromaTheme -Path <file>` | `Test-ChromaTheme` | Schema check used by import and apply. Authors can run it on a file before import |
+| `chroma validate <file>` | `Test-ChromaTheme` | Checks a theme file and explains what's wrong |
+| `chroma help` | `chroma` | Lists every command |
 
 `Set-ChromaTheme`, `Import-ChromaTheme`, `Install-ChromaModule`, `Uninstall-ChromaModule`, and `Restore-ChromaTheme` support `-WhatIf`. A dry run writes nothing and returns exit code 0.
 

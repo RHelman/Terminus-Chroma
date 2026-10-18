@@ -442,6 +442,11 @@ function Write-ChromaThemeListing {
     param([int]$Width = 0)
     if ($Width -le 0) { $Width = Get-ChromaWindowWidth }
     $records = @(Get-ChromaThemeRecords)
+    if ($records.Count -eq 0) {
+        Write-Output (Get-ChromaEmptyThemeListMessage)
+        $global:LASTEXITCODE = 0
+        return
+    }
     $previousTone = ''
     foreach ($record in $records) {
         if ($previousTone -and [string]$record.Tone -cne $previousTone) {

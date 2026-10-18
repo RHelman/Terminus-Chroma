@@ -1,6 +1,15 @@
 $script:ChromaInstallNext = 'Open a new tab, then run chroma list to pick a theme.'
 $script:ChromaInstallUpdate = 'To update, run git pull in your Terminus-Chroma folder, then .\install.ps1'
+$script:ChromaUpdatePsResource = 'To update, run Update-PSResource Chroma.'
+$script:ChromaUpdateModule = 'To update, run Update-Module Chroma.'
+$script:ChromaUpdateEither = 'To update, run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module.'
+$script:ChromaUpdateCopiedPsResource = 'To update, open PowerShell 7 and run Update-PSResource Chroma, then chroma install.'
+$script:ChromaUpdateCopiedModule = 'To update, open PowerShell 7 and run Update-Module Chroma, then chroma install.'
+$script:ChromaUpdateCopiedEither = 'To update, open PowerShell 7 and run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module, then chroma install.'
+$script:ChromaUpdateSameWay = 'To update, get the latest Chroma the same way you got this copy, then run chroma install.'
 $script:ChromaUninstallDone = 'Chroma and its theme are gone. Your terminal is back to how it was.'
+$script:ChromaUninstallNoTheme = "Chroma is uninstalled. Your terminal was already back to how it was, so its settings weren't changed."
+$script:ChromaUninstallCancelled = "Didn't uninstall Chroma. Nothing was changed."
 $script:ChromaUninstallMemory = 'This session still has Chroma loaded in memory.'
 $script:ChromaUninstallFromFolder = 'Run .\install.ps1 -Uninstall from the Chroma folder to finish.'
 $script:ChromaUninstallAgain = 'Close every PowerShell window, then run .\install.ps1 -Uninstall again to finish.'
@@ -13,6 +22,576 @@ $script:ChromaInstallFault = ''
 
 function Get-ChromaInstallFault {
     return [string]$script:ChromaInstallFault
+}
+
+function Initialize-ChromaUnixStat {
+    if (Test-ChromaWindows) { return }
+    if ('ChromaUnixStat' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ChromaUnixStat {
+    [DllImport("libc", SetLastError = true)]
+    private static extern int statx(int dirfd, string pathname, int flags, uint mask, byte[] buffer);
+
+    public static int Type(string path) {
+        byte[] buffer = new byte[256];
+        int rc = statx(-100, path, 0x100, 1, buffer);
+        if (rc != 0) return -1;
+        int mode = buffer[28] | (buffer[29] << 8);
+        return mode & 0xF000;
+    }
+}
+'@
+}
+
+function Get-ChromaReparseTag {
+    param([string]$Path)
+    # $null means this platform has no Windows reparse tag, or the read failed.
+    # 0 means the file is not a reparse point. Tests mock this function.
+    if (-not (Test-ChromaWindows)) { return $null }
+    if (-not $Path) { return $null }
+    if (-not ('ChromaReparseTag' -as [type])) {
+        try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ChromaReparseTag {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 4)]
+    public struct FindData {
+        public uint dwFileAttributes;
+        public uint ftCreationLow;
+        public uint ftCreationHigh;
+        public uint ftAccessLow;
+        public uint ftAccessHigh;
+        public uint ftWriteLow;
+        public uint ftWriteHigh;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint dwReserved0;
+        public uint dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+        public string cAlternateFileName;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr FindFirstFileW(string name, out FindData data);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool FindClose(IntPtr handle);
+    public static long Read(string path) {
+        FindData data;
+        IntPtr handle = FindFirstFileW(path, out data);
+        if (handle == new IntPtr(-1)) return -1;
+        try {
+            // FILE_ATTRIBUTE_REPARSE_POINT. dwReserved0 is a tag only then.
+            if ((data.dwFileAttributes & 0x400) == 0) return 0;
+            return (long)data.dwReserved0;
+        }
+        finally { FindClose(handle); }
+    }
+}
+'@
+        }
+        catch { return $null }
+    }
+    try {
+        $value = [ChromaReparseTag]::Read($Path)
+        if ($null -eq $value -or [int64]$value -lt 0) { return $null }
+        return [uint32]$value
+    }
+    catch { return $null }
+}
+
+function Test-ChromaCloudReparseTag {
+    param($Tag)
+    # IO_REPARSE_TAG_CLOUD is 0x9000001A. CLOUD_1 through CLOUD_F set one nibble.
+    if ($null -eq $Tag) { return $false }
+    $value = [uint32]$Tag
+    # Hex literals above Int32.MaxValue are signed. Parse them as text.
+    $mask = [uint32]'0xFFFF0FFF'
+    $cloud = [uint32]'0x9000001A'
+    $masked = [uint32]($value -band $mask)
+    return ($masked -eq $cloud)
+}
+
+function Test-ChromaItemIsLink {
+    param($Item)
+    if ($null -eq $Item) { return $false }
+    $path = ''
+    $full = $Item.PSObject.Properties['FullName']
+    if ($full -and $full.Value) { $path = [string]$full.Value }
+    $tag = $null
+    if ($path) { $tag = Get-ChromaReparseTag -Path $path }
+    # A tag is decisive on every platform, so a test can mock it off Windows.
+    # A cloud-files tag is the only reparse point that is still read.
+    if ($null -ne $tag) {
+        $tagValue = [uint32]$tag
+        if ($tagValue -eq 0) { return $false }
+        if (Test-ChromaCloudReparseTag $tagValue) { return $false }
+        return $true
+    }
+    $reparse = $false
+    try {
+        $attrs = [System.IO.FileAttributes]$Item.Attributes
+        if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { $reparse = $true }
+    }
+    catch { $reparse = $false }
+    if (Test-ChromaWindows) {
+        # A failed tag read, including Constrained Language Mode, refuses a reparse point.
+        if ($reparse) { return $true }
+        return $false
+    }
+    # A hard link is another name for a regular file.
+    $link = $Item.PSObject.Properties['LinkType']
+    if ($link -and $link.Value) {
+        $kind = [string]$link.Value
+        if ($kind -eq 'HardLink') { return $false }
+        return $true
+    }
+    if ($reparse) { return $true }
+    return $false
+}
+
+function Test-ChromaPathIsLink {
+    param([string]$Path)
+    if (-not $Path) { return $false }
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $item = $null
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    }
+    catch { return $false }
+    if (Test-ChromaItemIsLink $item) { return $true }
+    if (-not (Test-ChromaWindows)) {
+        try {
+            Initialize-ChromaUnixStat
+            if ([ChromaUnixStat]::Type($Path) -eq 0xA000) { return $true }
+        }
+        catch { }
+    }
+    return $false
+}
+
+function Test-ChromaRegularFile {
+    param($Item, [string]$Path)
+    if ($null -eq $Item -or -not $Path) { return $false }
+    if ($Item.PSIsContainer) { return $false }
+    if (Test-ChromaItemIsLink $Item) { return $false }
+    if (-not (Test-ChromaWindows)) {
+        try {
+            Initialize-ChromaUnixStat
+            # 0x8000 is a regular file. A FIFO, device, socket, or failed stat is not.
+            if ([ChromaUnixStat]::Type($Path) -ne 0x8000) { return $false }
+        }
+        catch { return $false }
+    }
+    return $true
+}
+
+function Read-ChromaCappedUtf8 {
+    param(
+        [string]$Path,
+        [int]$Limit
+    )
+    # $null means the file is missing, not a regular file, unreadable, or over the cap.
+    # An empty string is a real empty file. Callers never dot-source this text.
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+    $item = $null
+    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    catch { return $null }
+    if (-not (Test-ChromaRegularFile -Item $item -Path $Path)) { return $null }
+    $cap = $Limit + 1
+    $stream = $null
+    try {
+        $stream = New-Object System.IO.FileStream(
+            $Path,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::ReadWrite)
+        $buffer = New-Object 'byte[]' $cap
+        $read = 0
+        while ($read -lt $cap) {
+            $count = $stream.Read($buffer, $read, ($cap - $read))
+            if ($count -le 0) { break }
+            $read += $count
+        }
+        if ($read -gt $Limit) { return $null }
+        return [System.Text.Encoding]::UTF8.GetString($buffer, 0, $read)
+    }
+    catch { return $null }
+    finally {
+        if ($stream) { $stream.Dispose() }
+    }
+}
+
+function Get-ChromaGalleryInstallerKind {
+    param([AllowNull()][string]$Text)
+    # PowerShellGet's type names win over a release note that mentions PSResourceGet.
+    # PSResourceGet is recognized only by its UtilClasses namespace, not the bare name.
+    if ($null -eq $Text) { return 'unknown' }
+    if ($Text.Contains('PSRepositoryItemInfo') -or $Text.Contains('PackageManagementProvider')) {
+        return 'powershellget'
+    }
+    if ($Text.Contains('PSResourceGet.UtilClasses')) { return 'psresourceget' }
+    return 'unknown'
+}
+
+function Get-ChromaGalleryUpdateCommand {
+    param([AllowNull()][string]$Kind)
+    if ($Kind -eq 'powershellget') { return 'Update-Module Chroma' }
+    if ($Kind -eq 'psresourceget') { return 'Update-PSResource Chroma' }
+    return 'Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module'
+}
+
+function Get-ChromaRecognizedGalleryXmlKind {
+    param([string]$Folder)
+    if (-not $Folder) { return '' }
+    $info = Join-Path $Folder 'PSGetModuleInfo.xml'
+    if (-not (Test-Path -LiteralPath $info)) { return '' }
+    $text = Read-ChromaCappedUtf8 -Path $info -Limit 65536
+    if ($null -eq $text) { return '' }
+    $kind = Get-ChromaGalleryInstallerKind $text
+    if ($kind -eq 'psresourceget' -or $kind -eq 'powershellget') { return $kind }
+    return ''
+}
+
+function Get-ChromaGalleryKindForEdition {
+    param([string]$Target)
+    # Any recognized Gallery version under this edition blocks a new copy.
+    # A 1.0.0 Gallery folder must not gain a 1.0.1 neighbor.
+    $direct = Get-ChromaRecognizedGalleryXmlKind $Target
+    if ($direct) { return $direct }
+    $moduleDir = Split-Path -Parent $Target
+    if (-not $moduleDir) { return '' }
+    if (-not (Test-Path -LiteralPath $moduleDir -PathType Container)) { return '' }
+    $leaf = Split-Path -Leaf $Target
+    foreach ($dir in @(Get-ChildItem -LiteralPath $moduleDir -Force -Directory -ErrorAction SilentlyContinue)) {
+        if ($dir.Name -eq $leaf) { continue }
+        if (-not (Test-ChromaModuleVersionName $dir.Name)) { continue }
+        $kind = Get-ChromaRecognizedGalleryXmlKind $dir.FullName
+        if ($kind) { return $kind }
+    }
+    return ''
+}
+
+function Get-ChromaGalleryLeftAloneMessage {
+    param(
+        [string]$Edition,
+        [string]$Kind
+    )
+    $command = Get-ChromaGalleryUpdateCommand $Kind
+    return ("Left " + $Edition + "'s copy of Chroma as it is, because it was installed from the PowerShell Gallery. To update it, open " + $Edition + " and run " + $command + ".")
+}
+
+function Test-ChromaCopiedFromKindName {
+    param([AllowNull()][string]$Kind)
+    if ($Kind -eq 'psresourceget' -or $Kind -eq 'powershellget' -or $Kind -eq 'gallery' -or $Kind -eq 'git' -or $Kind -eq 'other') {
+        return $true
+    }
+    return $false
+}
+
+function Get-ChromaCopiedFromKind {
+    param([string]$Path)
+    # Plain JSON only. Import-Clixml and dot-sourcing are never used.
+    # kind is accepted only as a JSON string. An array or object is unknown.
+    $text = Read-ChromaCappedUtf8 -Path $Path -Limit 4096
+    if ($null -eq $text -or $text.Trim() -eq '') { return 'unknown' }
+    $doc = $null
+    try { $doc = ConvertFrom-Json -InputObject $text -ErrorAction Stop }
+    catch { return 'unknown' }
+    if ($null -eq $doc) { return 'unknown' }
+    $kindProp = $doc.PSObject.Properties['kind']
+    if (-not $kindProp -or $null -eq $kindProp.Value) { return 'unknown' }
+    if ($kindProp.Value -isnot [string]) { return 'unknown' }
+    $kind = [string]$kindProp.Value
+    if (Test-ChromaCopiedFromKindName $kind) { return $kind }
+    return 'unknown'
+}
+
+function Get-ChromaCopiedFromEdition {
+    param([string]$Path)
+    # Same plain-JSON rules as kind. edition is Desktop or Core, or unknown.
+    $text = Read-ChromaCappedUtf8 -Path $Path -Limit 4096
+    if ($null -eq $text -or $text.Trim() -eq '') { return '' }
+    $doc = $null
+    try { $doc = ConvertFrom-Json -InputObject $text -ErrorAction Stop }
+    catch { return '' }
+    if ($null -eq $doc) { return '' }
+    $editionProp = $doc.PSObject.Properties['edition']
+    if (-not $editionProp -or $null -eq $editionProp.Value) { return '' }
+    if ($editionProp.Value -isnot [string]) { return '' }
+    $edition = [string]$editionProp.Value
+    if ($edition -eq 'Desktop' -or $edition -eq 'Core') { return $edition }
+    return ''
+}
+
+function Get-ChromaMarkerEditionName {
+    param([AllowNull()][string]$Edition)
+    if ($Edition -eq 'Desktop') { return 'Windows PowerShell 5.1' }
+    return 'PowerShell 7'
+}
+
+function Get-ChromaCopiedFromUpdateLine {
+    param([string]$Kind, [string]$Edition)
+    $name = Get-ChromaMarkerEditionName $Edition
+    if ($Kind -eq 'psresourceget') {
+        if ($name -eq 'PowerShell 7') { return $script:ChromaUpdateCopiedPsResource }
+        return ("To update, open " + $name + " and run Update-PSResource Chroma, then chroma install.")
+    }
+    if ($Kind -eq 'powershellget') {
+        if ($name -eq 'PowerShell 7') { return $script:ChromaUpdateCopiedModule }
+        return ("To update, open " + $name + " and run Update-Module Chroma, then chroma install.")
+    }
+    if ($Kind -eq 'gallery') {
+        if ($name -eq 'PowerShell 7') { return $script:ChromaUpdateCopiedEither }
+        return ("To update, open " + $name + " and run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module, then chroma install.")
+    }
+    if ($Kind -eq 'git') { return $script:ChromaInstallUpdate }
+    return $script:ChromaUpdateSameWay
+}
+
+function Test-ChromaRepoRoot {
+    param([string]$Path)
+    # A clone is only the repository root: .git beside install.ps1 and Chroma/.
+    # A .git farther up, such as a dotfiles repository in HOME, does not count.
+    if (-not $Path) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $Path '.git'))) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $Path 'install.ps1') -PathType Leaf)) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $Path 'Chroma') -PathType Container)) { return $false }
+    return $true
+}
+
+function Get-ChromaGitRoot {
+    param([string]$Start)
+    if (-not $Start) { return '' }
+    if (Test-ChromaRepoRoot $Start) { return $Start }
+    $parent = Split-Path -Parent $Start
+    if ($parent -and $parent -ne $Start -and (Test-ChromaRepoRoot $parent)) { return $parent }
+    return ''
+}
+
+function Test-ChromaGitCheckout {
+    param([string]$Start)
+    return [bool](Get-ChromaGitRoot $Start)
+}
+
+function ConvertTo-ChromaMarkerJsonString {
+    param([AllowNull()][string]$Value)
+    if ($null -eq $Value) { return '' }
+    $builder = New-Object System.Text.StringBuilder
+    foreach ($ch in $Value.ToCharArray()) {
+        $code = [int]$ch
+        if ($ch -eq '\') { [void]$builder.Append('\\') }
+        elseif ($ch -eq '"') { [void]$builder.Append('\"') }
+        elseif ($code -lt 32) { [void]$builder.Append(('\u{0:x4}' -f $code)) }
+        else { [void]$builder.Append($ch) }
+    }
+    return $builder.ToString()
+}
+
+function Get-ChromaMarkerSource {
+    param([string]$Path)
+    # source is display text. It is never executed, imported, or dot-sourced.
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
+    $text = Read-ChromaCappedUtf8 -Path $Path -Limit 4096
+    if ($null -eq $text -or $text.Trim() -eq '') { return '' }
+    $doc = $null
+    try { $doc = ConvertFrom-Json -InputObject $text -ErrorAction Stop }
+    catch { return '' }
+    if ($null -eq $doc) { return '' }
+    $sourceProp = $doc.PSObject.Properties['source']
+    if (-not $sourceProp -or $null -eq $sourceProp.Value) { return '' }
+    if ($sourceProp.Value -isnot [string]) { return '' }
+    return [string]$sourceProp.Value
+}
+
+function Get-ChromaInstallSourceKind {
+    param([string]$SourceRoot)
+    $info = Join-Path $SourceRoot 'PSGetModuleInfo.xml'
+    if (Test-Path -LiteralPath $info) {
+        $text = Read-ChromaCappedUtf8 -Path $info -Limit 65536
+        if ($null -ne $text) {
+            $kind = Get-ChromaGalleryInstallerKind $text
+            # The source still says Update-PSResource or Update-Module because
+            # the XML is beside it. The copy records that same kind, so its
+            # update line names the Gallery command and then chroma install.
+            if ($kind -eq 'psresourceget' -or $kind -eq 'powershellget') { return $kind }
+        }
+        # The file is there but unrecognized, oversized, linked, or unreadable.
+        return 'gallery'
+    }
+    $marker = Join-Path $SourceRoot '.chroma-copied-from.json'
+    if (Test-Path -LiteralPath $marker) {
+        $copied = Get-ChromaCopiedFromKind $marker
+        if (Test-ChromaCopiedFromKindName $copied) { return $copied }
+        return 'other'
+    }
+    if (Test-ChromaGitCheckout $SourceRoot) { return 'git' }
+    return 'other'
+}
+
+function Write-ChromaCopiedFromMarker {
+    param(
+        [string]$Destination,
+        [string]$Kind,
+        [string]$Source = ''
+    )
+    $edition = Get-ChromaEdition
+    if ($edition -ne 'Desktop' -and $edition -ne 'Core') { $edition = 'Core' }
+    if (-not (Test-ChromaCopiedFromKindName $Kind)) { $Kind = 'other' }
+    # source is a display path. It is never executed, imported, or dot-sourced.
+    $json = '{"edition":"' + $edition + '","kind":"' + $Kind + '"'
+    if ($Source) {
+        $json = $json + ',"source":"' + (ConvertTo-ChromaMarkerJsonString $Source) + '"'
+    }
+    $json = $json + '}' + "`n"
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText((Join-Path $Destination '.chroma-copied-from.json'), $json, $utf8)
+}
+
+function Get-ChromaInstallUpdateLine {
+    # Both Gallery installers write PSGetModuleInfo.xml beside the manifest.
+    # A link, reparse point, directory, FIFO, or other non-file is not opened.
+    # A regular file is read with a shared read-only stream. Import-Clixml is
+    # never used, and the marker is never dot-sourced.
+    $info = Join-Path $script:ChromaModuleRoot 'PSGetModuleInfo.xml'
+    if (Test-Path -LiteralPath $info) {
+        $text = Read-ChromaCappedUtf8 -Path $info -Limit 65536
+        if ($null -eq $text) { return $script:ChromaUpdateEither }
+        $kind = Get-ChromaGalleryInstallerKind $text
+        if ($kind -eq 'psresourceget') { return $script:ChromaUpdatePsResource }
+        if ($kind -eq 'powershellget') { return $script:ChromaUpdateModule }
+        return $script:ChromaUpdateEither
+    }
+    $marker = Join-Path $script:ChromaModuleRoot '.chroma-copied-from.json'
+    if (Test-Path -LiteralPath $marker) {
+        return (Get-ChromaCopiedFromUpdateLine -Kind (Get-ChromaCopiedFromKind $marker) -Edition (Get-ChromaCopiedFromEdition $marker))
+    }
+    if (Test-ChromaGitCheckout $script:ChromaModuleRoot) { return $script:ChromaInstallUpdate }
+    return $script:ChromaUpdateSameWay
+}
+
+function Get-ChromaBackupDirectory {
+    return (Join-Path (Get-ChromaHome) 'backups')
+}
+
+function Test-ChromaHomeIsLink {
+    $chromaHome = Get-ChromaHome
+    if ($chromaHome -and (Test-ChromaPathIsLink $chromaHome)) { return $true }
+    return $false
+}
+
+function Test-ChromaBackupDirectoryIsLink {
+    $root = Get-ChromaBackupDirectory
+    if ($root -and (Test-ChromaPathIsLink $root)) { return $true }
+    return $false
+}
+
+function Test-ChromaBackupRootIsLink {
+    if (Test-ChromaHomeIsLink) { return $true }
+    if (Test-ChromaBackupDirectoryIsLink) { return $true }
+    return $false
+}
+
+function Get-ChromaBackupFiles {
+    param([switch]$IncludeLinked)
+    $root = Get-ChromaBackupDirectory
+    if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { return @() }
+    if (-not $IncludeLinked -and (Test-ChromaBackupRootIsLink)) { return @() }
+    $found = New-Object System.Collections.Generic.List[object]
+    foreach ($item in @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue)) {
+        if ($null -eq $item -or $item.PSIsContainer) { continue }
+        if ($item.Name -notmatch '^\d{8}T\d{9}Z-(\d+-)?[^\\/]+$') { continue }
+        if (-not (Test-ChromaRegularFile -Item $item -Path $item.FullName)) { continue }
+        $found.Add($item)
+    }
+    return @($found.ToArray())
+}
+
+function Get-ChromaKeptBackupsMessage {
+    return ("Kept Chroma's backups of settings.json and your PowerShell profiles in '" + (Get-ChromaBackupDirectory) + "'. Delete that folder if you don't need them.")
+}
+
+function Get-ChromaLinkedKeptBackupsMessage {
+    return ("Kept Chroma's backups of settings.json and your PowerShell profiles in '" + (Get-ChromaBackupDirectory) + "', which is a link to another location.")
+}
+
+function Get-ChromaLinkedBackupMessage {
+    return ("Didn't delete the backups in '" + (Get-ChromaBackupDirectory) + "', because that folder is a link to another location.")
+}
+
+function Get-ChromaHomeLinkBackupMessage {
+    $backups = Get-ChromaBackupDirectory
+    $chromaHome = Get-ChromaHome
+    return ("Didn't delete the backups in '" + $backups + "', because '" + $chromaHome + "' is a link to another location.")
+}
+
+function Get-ChromaRemovedBackupsMessage {
+    param([int]$Count)
+    if ($Count -eq 1) { return 'Deleted 1 backup.' }
+    return ('Deleted ' + $Count + ' backups.')
+}
+
+function Get-ChromaKeptBackupCountMessage {
+    param(
+        [int]$Count,
+        [string]$Path
+    )
+    if ($Count -eq 1) { return ("Kept 1 backup in '" + $Path + "'.") }
+    return ('Kept ' + $Count + ' backups in ''' + $Path + '''.')
+}
+
+function Get-ChromaThisRunBackupMessage {
+    param(
+        [int]$Count,
+        [string]$Path,
+        [switch]$AfterKeptCount
+    )
+    if ($Count -le 0) { return '' }
+    if ($AfterKeptCount) {
+        if ($Count -eq 1) { return 'Also kept the backup this uninstall just made.' }
+        return ('Also kept the ' + $Count + ' backups this uninstall just made.')
+    }
+    if ($Count -eq 1) { return ("Kept the backup this uninstall just made, in '" + $Path + "'.") }
+    return ("Kept the " + $Count + " backups this uninstall just made, in '" + $Path + "'.")
+}
+
+function Get-ChromaCreatedBackupPaths {
+    param(
+        [string[]]$Before,
+        [switch]$IncludeLinked
+    )
+    $known = @{}
+    foreach ($path in @($Before)) {
+        if ($path) { $known[[string]$path] = $true }
+    }
+    $created = New-Object System.Collections.Generic.List[string]
+    foreach ($item in @(Get-ChromaBackupFiles -IncludeLinked:$IncludeLinked)) {
+        if (-not $item) { continue }
+        $full = [string]$item.FullName
+        if (-not $known.ContainsKey($full)) { $created.Add($full) }
+    }
+    return @($created.ToArray())
+}
+
+function Test-ChromaUninstallShouldProcess {
+    param(
+        $Cmdlet,
+        [string]$Target,
+        [string]$Action
+    )
+    # A missing host or a prompt that runs out of input is a decline. The
+    # caller is still in the decision phase, so nothing has been changed.
+    if ($null -eq $Cmdlet) { return 'failed' }
+    try {
+        if ([bool]$Cmdlet.ShouldProcess($Target, $Action)) { return 'yes' }
+        return 'no'
+    }
+    catch {
+        return 'failed'
+    }
 }
 
 function Get-ChromaDocumentsPath {
@@ -44,13 +623,27 @@ function Get-ChromaInstallVersionFromManifest {
     return $version
 }
 
+function Test-ChromaGalleryMetadataName {
+    param([string]$Name)
+    if (-not $Name) { return $false }
+    if ($Name -eq 'PSGetModuleInfo.xml') { return $true }
+    if ($Name -eq '.chroma-copied-from.json') { return $true }
+    if ($Name -like 'InstalledScriptInfos*') { return $true }
+    return $false
+}
+
 function Copy-ChromaDirectory {
-    param([string]$Source, [string]$Destination)
+    param(
+        [string]$Source,
+        [string]$Destination,
+        [switch]$SkipGalleryMetadata
+    )
     if (-not (Test-Path -LiteralPath $Source)) { return }
     if (-not (Test-Path -LiteralPath $Destination)) {
         New-Item -ItemType Directory -Path $Destination -Force -ErrorAction Stop | Out-Null
     }
     foreach ($item in @(Get-ChildItem -LiteralPath $Source -Force -ErrorAction Stop)) {
+        if ($SkipGalleryMetadata -and (Test-ChromaGalleryMetadataName $item.Name)) { continue }
         Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $Destination $item.Name) -Recurse -Force -ErrorAction Stop
     }
 }
@@ -366,7 +959,8 @@ function Clear-ChromaRemovingCopies {
                     $text = $text + ' ' + (Get-ChromaUninstallFinishLine -FromInstallScript ([bool]$FromInstallScript))
                 }
             }
-            Stop-Chroma 3 $text
+            Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+            Stop-Chroma 3 $text -Exception $_.Exception
         }
     }
 }
@@ -403,8 +997,22 @@ function Clear-ChromaInstallTemps {
 }
 
 function Copy-ChromaInstallTree {
-    param([string]$SourceRoot, [string]$ContentRoot, [string]$Destination)
-    Copy-ChromaDirectory -Source $SourceRoot -Destination $Destination
+    param(
+        [string]$SourceRoot,
+        [string]$ContentRoot,
+        [string]$Destination,
+        [string]$Kind
+    )
+    Copy-ChromaDirectory -Source $SourceRoot -Destination $Destination -SkipGalleryMetadata
+    if (-not (Test-ChromaCopiedFromKindName $Kind)) { $Kind = Get-ChromaInstallSourceKind $SourceRoot }
+    $markerSource = ''
+    if ($Kind -eq 'git') {
+        $markerSource = Get-ChromaGitRoot $SourceRoot
+        if (-not $markerSource) {
+            $markerSource = Get-ChromaMarkerSource (Join-Path $SourceRoot '.chroma-copied-from.json')
+        }
+    }
+    Write-ChromaCopiedFromMarker -Destination $Destination -Kind $Kind -Source $markerSource
     $destThemes = Join-Path $Destination 'themes'
     if (-not (Test-Path -LiteralPath $destThemes)) {
         Copy-ChromaDirectory -Source (Join-Path $ContentRoot 'themes') -Destination $destThemes
@@ -425,7 +1033,12 @@ function Copy-ChromaInstallTree {
 }
 
 function Publish-ChromaInstallFolder {
-    param([string]$SourceRoot, [string]$ContentRoot, [string]$Target)
+    param(
+        [string]$SourceRoot,
+        [string]$ContentRoot,
+        [string]$Target,
+        [string]$Kind
+    )
     $parent = Split-Path -Parent $Target
     $leaf = Split-Path -Leaf $Target
     if (-not (Test-Path -LiteralPath $parent)) {
@@ -440,7 +1053,7 @@ function Publish-ChromaInstallFolder {
     $published = $false
     try {
         New-Item -ItemType Directory -Path $temp -Force -ErrorAction Stop | Out-Null
-        Copy-ChromaInstallTree -SourceRoot $SourceRoot -ContentRoot $ContentRoot -Destination $temp
+        Copy-ChromaInstallTree -SourceRoot $SourceRoot -ContentRoot $ContentRoot -Destination $temp -Kind $Kind
         if (Test-Path -LiteralPath $Target) {
             Rename-Item -LiteralPath $Target -NewName $backupName -ErrorAction Stop
             $renamedOld = $true
@@ -475,7 +1088,8 @@ function Install-ChromaModule {
         [switch]$Json,
         [string]$Documents,
         [string]$SourceRoot,
-        [string]$ContentRoot
+        [string]$ContentRoot,
+        [string]$SourceKind
     )
     $docs = Get-ChromaDocumentsPath -Documents $Documents
     if (-not $SourceRoot) { $SourceRoot = $script:ChromaModuleRoot }
@@ -505,7 +1119,8 @@ function Install-ChromaModule {
         foreach ($moduleDir in @($approvedModules)) {
             $blockedTree = Get-ChromaTreeRemovalBlock $moduleDir
             if ($blockedTree) {
-                Stop-Chroma 3 ("Could not uninstall because '" + $blockedTree + "' cannot be written. Chroma was left in place.")
+                $blockedPath = Get-ChromaBlockPath $blockedTree
+                Stop-Chroma 3 ("Could not uninstall because '" + $blockedPath + "' cannot be written. Chroma was left in place.") -Exception (Get-ChromaBlockException $blockedTree)
             }
             foreach ($versionDir in @(Get-ChromaInstalledVersionDirectories $moduleDir)) {
                 $versionDirs.Add($versionDir)
@@ -518,7 +1133,8 @@ function Install-ChromaModule {
                 $stagedResult = Remove-ChromaStagedVersionDirs -VersionDirs $versionDirs.ToArray()
             }
             catch {
-                Stop-Chroma 3 (Get-ChromaIoMessage -ErrorRecord $_ -Path $named -Verb 'remove')
+                Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+                Stop-Chroma 3 (Get-ChromaIoMessage -ErrorRecord $_ -Path $named -Verb 'remove') -Exception $_.Exception
             }
             $partial = @($stagedResult.Partial | Where-Object { $_ })
             $complete = @()
@@ -565,25 +1181,70 @@ function Install-ChromaModule {
         }
         return
     }
+    $installKind = $SourceKind
+    if (-not (Test-ChromaCopiedFromKindName $installKind)) {
+        $installKind = Get-ChromaInstallSourceKind $SourceRoot
+    }
+    # install.ps1 passes git only when .git sits beside install.ps1 and Chroma/.
+    # chroma install gets git from that same repository root or a git marker.
+    # A copy of recognized Gallery XML records that installer kind.
+    # The running edition is not recopied, but a git install still records the
+    # marker there and keeps an existing source string.
     $skipped = New-Object System.Collections.Generic.List[string]
     $skippedRunning = New-Object System.Collections.Generic.List[string]
+    $galleryLeftAlone = New-Object System.Collections.Generic.List[string]
     $runningFromInstall = $false
     foreach ($target in $targets) {
         $moduleInside = Test-ChromaPathIsInside -Inner $script:ChromaModuleRoot -Outer $target
         $sourceInside = Test-ChromaPathIsInside -Inner $SourceRoot -Outer $target
+        $moduleDir = Split-Path -Parent $target
+        $runningEdition = $moduleInside
+        if (-not $runningEdition -and $moduleDir) {
+            $runningEdition = Test-ChromaPathIsInside -Inner $script:ChromaModuleRoot -Outer $moduleDir
+        }
+        $galleryKind = Get-ChromaGalleryKindForEdition $target
+        if ($galleryKind -eq 'psresourceget' -or $galleryKind -eq 'powershellget') {
+            # A Gallery edition is not rewritten and not prompted. The left-alone
+            # line is only for the other edition. The running copy keeps its note.
+            $skipped.Add($target)
+            if ($runningEdition) {
+                $runningFromInstall = $true
+                $skippedRunning.Add($target)
+            }
+            else {
+                $editionName = Get-ChromaInstallEditionName $target
+                if ($editionName) {
+                    $galleryLeftAlone.Add((Get-ChromaGalleryLeftAloneMessage -Edition $editionName -Kind $galleryKind))
+                }
+            }
+            continue
+        }
         if ($moduleInside) { $runningFromInstall = $true }
         if ($moduleInside -or $sourceInside) {
             $skipped.Add($target)
             if ($moduleInside) { $skippedRunning.Add($target) }
+            if ($installKind -eq 'git' -and -not $WhatIfPreference -and (Test-Path -LiteralPath $target -PathType Container)) {
+                $markerSource = Get-ChromaGitRoot $SourceRoot
+                if (-not $markerSource) { $markerSource = Get-ChromaGitRoot $script:ChromaModuleRoot }
+                if (-not $markerSource) { $markerSource = Get-ChromaMarkerSource (Join-Path $target '.chroma-copied-from.json') }
+                if (-not $markerSource) { $markerSource = Get-ChromaMarkerSource (Join-Path $SourceRoot '.chroma-copied-from.json') }
+                Write-ChromaCopiedFromMarker -Destination $target -Kind 'git' -Source $markerSource
+            }
             continue
         }
         if (-not $PSCmdlet.ShouldProcess($target, 'Install Chroma')) { continue }
         try {
-            Publish-ChromaInstallFolder -SourceRoot $SourceRoot -ContentRoot $ContentRoot -Target $target
+            Publish-ChromaInstallFolder -SourceRoot $SourceRoot -ContentRoot $ContentRoot -Target $target -Kind $installKind
             $changed.Add($target)
         }
         catch {
-            Stop-Chroma 3 (Get-ChromaIoMessage -ErrorRecord $_ -Path $target -Verb 'write')
+            Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+            $writeMessage = Get-ChromaIoMessage -ErrorRecord $_ -Path $target -Verb 'write'
+            if (Test-ChromaAccessDeniedException $_.Exception) {
+                $denied = Get-ChromaAccessDeniedException $_.Exception
+                $writeMessage = Get-ChromaFileAccessMessage -Action 'write' -Path $target -Exception $denied
+            }
+            Stop-Chroma 3 $writeMessage -Exception $_.Exception
         }
     }
     $lines = New-Object System.Collections.Generic.List[string]
@@ -616,7 +1277,14 @@ function Install-ChromaModule {
     if ($changed.Count -gt 0) {
         $lines.Add($script:ChromaInstallNext)
     }
-    if ($runningFromInstall) { $lines.Add($script:ChromaInstallUpdate) }
+    $updateLine = ''
+    if ($runningFromInstall) {
+        $updateLine = Get-ChromaInstallUpdateLine
+        $lines.Add($updateLine)
+    }
+    foreach ($leftAlone in @($galleryLeftAlone)) {
+        if ($leftAlone) { $lines.Add($leftAlone) }
+    }
     $global:LASTEXITCODE = 0
     if ($Json) {
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
@@ -628,7 +1296,8 @@ function Install-ChromaModule {
         $payload.Add('skipped', @($skipped.ToArray()))
         $payload.Add('messages', @($lines.ToArray()))
         if ($changed.Count -gt 0) { $payload.Add('next', $script:ChromaInstallNext) }
-        if ($runningFromInstall) { $payload.Add('update', $script:ChromaInstallUpdate) }
+        if ($runningFromInstall) { $payload.Add('update', $updateLine) }
+        if ($galleryLeftAlone.Count -gt 0) { $payload.Add('warnings', @($galleryLeftAlone.ToArray())) }
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
@@ -638,16 +1307,8 @@ function Install-ChromaModule {
 }
 
 function Get-ChromaCheckoutRoot {
-    $dir = $script:ChromaModuleRoot
-    $guard = 0
-    while ($dir -and $guard -lt 12) {
-        $guard++
-        if (Test-Path -LiteralPath (Join-Path $dir '.git')) { return $dir }
-        $parent = Split-Path -Parent $dir
-        if (-not $parent -or $parent -eq $dir) { break }
-        $dir = $parent
-    }
-    return ''
+    # Same rule as a clone: .git directly beside install.ps1 and Chroma/.
+    return (Get-ChromaGitRoot $script:ChromaModuleRoot)
 }
 
 function Test-ChromaPathIsCheckout {
@@ -777,6 +1438,7 @@ function Remove-ChromaStagedVersionDirs {
         $backup = [string]$record.backup
         $deleteFailed = $false
         $marked = $false
+        $deleteException = $null
         $installFault = Get-ChromaInstallFault
         try {
             if ($installFault -eq 'partial-delete' -or $installFault -eq 'partial-then-rename-back') {
@@ -801,6 +1463,7 @@ function Remove-ChromaStagedVersionDirs {
             }
         }
         catch {
+            $deleteException = $_.Exception
             if (Test-Path -LiteralPath $backup) {
                 $deleteFailed = $true
                 $markerPath = Join-Path $backup '.chroma-partial'
@@ -835,16 +1498,18 @@ function Remove-ChromaStagedVersionDirs {
                 $complete.Add($backup)
             }
             return [pscustomobject]@{
-                Removed  = @($removed.ToArray())
-                Partial  = @($partial.ToArray())
-                Complete = @($complete.ToArray())
+                Removed   = @($removed.ToArray())
+                Partial   = @($partial.ToArray())
+                Complete  = @($complete.ToArray())
+                Exception = $deleteException
             }
         }
     }
     return [pscustomobject]@{
-        Removed  = @($removed.ToArray())
-        Partial  = @($partial.ToArray())
-        Complete = @()
+        Removed   = @($removed.ToArray())
+        Partial   = @($partial.ToArray())
+        Complete  = @()
+        Exception = $null
     }
 }
 
@@ -878,6 +1543,32 @@ function Format-ChromaKeptThemesMessage {
     return ('Your ' + $Count + ' imported ' + $noun + ' ' + $verb + ' still in ' + $Path + '. Reinstall anytime to use ' + $word + ', or run chroma uninstall -RemoveThemes to delete ' + $word + ' too.')
 }
 
+function New-ChromaRemovalBlock {
+    param([string]$Path, $Exception)
+    if (-not $Exception) {
+        $Exception = New-Object System.UnauthorizedAccessException ("Access to the path '" + $Path + "' is denied.")
+    }
+    if ($Exception -is [System.Management.Automation.ErrorRecord]) { $Exception = $Exception.Exception }
+    Set-ChromaExceptionOp -Exception $Exception -Op 'write'
+    return [pscustomobject]@{ Path = [string]$Path; Exception = $Exception }
+}
+
+function Get-ChromaBlockPath {
+    param($Block)
+    if ($null -eq $Block -or $Block -eq '') { return '' }
+    $prop = $Block.PSObject.Properties['Path']
+    if ($prop -and $null -ne $prop.Value -and [string]$prop.Value) { return [string]$prop.Value }
+    return [string]$Block
+}
+
+function Get-ChromaBlockException {
+    param($Block)
+    if ($null -eq $Block) { return $null }
+    $prop = $Block.PSObject.Properties['Exception']
+    if ($prop) { return $prop.Value }
+    return $null
+}
+
 function Get-ChromaDirectoryProbeFailure {
     param([string]$Directory)
     if (-not $Directory -or -not (Test-Path -LiteralPath $Directory)) { return '' }
@@ -891,19 +1582,19 @@ function Get-ChromaDirectoryProbeFailure {
         [System.IO.File]::WriteAllText($probe, 'ok')
     }
     catch {
-        return $item.FullName
+        return (New-ChromaRemovalBlock -Path $item.FullName -Exception $_.Exception)
     }
     if ((Get-ChromaInstallFault) -eq 'probe-delete') {
         $script:ChromaInstallFault = ''
-        return $probe
+        return (New-ChromaRemovalBlock -Path $probe)
     }
     try {
         [System.IO.File]::Delete($probe)
     }
     catch {
-        if (Test-Path -LiteralPath $probe) { return $probe }
+        if (Test-Path -LiteralPath $probe) { return (New-ChromaRemovalBlock -Path $probe -Exception $_.Exception) }
     }
-    if (Test-Path -LiteralPath $probe) { return $probe }
+    if (Test-Path -LiteralPath $probe) { return (New-ChromaRemovalBlock -Path $probe) }
     return ''
 }
 
@@ -979,7 +1670,7 @@ function Get-ChromaTreeRemovalBlock {
     # On this runtime a directory probe is a file that is created and deleted.
     # If that file remains, its path is the failure, not the directory.
     if ($env:OS -eq 'Windows_NT') {
-        if (-not (Test-ChromaPathAcceptsRemoval -Path $Root -Directory $true)) { return $Root }
+        if (-not (Test-ChromaPathAcceptsRemoval -Path $Root -Directory $true)) { return (New-ChromaRemovalBlock -Path $Root) }
     }
     else {
         $probeFailure = Get-ChromaDirectoryProbeFailure $Root
@@ -991,7 +1682,7 @@ function Get-ChromaTreeRemovalBlock {
             if ($nested) { return $nested }
         }
         elseif (-not (Test-ChromaPathAcceptsRemoval -Path $child.FullName -Directory $false)) {
-            return $child.FullName
+            return (New-ChromaRemovalBlock -Path $child.FullName)
         }
     }
     return ''
@@ -1064,25 +1755,25 @@ function Get-ChromaUninstallWritableFailure {
             if ($null -eq $file) { continue }
             $path = [string](Get-ChromaDictValue $file 'path')
             if (-not $path) { continue }
-            if (-not (Test-ChromaPathAcceptsRemoval -Path $path -Directory $false)) { return $path }
+            if (-not (Test-ChromaPathAcceptsRemoval -Path $path -Directory $false)) { return (New-ChromaRemovalBlock -Path $path) }
         }
     }
     # Probe the state file itself. A writable folder still cannot record the
     # restored hash when state.json is read-only, and the retry then warns
     # that settings.json was edited after apply.
     if ($StatePath -and (Test-Path -LiteralPath $StatePath) -and -not (Test-ChromaPathIsCheckout $StatePath)) {
-        if (-not (Test-ChromaPathAcceptsRemoval -Path $StatePath -Directory $false)) { return $StatePath }
+        if (-not (Test-ChromaPathAcceptsRemoval -Path $StatePath -Directory $false)) { return (New-ChromaRemovalBlock -Path $StatePath) }
     }
     if ($RemoveThemes -and $LibraryPath -and (Test-Path -LiteralPath $LibraryPath) -and -not (Test-ChromaPathIsCheckout $LibraryPath)) {
         $parent = Split-Path -Parent $LibraryPath
-        if (-not (Test-ChromaPathAcceptsRemoval -Path $LibraryPath -Directory $true)) { return $LibraryPath }
-        if (-not (Test-ChromaPathAcceptsRemoval -Path $parent -Directory $true)) { return $LibraryPath }
+        if (-not (Test-ChromaPathAcceptsRemoval -Path $LibraryPath -Directory $true)) { return (New-ChromaRemovalBlock -Path $LibraryPath) }
+        if (-not (Test-ChromaPathAcceptsRemoval -Path $parent -Directory $true)) { return (New-ChromaRemovalBlock -Path $LibraryPath) }
     }
     foreach ($moduleDir in @($ModuleDirs)) {
         if (-not $moduleDir -or -not (Test-Path -LiteralPath $moduleDir)) { continue }
         if (Test-ChromaPathIsCheckout $moduleDir) { continue }
         $parent = Split-Path -Parent $moduleDir
-        if (-not (Test-ChromaPathAcceptsRemoval -Path $parent -Directory $true)) { return $moduleDir }
+        if (-not (Test-ChromaPathAcceptsRemoval -Path $parent -Directory $true)) { return (New-ChromaRemovalBlock -Path $moduleDir) }
         $blockedTree = Get-ChromaTreeRemovalBlock $moduleDir
         if ($blockedTree) { return $blockedTree }
     }
@@ -1230,7 +1921,7 @@ function Remove-ChromaStateFolder {
     $removed = $false
     $library = Get-ChromaLibraryPath
     if ($RemoveThemes -and $library -and (Test-Path -LiteralPath $library) -and -not (Test-ChromaPathIsCheckout $library)) {
-        Remove-Item -LiteralPath $library -Recurse -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $library -Recurse -Force -Confirm:$false -ErrorAction Stop
         $script:ChromaUninstallRemovedThemes = $true
         $removed = $true
     }
@@ -1239,7 +1930,7 @@ function Remove-ChromaStateFolder {
     }
     $state = Get-ChromaStatePath
     if ($state -and (Test-Path -LiteralPath $state) -and -not (Test-ChromaPathIsCheckout $state)) {
-        Remove-Item -LiteralPath $state -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $state -Force -Confirm:$false -ErrorAction Stop
         $removed = $true
     }
     return $removed
@@ -1254,6 +1945,7 @@ function Uninstall-ChromaModule {
     param(
         [switch]$Json,
         [switch]$RemoveThemes,
+        [switch]$RemoveBackups,
         [switch]$FromInstallScript,
         [string]$Documents
     )
@@ -1281,7 +1973,8 @@ function Uninstall-ChromaModule {
     if ($statePath -and (Test-Path -LiteralPath $statePath)) {
         try { $state = Read-ChromaState }
         catch {
-            Stop-Chroma 3 (Get-ChromaIoMessage -ErrorRecord $_ -Path $statePath -Verb 'read')
+            Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+            Stop-Chroma 3 (Get-ChromaIoMessage -ErrorRecord $_ -Path $statePath -Verb 'read') -Exception $_.Exception
         }
     }
     $hasApply = Test-ChromaStateHasApply $state
@@ -1307,12 +2000,39 @@ function Uninstall-ChromaModule {
         }
         $plan.Add('Remove ' + $moduleDir)
     }
+    $homeLinked = Test-ChromaHomeIsLink
+    $backupsLinked = Test-ChromaBackupDirectoryIsLink
+    $backupRootLinked = ($homeLinked -or $backupsLinked)
+    $backupWarning = ''
+    if ($RemoveBackups -and $homeLinked) {
+        $backupWarning = Get-ChromaHomeLinkBackupMessage
+    }
+    elseif ($RemoveBackups -and $backupsLinked) {
+        $backupWarning = Get-ChromaLinkedBackupMessage
+    }
+    $linkedKept = ''
+    if (-not $RemoveBackups -and $backupRootLinked) {
+        $linkedKept = Get-ChromaLinkedKeptBackupsMessage
+    }
+    $backupFiles = @()
+    if (-not $backupRootLinked) { $backupFiles = @(Get-ChromaBackupFiles) }
+    if ($RemoveBackups -and -not $backupRootLinked) {
+        foreach ($backupFile in @($backupFiles)) {
+            if ($backupFile) { $plan.Add("Delete backup '" + $backupFile.FullName + "'") }
+        }
+    }
+    $backupNotices = New-Object System.Collections.Generic.List[string]
+    if ($backupWarning) { $backupNotices.Add($backupWarning) }
+    if ($linkedKept) { $backupNotices.Add($linkedKept) }
     # A recorded settings file that is a folder fails before -WhatIf prints a plan.
     $recordedFolder = Get-ChromaRecordedFolderPath -State $state -StatePath $statePath
     if ($recordedFolder) {
-        Stop-Chroma 3 ("Can't read '" + $recordedFolder + "' because it's a folder, not a file.")
+        $folderEx = New-Object System.IO.IOException ("Can't read '" + $recordedFolder + "' because it's a folder, not a file.")
+        Set-ChromaExceptionOp -Exception $folderEx -Op 'read'
+        Stop-Chroma 3 ("Can't read '" + $recordedFolder + "' because it's a folder, not a file.") -Exception $folderEx
     }
-    if (-not $PSCmdlet.ShouldProcess('Chroma', 'Uninstall')) {
+    # -WhatIf prints the plan and stops. Prompts come next, still before any change.
+    if ($WhatIfPreference) {
         $global:LASTEXITCODE = 0
         if ($Json) {
             $payload = New-Object System.Collections.Specialized.OrderedDictionary
@@ -1322,8 +2042,13 @@ function Uninstall-ChromaModule {
             $payload.Add('plan', @($plan.ToArray()))
             $payload.Add('undone', $false)
             $payload.Add('uninstalled', @())
+            if ($backupNotices.Count -gt 0) { $payload.Add('messages', @($backupNotices.ToArray())) }
+            if ($backupWarning) { $payload.Add('warnings', @($backupWarning)) }
             Write-Output (ConvertTo-ChromaResultJson $payload)
             return
+        }
+        foreach ($notice in @($backupNotices)) {
+            if ($notice) { Write-ChromaHostMessage -Message $notice -Literal }
         }
         foreach ($planLine in @($plan)) {
             if ($planLine) { Write-ChromaHostMessage -Message ('What if: ' + $planLine) }
@@ -1332,12 +2057,67 @@ function Uninstall-ChromaModule {
     }
     $blocked = Get-ChromaUninstallWritableFailure -State $state -ModuleDirs $moduleDirs -StatePath $statePath -LibraryPath $libraryPath -RemoveThemes ([bool]$RemoveThemes)
     if ($blocked) {
+        $blockedPath = Get-ChromaBlockPath $blocked
+        $blockedException = Get-ChromaBlockException $blocked
         $blockedFolder = Get-ChromaRecordedFolderPath -State $state -StatePath $statePath
-        if ($blockedFolder -and (Test-ChromaSameSettingsPath $blockedFolder $blocked)) {
-            Stop-Chroma 3 ("Can't read '" + $blocked + "' because it's a folder, not a file.")
+        if ($blockedFolder -and (Test-ChromaSameSettingsPath $blockedFolder $blockedPath)) {
+            $folderEx = New-Object System.IO.IOException ("Can't read '" + $blockedPath + "' because it's a folder, not a file.")
+            Set-ChromaExceptionOp -Exception $folderEx -Op 'read'
+            Stop-Chroma 3 ("Can't read '" + $blockedPath + "' because it's a folder, not a file.") -Exception $folderEx
         }
-        Stop-Chroma 3 ("Could not uninstall because '" + $blocked + "' cannot be written. Chroma was left in place.")
+        Stop-Chroma 3 ("Could not uninstall because '" + $blockedPath + "' cannot be written. Chroma was left in place.") -Exception $blockedException
     }
+    # One uninstall prompt, then one prompt per older backup. Nothing is changed
+    # until both have been answered. Backups this uninstall creates are not
+    # prompted. Running out of input on a backup prompt declines the rest.
+    $olderBackupPaths = New-Object System.Collections.Generic.List[string]
+    foreach ($backupFile in @($backupFiles)) {
+        if ($backupFile) { $olderBackupPaths.Add([string]$backupFile.FullName) }
+    }
+    $linkedBackupSnapshot = New-Object System.Collections.Generic.List[string]
+    if ($RemoveBackups -and $backupRootLinked) {
+        foreach ($backupFile in @(Get-ChromaBackupFiles -IncludeLinked)) {
+            if ($backupFile) { $linkedBackupSnapshot.Add([string]$backupFile.FullName) }
+        }
+    }
+    $uninstallAnswer = Test-ChromaUninstallShouldProcess -Cmdlet $PSCmdlet -Target 'Chroma' -Action 'Uninstall Chroma'
+    if ($uninstallAnswer -ne 'yes') {
+        $global:LASTEXITCODE = 0
+        if ($Json) {
+            $payload = New-Object System.Collections.Specialized.OrderedDictionary
+            $payload.Add('ok', $true)
+            $payload.Add('code', 0)
+            $payload.Add('cancelled', $true)
+            $payload.Add('messages', @($script:ChromaUninstallCancelled))
+            Write-Output (ConvertTo-ChromaResultJson $payload)
+            return
+        }
+        Write-ChromaHostMessage -Message $script:ChromaUninstallCancelled
+        return
+    }
+    $declinedBackups = New-Object System.Collections.Generic.List[string]
+    $declinedEveryBackup = $false
+    if ($RemoveBackups -and -not $backupRootLinked -and $olderBackupPaths.Count -gt 0) {
+        $approvedAny = $false
+        $declineRest = $false
+        foreach ($olderPath in @($olderBackupPaths)) {
+            if (-not $olderPath) { continue }
+            if ($declineRest) {
+                $declinedBackups.Add([string]$olderPath)
+                continue
+            }
+            $answer = Test-ChromaUninstallShouldProcess -Cmdlet $PSCmdlet -Target ([string]$olderPath) -Action 'Delete backup'
+            if ($answer -eq 'failed') {
+                $declinedBackups.Add([string]$olderPath)
+                $declineRest = $true
+                continue
+            }
+            if ($answer -eq 'yes') { $approvedAny = $true }
+            else { $declinedBackups.Add([string]$olderPath) }
+        }
+        if (-not $approvedAny) { $declinedEveryBackup = $true }
+    }
+    $ConfirmPreference = 'None'
     $stamps = @{}
     if ($state) {
         foreach ($file in @(Get-ChromaDictValue $state 'files')) {
@@ -1371,7 +2151,10 @@ function Uninstall-ChromaModule {
             # Per-entry errors and other undo failures already say what happened.
             # Keep that text, including -Json, and do not add the success line.
             # A later uninstall finds the same saved tab and prints it again.
-            if ($undoExit -le 0) { $global:LASTEXITCODE = 3 }
+            if ($undoExit -le 0) {
+                $global:LASTEXITCODE = 3
+                $script:ChromaKeepExitCode = $true
+            }
             if (-not $script:ChromaInsideCli -and $script:ChromaDirectErrorLine) {
                 Write-ChromaOrdinaryError -Message ([string]$script:ChromaDirectErrorLine) -RecommendedAction ([string]$script:ChromaDirectErrorAction) -Cmdlet $PSCmdlet -ErrorId ([string]$script:ChromaDirectErrorId) -Category $script:ChromaDirectErrorCategory -TargetObject $script:ChromaDirectErrorTarget
                 return
@@ -1422,7 +2205,8 @@ function Uninstall-ChromaModule {
         if (-not $stateTarget) { $stateTarget = Get-ChromaHome }
         $changed = @(Get-ChromaUninstallDoneLines -Stamps $stamps -ProfilePaths $profilePaths -RemovedThemes ([bool]$script:ChromaUninstallRemovedThemes))
         $left = @(Get-ChromaUninstallRemainder -StatePath $stateTarget -ModuleDirs $moduleDirs)
-        Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed -Left $left -FromInstallScript ([bool]$FromInstallScript))
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+        Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed -Left $left -FromInstallScript ([bool]$FromInstallScript)) -Exception $_.Exception
     }
     $stateFileRemoved = $false
     if ($hadStateFile -and $statePath -and -not (Test-Path -LiteralPath $statePath)) { $stateFileRemoved = $true }
@@ -1449,7 +2233,8 @@ function Uninstall-ChromaModule {
     catch {
         $changed = @(Get-ChromaUninstallDoneLines -Stamps $stamps -ProfilePaths $profilePaths -RemovedState $stateFileRemoved -RemovedThemes ([bool]$script:ChromaUninstallRemovedThemes))
         $left = @(Get-ChromaUninstallRemainder -StatePath $statePath -ModuleDirs $moduleDirs)
-        Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed -Left $left -FromInstallScript ([bool]$FromInstallScript))
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+        Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed -Left $left -FromInstallScript ([bool]$FromInstallScript)) -Exception $_.Exception
     }
     $partial = @($stagedResult.Partial | Where-Object { $_ })
     $complete = @()
@@ -1457,7 +2242,11 @@ function Uninstall-ChromaModule {
     if ($partial.Count -gt 0 -or $complete.Count -gt 0) {
         $changed = @(Get-ChromaUninstallDoneLines -Stamps $stamps -ProfilePaths $profilePaths -RemovedState $stateFileRemoved -RemovedThemes ([bool]$script:ChromaUninstallRemovedThemes) -RemovedVersions @($stagedResult.Removed))
         $left = @(Get-ChromaUninstallRemainder -StatePath $statePath -ModuleDirs $moduleDirs)
-        Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed -Left $left -Partial $partial -Complete $complete -FromInstallScript ([bool]$FromInstallScript))
+        $stagedException = $null
+        $stagedExProp = $stagedResult.PSObject.Properties['Exception']
+        if ($stagedExProp) { $stagedException = $stagedExProp.Value }
+        if ($stagedException) { Set-ChromaExceptionOp -Exception $stagedException -Op 'write' }
+        Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed -Left $left -Partial $partial -Complete $complete -FromInstallScript ([bool]$FromInstallScript)) -Exception $stagedException
     }
     foreach ($path in @($stagedResult.Removed)) {
         if ($path) { $removed.Add([string]$path) }
@@ -1467,12 +2256,104 @@ function Uninstall-ChromaModule {
     if (-not $RemoveThemes) { $keptThemes = Get-ChromaImportedThemeCount }
     $lines = New-Object System.Collections.Generic.List[string]
     if ($removedRunning) { $lines.Add($script:ChromaUninstallMemory) }
-    $lines.Add($script:ChromaUninstallDone)
+    if ($hasApply) { $lines.Add($script:ChromaUninstallDone) }
+    else { $lines.Add($script:ChromaUninstallNoTheme) }
     foreach ($earlier in @(Get-ChromaEarlierCompleteCopies -ModuleDirs @($moduleDirs.ToArray()))) {
         if ($earlier) { $lines.Add((Format-ChromaEarlierCompleteCopy -Path $earlier)) }
     }
     if ($keptThemes -gt 0) {
         $lines.Add((Format-ChromaKeptThemesMessage -Count $keptThemes -Path $libraryPath))
+    }
+    $removedBackupPaths = New-Object System.Collections.Generic.List[string]
+    $backupLiteral = New-Object System.Collections.Generic.List[string]
+    $printedKeptCount = $false
+    if ($backupWarning) {
+        $lines.Add($backupWarning)
+        $backupLiteral.Add($backupWarning)
+    }
+    elseif ($RemoveBackups) {
+        $backupRoot = Get-ChromaBackupDirectory
+        if (-not $backupRootLinked) {
+            if ($declinedEveryBackup) {
+                $keptOlder = 0
+                foreach ($olderPath in @($olderBackupPaths)) {
+                    if ($olderPath -and (Test-Path -LiteralPath $olderPath)) { $keptOlder++ }
+                }
+                if ($keptOlder -gt 0) {
+                    $keptCountLine = Get-ChromaKeptBackupCountMessage -Count $keptOlder -Path $backupRoot
+                    $lines.Add($keptCountLine)
+                    $backupLiteral.Add($keptCountLine)
+                    $printedKeptCount = $true
+                }
+            }
+            else {
+                $declinedSet = @{}
+                foreach ($declinedPath in @($declinedBackups)) {
+                    if ($declinedPath) { $declinedSet[[string]$declinedPath] = $true }
+                }
+                foreach ($olderPath in @($olderBackupPaths)) {
+                    if (-not $olderPath -or $declinedSet.ContainsKey([string]$olderPath)) { continue }
+                    if (-not (Test-Path -LiteralPath $olderPath)) { continue }
+                    try {
+                        Remove-Item -LiteralPath $olderPath -Force -Confirm:$false -WhatIf:$false -ErrorAction Stop
+                    }
+                    catch {
+                        Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+                        Stop-Chroma 3 (Get-ChromaIoMessage -ErrorRecord $_ -Path $olderPath -Verb 'write') -Exception $_.Exception
+                    }
+                    $removedBackupPaths.Add([string]$olderPath)
+                }
+                if ($backupRoot -and -not (Test-ChromaPathIsLink $backupRoot) -and (Test-Path -LiteralPath $backupRoot -PathType Container)) {
+                    $left = @(Get-ChildItem -LiteralPath $backupRoot -Force -ErrorAction SilentlyContinue)
+                    if ($left.Count -eq 0) {
+                        Remove-Item -LiteralPath $backupRoot -Force -Confirm:$false -WhatIf:$false -ErrorAction Stop
+                    }
+                }
+                if ($removedBackupPaths.Count -gt 0) {
+                    $deletedLine = Get-ChromaRemovedBackupsMessage -Count $removedBackupPaths.Count
+                    $lines.Add($deletedLine)
+                    $backupLiteral.Add($deletedLine)
+                }
+                $keptOlder = 0
+                foreach ($olderPath in @($olderBackupPaths)) {
+                    if ($olderPath -and (Test-Path -LiteralPath $olderPath)) { $keptOlder++ }
+                }
+                if ($keptOlder -gt 0) {
+                    $keptCountLine = Get-ChromaKeptBackupCountMessage -Count $keptOlder -Path $backupRoot
+                    $lines.Add($keptCountLine)
+                    $backupLiteral.Add($keptCountLine)
+                    $printedKeptCount = $true
+                }
+                elseif ($olderBackupPaths.Count -eq 0) {
+                    $emptyLine = 'There were no backups to delete.'
+                    $lines.Add($emptyLine)
+                    $backupLiteral.Add($emptyLine)
+                }
+            }
+        }
+    }
+    elseif ($linkedKept) {
+        $lines.Add($linkedKept)
+        $backupLiteral.Add($linkedKept)
+    }
+    elseif (@(Get-ChromaBackupFiles).Count -gt 0) {
+        $keptLine = Get-ChromaKeptBackupsMessage
+        $lines.Add($keptLine)
+        $backupLiteral.Add($keptLine)
+    }
+    if ($RemoveBackups) {
+        $createdBefore = @($olderBackupPaths.ToArray())
+        $createdLinked = $false
+        if ($backupRootLinked) {
+            $createdBefore = @($linkedBackupSnapshot.ToArray())
+            $createdLinked = $true
+        }
+        $createdBackups = @(Get-ChromaCreatedBackupPaths -Before $createdBefore -IncludeLinked:$createdLinked)
+        if ($createdBackups.Count -gt 0) {
+            $createdLine = Get-ChromaThisRunBackupMessage -Count $createdBackups.Count -Path (Get-ChromaBackupDirectory) -AfterKeptCount:$printedKeptCount
+            $lines.Add($createdLine)
+            $backupLiteral.Add($createdLine)
+        }
     }
     $global:LASTEXITCODE = 0
     if ($Json) {
@@ -1487,11 +2368,24 @@ function Uninstall-ChromaModule {
         $payload.Add('keptThemes', [int]$keptThemes)
         if ($keptThemes -gt 0) { $payload.Add('themesPath', [string]$libraryPath) }
         $payload.Add('messages', @($lines.ToArray()))
+        if ($RemoveBackups -and -not $backupRootLinked) {
+            $removedBackupPayload = New-Object System.Collections.Specialized.OrderedDictionary
+            $removedBackupPayload.Add('count', [int]$removedBackupPaths.Count)
+            $removedBackupPayload.Add('paths', @($removedBackupPaths.ToArray()))
+            $payload.Add('removedBackups', $removedBackupPayload)
+        }
+        if ($backupWarning) { $payload.Add('warnings', @($backupWarning)) }
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
     foreach ($line in @($lines)) {
-        if ($line) { Write-ChromaHostMessage -Message $line }
+        if (-not $line) { continue }
+        $useLiteral = $false
+        foreach ($literalLine in @($backupLiteral)) {
+            if ($literalLine -ceq $line) { $useLiteral = $true }
+        }
+        if ($useLiteral) { Write-ChromaHostMessage -Message $line -Literal }
+        else { Write-ChromaHostMessage -Message $line }
     }
     }
     finally {

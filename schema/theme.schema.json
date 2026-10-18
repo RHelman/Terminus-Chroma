@@ -145,7 +145,7 @@
           "$ref": "#/$defs/descriptionText"
         },
         "tone": {
-          "description": "Overall lightness. chroma list and a future gallery use this to group themes. It does not by itself change Windows Terminal.",
+          "description": "Overall lightness. chroma list groups themes by this. On Windows Terminal 1.16 or newer, apply writes it as the window theme's applicationTheme, so a dark theme gets white tab text and a light theme gets black tab text. -NoWindowTheme skips that.",
           "type": "string",
           "enum": ["light", "dark"]
         },

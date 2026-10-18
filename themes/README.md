@@ -77,7 +77,7 @@ Forge-red and tarnished chrome on oxidized iron, lit by old phosphor screens and
 - dark; layout `twoLine`; Cascadia Mono 12pt; cursor `vintage`
 - bg `#160D0C`, fg `#E4DFD8`: **14.44:1**; min ANSI **4.99:1** (red)
 - Red/green dE 101 normal, 23 deuteranopia, 37 protanopia
-- [`machine-cult/machine-cult.tctheme.json`](machine-cult/machine-cult.tctheme.json)
+- [`machine-cult/machine-cult.tctheme.json`](machine-cult/machine-cult.tctheme.json), [`docs/previews/machine-cult.png`](../docs/previews/machine-cult.png)
 
 ## Linen (`linen`)
 

@@ -819,7 +819,7 @@ function New-ChromaSettingsPlan {
             $doc = Read-ChromaJsonCDocument $Text
         }
         catch {
-            Stop-Chroma 3 ("Could not parse settings.json: " + $_.Exception.Message)
+            Stop-Chroma 3 ("Could not parse settings.json: " + $_.Exception.Message) -Exception $_.Exception -Kind StrictJson
         }
     }
     if ($doc.Root.Kind -ne 'Object') {
@@ -1336,7 +1336,10 @@ function New-ChromaUndoResult {
         [switch]$RemovedScheme,
         [switch]$RemovedWindowTheme,
         $Edit = $null,
-        [string]$EntryType = ''
+        [string]$EntryType = '',
+        [string]$ExceptionType = '',
+        [string]$ExceptionKind = '',
+        [string]$ChromaOp = ''
     )
     return [pscustomobject]@{
         Text                = $Text
@@ -1345,6 +1348,9 @@ function New-ChromaUndoResult {
         ProfileName         = $ProfileName
         EntryKind           = $EntryKind
         EntryType           = $EntryType
+        ExceptionType       = $ExceptionType
+        ExceptionKind       = $ExceptionKind
+        ChromaOp            = $ChromaOp
         RemovedScheme       = [bool]$RemovedScheme
         RemovedWindowTheme  = [bool]$RemovedWindowTheme
         Edit                = $Edit
@@ -1941,7 +1947,18 @@ function Invoke-ChromaSettingsEntryUndo {
             if (-not (Test-ChromaUndoHasName $label)) { $label = '' }
             $detail = ''
             if ($_.Exception -and $_.Exception.Message) { $detail = [string]$_.Exception.Message }
-            $result = New-ChromaUndoResult -Text $Text -Status 'failed' -Detail $detail -ProfileName $label -EntryType $entryType
+            $exceptionType = ''
+            $exceptionKind = ''
+            $chromaOp = ''
+            if ($_.Exception) {
+                $exceptionType = $_.Exception.GetType().FullName
+                $storedType = Get-ChromaExceptionDataValue -Exception $_.Exception -Key 'ChromaExceptionType'
+                if ($storedType) { $exceptionType = $storedType }
+                $chromaOp = Get-ChromaExceptionDataValue -Exception $_.Exception -Key 'ChromaOp'
+                if (Test-ChromaExceptionKind $_.Exception 'StrictJson') { $exceptionKind = 'StrictJson' }
+                elseif (Test-ChromaExceptionKind $_.Exception 'ThemeSchema') { $exceptionKind = 'ThemeSchema' }
+            }
+            $result = New-ChromaUndoResult -Text $Text -Status 'failed' -Detail $detail -ProfileName $label -EntryType $entryType -ExceptionType $exceptionType -ExceptionKind $exceptionKind -ChromaOp $chromaOp
         }
         $results[$i] = $result
         if ($result.Edit) {
