@@ -294,7 +294,22 @@ function Set-ChromaTheme {
             return
         }
     }
-    $record = Resolve-ChromaThemeRecord -Slug $Slug
+    # Quiet here so a theme that cannot be read does not warn before apply
+    # decides whether that theme is the one being requested.
+    $loadedThemes = @(Get-ChromaThemeRecords -Quiet)
+    $unreadableMessage = Get-ChromaUnreadableThemeFailure -Slug $Slug
+    if ($unreadableMessage) {
+        Stop-Chroma 3 $unreadableMessage
+    }
+    foreach ($skippedTheme in $script:ChromaUnreadableThemeFiles) {
+        if ($null -eq $skippedTheme) { continue }
+        Write-Warning ("Skipped theme file " + [string]$skippedTheme.Path + ": " + [string]$skippedTheme.Detail)
+    }
+    $record = $null
+    foreach ($candidate in $loadedThemes) {
+        if ($null -eq $candidate) { continue }
+        if ([string]$candidate.Slug -ceq $Slug) { $record = $candidate }
+    }
     if (-not $record) {
         Write-ChromaFailure -Code 1 -Message "Theme '$Slug' was not found." -Json:$Json
         return
@@ -350,8 +365,8 @@ function Set-ChromaTheme {
         $rawExtra = Get-ChromaDictValue $state 'extraProfiles'
         if ($null -ne $rawExtra) { $rememberedProfiles = @($rawExtra) }
     }
-    # A saved tab whose settings file is gone never appears in the per-file
-    # loop. Warn once and drop it.
+    # A saved tab whose settings path is not on disk never appears in the
+    # per-file loop. Warn once and drop it. A folder still exists, so it stays.
     $missingSettingsWarnings = New-Object System.Collections.Generic.List[string]
     if ($useRememberedProfiles) {
         $keptRemembered = New-Object System.Collections.Generic.List[object]
@@ -361,7 +376,7 @@ function Set-ChromaTheme {
             if (-not (Test-ChromaPowerShellProfileRecord $identity)) {
                 $savedPath = Get-ChromaIdentityPath $identity
             }
-            if ($savedPath -and -not (Test-ChromaRecordedFileLeaf $savedPath)) {
+            if ($savedPath -and -not (Test-ChromaRecordedPathExists $savedPath)) {
                 $missingSettingsWarnings.Add((Get-ChromaGoneSettingsFileMessage -Label (Get-ChromaProfileLabel $identity) -Action 'apply' -SettingsPath $savedPath))
                 continue
             }
@@ -462,7 +477,7 @@ function Set-ChromaTheme {
             return
         }
     }
-    $skippedExtraNames = New-Object System.Collections.Generic.List[string]
+    $skippedExtraNames = New-Object System.Collections.Generic.List[object]
     $knownProfiles = @()
     if ($needsKnownProfiles) { $knownProfiles = $knownList.ToArray() }
     foreach ($loaded in $loadedSettings) {
@@ -490,9 +505,12 @@ function Set-ChromaTheme {
                     if (-not $knownHere) { $skippedHere.Add($tabName) }
                     $knownTab = $false
                     foreach ($existingTab in $skippedExtraNames) {
-                        if (Test-ChromaSameProfileName $existingTab $tabName) { $knownTab = $true }
+                        if ($null -eq $existingTab) { continue }
+                        if (Test-ChromaSameProfileName ([string]$existingTab.Name) $tabName) { $knownTab = $true }
                     }
-                    if (-not $knownTab) { $skippedExtraNames.Add($tabName) }
+                    if (-not $knownTab) {
+                        $skippedExtraNames.Add([pscustomobject]@{ Name = $tabName; SettingsPath = $settingsPath })
+                    }
                 }
             }
             $ownedWindowNames = @(Get-ChromaOwnedNamesFromList -OwnedList $ownedWindow -SettingsPath $settingsPath)
@@ -558,9 +576,11 @@ function Set-ChromaTheme {
         }
         if (-not $knownWarning) { $warnings.Add([string]$missingWarning) }
     }
-    foreach ($tabName in $skippedExtraNames) {
+    foreach ($skippedTab in $skippedExtraNames) {
+        if ($null -eq $skippedTab) { continue }
+        $tabName = [string]$skippedTab.Name
         if (-not $tabName) { continue }
-        $warnings.Add("Left the '$tabName' tab's colors as they are, because they were changed after Chroma set them.")
+        $warnings.Add((Get-ChromaHandEditedTabMessage -Label $tabName -SettingsPath ([string]$skippedTab.SettingsPath)))
         $warnings.Add((Get-ChromaRethemeHint -Slug $record.Slug -TabName $tabName))
     }
     if ($matchedProfiles -eq 0 -and $Force -and $extraWrittenCount -eq 0) {
@@ -589,6 +609,30 @@ function Set-ChromaTheme {
             if ($null -eq $identity) { continue }
             $knownIdentity = $false
             # extraProfiles is List[object]. @() on that list throws.
+            foreach ($existingIdentity in $extraProfiles) {
+                if (Test-ChromaIdentitySame $existingIdentity $identity) { $knownIdentity = $true }
+            }
+            if (-not $knownIdentity) { $extraProfiles.Add($identity) }
+        }
+    }
+    # A recorded settings file that is still on disk, but not in this session's
+    # discovery, keeps its record and its saved tabs. It is not "no longer there".
+    # The helper returns one array. @() would wrap that array instead of
+    # listing the file records, so a single preserved file would not match.
+    $preservedSettings = Get-ChromaPreservedSettingsFiles -State $state -DiscoveredPaths $settingsPaths
+    if ($null -eq $preservedSettings) { $preservedSettings = @() }
+    if ($state) {
+        foreach ($identity in @(Get-ChromaDictValue $state 'extraProfiles')) {
+            if ($null -eq $identity) { continue }
+            $savedPath = Get-ChromaIdentityPath $identity
+            if (-not $savedPath) { continue }
+            $keepIdentity = $false
+            foreach ($preserved in $preservedSettings) {
+                if ($null -eq $preserved) { continue }
+                if (Test-ChromaSameSettingsPath $savedPath ([string](Get-ChromaDictValue $preserved 'path'))) { $keepIdentity = $true }
+            }
+            if (-not $keepIdentity) { continue }
+            $knownIdentity = $false
             foreach ($existingIdentity in $extraProfiles) {
                 if (Test-ChromaIdentitySame $existingIdentity $identity) { $knownIdentity = $true }
             }
@@ -676,6 +720,9 @@ function Set-ChromaTheme {
         $file.Add('createdThemesProperty', [bool]$plan.CreatedThemesProperty)
         $file.Add('entries', @($plan.Entries))
         $files.Add($file)
+    }
+    foreach ($preserved in $preservedSettings) {
+        if ($null -ne $preserved) { $files.Add($preserved) }
     }
     foreach ($profilePlan in $profilePlans) {
         $file = New-Object System.Collections.Specialized.OrderedDictionary
@@ -1060,7 +1107,7 @@ function Restore-ChromaTheme {
                 else {
                     $conflicts.Add([string]$result.Detail)
                     if ([string]$result.Detail -eq 'colorScheme' -and [string]$result.ProfileName) {
-                        $warnings.Add("Left the '$($result.ProfileName)' tab's colors as they are, because they were changed after Chroma set them.")
+                        $warnings.Add((Get-ChromaHandEditedTabMessage -Label ([string]$result.ProfileName) -SettingsPath $path))
                     }
                     else {
                         $warnings.Add("Left '$($result.Detail)' unchanged because it no longer matches the value Chroma wrote.")
@@ -1362,7 +1409,13 @@ function chroma {
             $savedErrorVariableCount = @($savedVariable.Value).Count
         }
     }
+    # Hash the theme catalog once for this command. Help returns above and
+    # never reaches a lookup. undo, install, and validate hash only when a
+    # lookup actually runs.
+    $script:ChromaCatalogStamp++
+    $script:ChromaCatalogDepth++
     try {
+        try {
         $known = @{
             list      = $true
             preview   = $true
@@ -1379,6 +1432,10 @@ function chroma {
                 if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 $Target = [string]$theme.Slug
                 $name = 'apply'
+            }
+            else {
+                $unreadableMessage = Get-ChromaUnreadableThemeFailure -Slug $name
+                if ($unreadableMessage) { Stop-Chroma 3 $unreadableMessage }
             }
         }
         $profilesBound = $PSBoundParameters.ContainsKey('Profiles')
@@ -1463,6 +1520,10 @@ function chroma {
             return
         }
         Write-ChromaCliError -Message $message -Cmdlet $PSCmdlet -Action $cliAction
+        }
+    }
+    finally {
+        if ($script:ChromaCatalogDepth -gt 0) { $script:ChromaCatalogDepth-- }
     }
 }
 

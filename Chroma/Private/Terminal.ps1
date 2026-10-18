@@ -196,11 +196,28 @@ function Get-ChromaDeletedProfileMessage {
     return "Profile '$Label' is no longer in $place, so this apply left it out."
 }
 
+function Get-ChromaHandEditedTabMessage {
+    param([string]$Label, [AllowNull()][string]$SettingsPath)
+    # One settings file keeps the short line. Two files name the app when the
+    # path is Stable or Preview. An unknown path, including CHROMA_SETTINGS_PATH,
+    # keeps the short line. The re-theme hint stays the same.
+    if (@(Get-ChromaSettingsPaths).Count -gt 1 -and $SettingsPath) {
+        $app = Get-ChromaSettingsAppName $SettingsPath
+        if ($app) {
+            return "Left the '$Label' tab in $app as it is, because its colors were changed after Chroma set them."
+        }
+    }
+    return "Left the '$Label' tab's colors as they are, because they were changed after Chroma set them."
+}
+
 function Get-ChromaGoneSettingsFileMessage {
     param([string]$Label, [string]$Action, [AllowNull()][string]$SettingsPath)
     $tail = 'so uninstall left it out.'
     if ($Action -eq 'apply') { $tail = 'so this apply left it out.' }
     elseif ($Action -eq 'undo') { $tail = 'so undo left it out.' }
+    # Name the app whenever the path is Stable, Preview, or unpackaged.
+    # One recorded file still names the app. A path that cannot be tied to
+    # either app, including CHROMA_SETTINGS_PATH, keeps the short line.
     $app = Get-ChromaSettingsAppName $SettingsPath
     if ($app) {
         return "Profile '$Label' was in $app's settings.json, which is no longer there, $tail"
@@ -208,10 +225,35 @@ function Get-ChromaGoneSettingsFileMessage {
     return "Profile '$Label' was in a settings.json that's no longer there, $tail"
 }
 
-function Test-ChromaRecordedFileLeaf {
+function Get-ChromaPreservedSettingsFiles {
+    param($State, [AllowNull()][string[]]$DiscoveredPaths)
+    $kept = New-Object System.Collections.Generic.List[object]
+    if ($State) {
+        foreach ($oldFile in @(Get-ChromaDictValue $State 'files')) {
+            if ($null -eq $oldFile) { continue }
+            if ([string](Get-ChromaDictValue $oldFile 'kind') -ne 'settings') { continue }
+            $oldPath = [string](Get-ChromaDictValue $oldFile 'path')
+            if (-not $oldPath) { continue }
+            # Still on disk, including when the path is now a folder. This
+            # session's discovery not returning it is not "no longer there".
+            # Drop the record only when the path does not exist at all.
+            if (-not (Test-ChromaRecordedPathExists $oldPath)) { continue }
+            $seen = $false
+            foreach ($discovered in @($DiscoveredPaths)) {
+                if (Test-ChromaSameSettingsPath $oldPath $discovered) { $seen = $true }
+            }
+            if ($seen) { continue }
+            $kept.Add($oldFile)
+        }
+    }
+    return ,$kept.ToArray()
+}
+
+function Test-ChromaRecordedPathExists {
     param([AllowNull()][string]$Path)
     if (-not $Path) { return $false }
-    return [bool](Test-Path -LiteralPath $Path -PathType Leaf)
+    # No -PathType: a folder still exists, so the saved record stays.
+    return [bool](Test-Path -LiteralPath $Path)
 }
 
 function Get-ChromaGoneSettingsTabs {
@@ -224,9 +266,9 @@ function Get-ChromaGoneSettingsTabs {
             if (Test-ChromaPowerShellProfileRecord $identity) { continue }
             $savedPath = Get-ChromaIdentityPath $identity
             if (-not $savedPath) { continue }
-            # Gone means the file is not on disk. A different discovery result,
-            # such as a new CHROMA_SETTINGS_PATH, still restores a file that exists.
-            if (Test-ChromaRecordedFileLeaf $savedPath) { continue }
+            # Gone means the path is not on disk at all. A folder still exists,
+            # and a different discovery result still restores a file that exists.
+            if (Test-ChromaRecordedPathExists $savedPath) { continue }
             $line = Get-ChromaGoneSettingsFileMessage -Label (Get-ChromaProfileLabel $identity) -Action $Action -SettingsPath $savedPath
             $known = $false
             foreach ($existing in $warnings) {
