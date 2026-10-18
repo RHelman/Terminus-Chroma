@@ -364,8 +364,29 @@ Describe 'list and preview' {
 }
 
 Describe 'apply, undo, and import' {
+    BeforeAll {
+        Reset-ChromaLab
+        $baseline = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
+        if (-not $baseline.ok) { throw 'ember baseline apply failed' }
+        $script:ChromaEmberApplied = @{
+            Settings = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)
+            State    = [System.IO.File]::ReadAllBytes($env:CHROMA_STATE_PATH)
+            Desktop  = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_DESKTOP)
+            Core     = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
+        }
+        Reset-ChromaLab
+    }
+
     BeforeEach {
         Reset-ChromaLab
+    }
+
+    function script:Restore-ChromaEmberApplied {
+        $saved = $script:ChromaEmberApplied
+        [System.IO.File]::WriteAllBytes($env:CHROMA_SETTINGS_PATH, $saved.Settings)
+        [System.IO.File]::WriteAllBytes($env:CHROMA_STATE_PATH, $saved.State)
+        [System.IO.File]::WriteAllBytes($env:CHROMA_PROFILE_DESKTOP, $saved.Desktop)
+        [System.IO.File]::WriteAllBytes($env:CHROMA_PROFILE_CORE, $saved.Core)
     }
 
     AfterEach {
@@ -1511,8 +1532,7 @@ Write-Output 'ok'
     }
 
     It 'keeps restoring the other tabs when one undo entry throws' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         Mock Undo-ChromaSettingsEntry -ModuleName Chroma -ParameterFilter {
             $name = ''
             $property = ''
@@ -1618,6 +1638,9 @@ Write-Output 'ok'
         @($ev).Count | Should -Be 1
         [string]$ev[0].Exception.Message | Should -Be $expected
         [string]$ev[0].ErrorDetails.RecommendedAction | Should -Be $retry
+        [string]$ev[0].FullyQualifiedErrorId | Should -Match '^ChromaTabRestoreFailed,'
+        [string]$ev[0].CategoryInfo.Category | Should -Be 'WriteError'
+        [string]$ev[0].TargetObject | Should -Be $env:CHROMA_SETTINGS_PATH
         ($global:Error.Count - $before) | Should -Be 1
         [string]$global:Error[0].Exception.Message | Should -Be $expected
         [string]$global:Error[0].ErrorDetails.RecommendedAction | Should -Be $retry
@@ -1647,11 +1670,13 @@ Write-Output 'ok'
             $type -eq 'profileProperty' -and $property -eq 'colorScheme' -and $name -eq 'Windows PowerShell'
         } -MockWith { throw (New-Object System.IO.IOException 'simulated undo failure') }
 
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         $caughtRestore = $false
         $restoreMessage = ''
         $restoreAction = ''
+        $restoreId = ''
+        $restoreCategory = ''
+        $restoreTarget = ''
         try {
             Restore-ChromaTheme -Confirm:$false -ErrorAction Stop
         }
@@ -1659,10 +1684,16 @@ Write-Output 'ok'
             $caughtRestore = $true
             $restoreMessage = [string]$_.Exception.Message
             if ($_.ErrorDetails) { $restoreAction = [string]$_.ErrorDetails.RecommendedAction }
+            $restoreId = [string]$_.FullyQualifiedErrorId
+            $restoreCategory = [string]$_.CategoryInfo.Category
+            $restoreTarget = [string]$_.TargetObject
         }
         $caughtRestore | Should -BeTrue
         $restoreMessage | Should -Be $expectedRestore
         $restoreAction | Should -Be 'Run chroma undo again to retry it.'
+        $restoreId | Should -Match '^ChromaTabRestoreFailed,'
+        $restoreCategory | Should -Be 'WriteError'
+        $restoreTarget | Should -Be $env:CHROMA_SETTINGS_PATH
         $LASTEXITCODE | Should -Be 3
         $restoredText = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
         $ps = $restoredText.IndexOf('"name": "PowerShell"')
@@ -1677,11 +1708,13 @@ Write-Output 'ok'
         $cleared.ok | Should -BeTrue
 
         $script:ChromaFailDirect = $true
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         $caughtApply = $false
         $applyMessage = ''
         $applyAction = ''
+        $applyId = ''
+        $applyCategory = ''
+        $applyTarget = ''
         try {
             Set-ChromaTheme -Slug linen -NoWindowTheme -Confirm:$false -ErrorAction Stop
         }
@@ -1689,10 +1722,16 @@ Write-Output 'ok'
             $caughtApply = $true
             $applyMessage = [string]$_.Exception.Message
             if ($_.ErrorDetails) { $applyAction = [string]$_.ErrorDetails.RecommendedAction }
+            $applyId = [string]$_.FullyQualifiedErrorId
+            $applyCategory = [string]$_.CategoryInfo.Category
+            $applyTarget = [string]$_.TargetObject
         }
         $caughtApply | Should -BeTrue
         $applyMessage | Should -Be $expectedUpdate
         $applyAction | Should -Be 'Run chroma apply linen again to retry it.'
+        $applyId | Should -Match '^ChromaTabUpdateFailed,'
+        $applyCategory | Should -Be 'WriteError'
+        $applyTarget | Should -Be $env:CHROMA_SETTINGS_PATH
         $LASTEXITCODE | Should -Be 3
         $script:ChromaFailDirect = $false
         $cleared = chroma undo -Json | ConvertFrom-Json
@@ -1704,20 +1743,31 @@ Write-Output 'ok'
         New-Item -ItemType Directory -Path $docs | Out-Null
         try {
             $env:CHROMA_DOCUMENTS = $docs
-            $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-            $applied.ok | Should -BeTrue
+            Restore-ChromaEmberApplied
             $script:ChromaFailDirect = $true
             $caughtUninstall = $false
             $uninstallMessage = ''
+            $uninstallAction = ''
+            $uninstallId = ''
+            $uninstallCategory = ''
+            $uninstallTarget = ''
             try {
                 Uninstall-ChromaModule -ErrorAction Stop
             }
             catch {
                 $caughtUninstall = $true
                 $uninstallMessage = [string]$_.Exception.Message
+                if ($_.ErrorDetails) { $uninstallAction = [string]$_.ErrorDetails.RecommendedAction }
+                $uninstallId = [string]$_.FullyQualifiedErrorId
+                $uninstallCategory = [string]$_.CategoryInfo.Category
+                $uninstallTarget = [string]$_.TargetObject
             }
             $caughtUninstall | Should -BeTrue
             $uninstallMessage | Should -Be $expectedRestore
+            $uninstallAction | Should -Be 'Run chroma uninstall again to retry it.'
+            $uninstallId | Should -Match '^ChromaTabRestoreFailed,'
+            $uninstallCategory | Should -Be 'WriteError'
+            $uninstallTarget | Should -Be $env:CHROMA_SETTINGS_PATH
             $LASTEXITCODE | Should -Be 3
         }
         finally {
@@ -1728,12 +1778,174 @@ Write-Output 'ok'
         }
     }
 
+    It 'finishes a direct uninstall on the first retry and reports one error' {
+        $savedDocs = $env:CHROMA_DOCUMENTS
+        $docs = Join-Path $script:Lab 'direct-retry-docs'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        New-Item -ItemType Directory -Path $docs | Out-Null
+        $script:ChromaFailDirect = $true
+        Mock Undo-ChromaSettingsEntry -ModuleName Chroma -ParameterFilter {
+            if (-not $script:ChromaFailDirect) { return $false }
+            $name = ''
+            $property = ''
+            $type = ''
+            if ($Entry -is [System.Collections.IDictionary]) {
+                if ($null -ne $Entry['profileName']) { $name = [string]$Entry['profileName'] }
+                if ($null -ne $Entry['property']) { $property = [string]$Entry['property'] }
+                if ($null -ne $Entry['type']) { $type = [string]$Entry['type'] }
+            }
+            $type -eq 'profileProperty' -and $property -eq 'colorScheme' -and $name -eq 'Windows PowerShell'
+        } -MockWith { throw (New-Object System.IO.IOException 'simulated undo failure') }
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            Restore-ChromaEmberApplied
+            $beforeText = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+            Write-Error 'prior-item' -ErrorVariable prior -ErrorAction Continue 2>$null
+            $global:Error.Clear()
+            $prior.Clear()
+            Write-Error 'prior-item' -ErrorVariable prior -ErrorAction Continue 2>$null
+            $before = $global:Error.Count
+            Set-ChromaTheme -Slug linen -NoWindowTheme -Confirm:$false -ErrorVariable +prior -ErrorAction Continue 2>$null
+            $applyFailed = -not $?
+            $applyFailed | Should -BeTrue
+            $LASTEXITCODE | Should -Be 3
+            @($prior).Count | Should -Be 2
+            [string]$prior[0].Exception.Message | Should -Be 'prior-item'
+            [string]$prior[1].Exception.Message | Should -Be "chroma: Couldn't update the 'Windows PowerShell' tab, so it still has the previous theme."
+            [string]$prior[1].ErrorDetails.RecommendedAction | Should -Be 'Run chroma apply linen again to retry it.'
+            [string]$prior[1].FullyQualifiedErrorId | Should -Match '^ChromaTabUpdateFailed,'
+            [string]$prior[1].CategoryInfo.Category | Should -Be 'WriteError'
+            [string]$prior[1].TargetObject | Should -Be $env:CHROMA_SETTINGS_PATH
+            [string]$prior[1].Exception.Message | Should -Not -Match 'simulated undo failure'
+            ($global:Error.Count - $before) | Should -Be 1
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $beforeText
+            $global:Error.Clear()
+            $before = $global:Error.Count
+            $uev = $null
+            Uninstall-ChromaModule -ErrorVariable uev -ErrorAction Continue 2>$null
+            $uninstallFailed = -not $?
+            $uninstallFailed | Should -BeTrue
+            $LASTEXITCODE | Should -Be 3
+            @($uev).Count | Should -Be 1
+            [string]$uev[0].Exception.Message | Should -Be "chroma: Couldn't restore the 'Windows PowerShell' tab, so it was left as it is."
+            [string]$uev[0].ErrorDetails.RecommendedAction | Should -Be 'Run chroma uninstall again to retry it.'
+            [string]$uev[0].FullyQualifiedErrorId | Should -Match '^ChromaTabRestoreFailed,'
+            [string]$uev[0].CategoryInfo.Category | Should -Be 'WriteError'
+            [string]$uev[0].TargetObject | Should -Be $env:CHROMA_SETTINGS_PATH
+            [string]$uev[0].Exception.Message | Should -Not -Match 'simulated undo failure'
+            ($global:Error.Count - $before) | Should -Be 1
+            Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeTrue
+            $script:ChromaFailDirect = $false
+            $global:Error.Clear()
+            $retry = @(Uninstall-ChromaModule -ErrorAction Continue)
+            $retryOk = $?
+            $retryOk | Should -BeTrue
+            $LASTEXITCODE | Should -Be 0
+            @($retry | ForEach-Object { [string]$_ }) | Should -Contain 'Chroma and its theme are gone. Your terminal is back to how it was.'
+            Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Not -Match 'Chroma - Ember'
+            $global:Error.Count | Should -Be 0
+        }
+        finally {
+            $script:ChromaFailDirect = $false
+            if ($null -eq $savedDocs) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $savedDocs }
+            if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        }
+    }
+
+    It 'uses the no-name window theme and update lines' {
+        $global:Error.Clear()
+        $cases = @(
+            @{
+                EntryType = 'windowTheme'
+                Name      = ''
+                Detail    = 'simulated undo failure'
+                Retry     = 'undo'
+                Slug      = ''
+                Id        = 'ChromaWindowThemeRestoreFailed'
+                Category  = 'WriteError'
+                Message   = "chroma: Couldn't remove Chroma's window theme, so it was left in settings.json."
+                Action    = 'Run chroma undo again to retry it.'
+            },
+            @{
+                EntryType = 'windowTheme'
+                Name      = 'window theme'
+                Detail    = 'simulated undo failure'
+                Retry     = 'undo'
+                Slug      = ''
+                Id        = 'ChromaWindowThemeRestoreFailed'
+                Category  = 'WriteError'
+                Message   = "chroma: Couldn't remove Chroma's window theme, so it was left in settings.json."
+                Action    = 'Run chroma undo again to retry it.'
+            },
+            @{
+                EntryType = 'profileProperty'
+                Name      = 'profile'
+                Detail    = 'simulated undo failure'
+                Retry     = 'apply'
+                Slug      = 'linen'
+                Id        = 'ChromaTabUpdateFailed'
+                Category  = 'WriteError'
+                Message   = "chroma: Couldn't update a tab, so it still has the previous theme."
+                Action    = 'Run chroma apply linen again to retry it.'
+            },
+            @{
+                EntryType = 'scheme'
+                Name      = 'Chroma - Ember'
+                Detail    = 'access was denied'
+                Retry     = 'undo'
+                Slug      = ''
+                Id        = 'ChromaSchemeRestoreFailed'
+                Category  = 'ReadError'
+                Message   = "chroma: Couldn't remove the 'Chroma - Ember' color scheme, so it was left in settings.json."
+                Action    = 'Run chroma undo again to retry it.'
+            },
+            @{
+                EntryType = 'scheme'
+                Name      = ''
+                Detail    = 'settings.json could not be parsed'
+                Retry     = 'undo'
+                Slug      = ''
+                Id        = 'ChromaSchemeRestoreFailed'
+                Category  = 'InvalidData'
+                Message   = "chroma: Couldn't remove a color scheme, so it was left in settings.json."
+                Action    = 'Run chroma undo again to retry it.'
+            }
+        )
+        foreach ($case in $cases) {
+            $global:Error.Clear()
+            InModuleScope Chroma -Parameters @{ Case = $case; Settings = $env:CHROMA_SETTINGS_PATH } {
+                param($Case, $Settings)
+                $failure = [pscustomobject]@{
+                    EntryType    = [string]$Case.EntryType
+                    ProfileName  = [string]$Case.Name
+                    Detail       = [string]$Case.Detail
+                    SettingsPath = [string]$Settings
+                }
+                Write-ChromaUndoEntryFailures -Failures @($failure) -RetryCommand ([string]$Case.Retry) -Slug ([string]$Case.Slug)
+            } 2>$null
+            $LASTEXITCODE | Should -Be 3
+            [string]$global:Error[0].Exception.Message | Should -Be ([string]$case.Message)
+            [string]$global:Error[0].ErrorDetails.RecommendedAction | Should -Be ([string]$case.Action)
+            [string]$global:Error[0].FullyQualifiedErrorId | Should -Match ('^' + [regex]::Escape([string]$case.Id))
+            [string]$global:Error[0].CategoryInfo.Category | Should -Be ([string]$case.Category)
+            [string]$global:Error[0].TargetObject | Should -Be $env:CHROMA_SETTINGS_PATH
+        }
+        InModuleScope Chroma {
+            $script:ChromaUndoEntryFailed = $false
+            $script:ChromaDirectErrorLine = ''
+            $script:ChromaDirectErrorAction = ''
+        }
+        $global:Error.Clear()
+        $global:LASTEXITCODE = 0
+    }
+
     It 'keeps earlier errors when restore and apply are called directly' {
         $savedPreference = $ErrorActionPreference
         $ErrorActionPreference = 'Stop'
         try {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         Mock Undo-ChromaSettingsEntry -ModuleName Chroma -ParameterFilter {
             $name = ''
             $property = ''
@@ -1858,8 +2070,7 @@ Write-Output 'ok'
     }
 
     It 'keeps warnings beside the undo errors in JSON' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         $text = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
         [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, ($text + "`n"), $script:Utf8)
         Mock Undo-ChromaSettingsEntry -ModuleName Chroma -ParameterFilter {
@@ -1882,8 +2093,7 @@ Write-Output 'ok'
     }
 
     It 'names a failed color scheme instead of calling it a tab' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         Mock Undo-ChromaSettingsEntry -ModuleName Chroma -ParameterFilter {
             $name = ''
             $type = ''
@@ -1903,8 +2113,7 @@ Write-Output 'ok'
     }
 
     It 'drops the quoted name when a failed color scheme has none' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         InModuleScope Chroma {
             $state = Read-ChromaState
             foreach ($file in $state['files']) {
@@ -1929,8 +2138,7 @@ Write-Output 'ok'
     }
 
     It 'drops the quoted name when a failed color scheme uses a placeholder' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         $placeholders = @('profile', 'color scheme', 'window theme', '  ')
         foreach ($placeholder in $placeholders) {
             InModuleScope Chroma -Parameters @{ Placeholder = $placeholder } {
@@ -1958,8 +2166,7 @@ Write-Output 'ok'
     }
 
     It 'drops the quoted name when a failed tab has none' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         InModuleScope Chroma {
             $state = Read-ChromaState
             foreach ($file in $state['files']) {
@@ -1988,8 +2195,7 @@ Write-Output 'ok'
     }
 
     It 'tells the user to retry apply when a theme switch cannot update a tab' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
         Mock Undo-ChromaSettingsEntry -ModuleName Chroma -ParameterFilter {
             $name = ''
@@ -2019,8 +2225,7 @@ Write-Output 'ok'
         New-Item -ItemType Directory -Path $docs | Out-Null
         try {
             $env:CHROMA_DOCUMENTS = $docs
-            $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-            $applied.ok | Should -BeTrue
+            Restore-ChromaEmberApplied
             Mock Undo-ChromaSettingsEntry -ModuleName Chroma -ParameterFilter {
                 $name = ''
                 $property = ''
@@ -2055,8 +2260,7 @@ Write-Output 'ok'
     }
 
     It 'lets a programming error during undo surface' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
         Mock Undo-ChromaSettingsEntry -ModuleName Chroma -ParameterFilter {
             $name = ''
@@ -2077,8 +2281,7 @@ Write-Output 'ok'
     }
 
     It 'does not leave a backup when the settings write is refused' {
-        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
-        $applied.ok | Should -BeTrue
+        Restore-ChromaEmberApplied
         $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
         $backupRoot = Join-Path $env:CHROMA_HOME 'backups'
         if (Test-Path -LiteralPath $backupRoot) { Remove-Item -LiteralPath $backupRoot -Recurse -Force }
@@ -2665,6 +2868,78 @@ Describe 'chroma current' {
                 $LASTEXITCODE | Should -Be 0
                 @($jsonVerbose).Count | Should -Be 1
                 [string]$jsonVerbose[0] | Should -Be ([string]$case.Detail)
+            }
+        }
+        finally {
+            if ($null -eq $savedThemes) { Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_THEMES_PATH = $savedThemes }
+            if ($null -eq $savedExamples) { Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_EXAMPLES_PATH = $savedExamples }
+        }
+    }
+
+    It 'quotes an encoding skip without the raw detail' {
+        $themes = Join-Path $script:Lab 'encoding-themes'
+        $examples = Join-Path $script:Lab 'encoding-examples'
+        $dir = Join-Path $themes 'linen'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        New-Item -ItemType Directory -Path $examples -Force | Out-Null
+        $themePath = Join-Path $dir 'linen.tctheme.json'
+        $body = Get-Content -LiteralPath (Join-Path $script:Repo 'themes/linen/linen.tctheme.json') -Raw
+        $savedThemes = $env:CHROMA_THEMES_PATH
+        $savedExamples = $env:CHROMA_EXAMPLES_PATH
+        $plain = "linen (its theme file couldn't be read)"
+        $warning = "Skipped theme file '" + $themePath + "' because it couldn't be read."
+        $cases = @(
+            @{
+                Name   = 'bom'
+                Write  = {
+                    $bom = New-Object System.Text.UTF8Encoding $true
+                    [System.IO.File]::WriteAllText($themePath, $body, $bom)
+                }
+                Detail = 'UTF-8 BOM'
+            },
+            @{
+                Name   = 'utf16'
+                Write  = {
+                    $utf16 = New-Object System.Text.UnicodeEncoding $false, $true
+                    [System.IO.File]::WriteAllText($themePath, $body, $utf16)
+                }
+                Detail = 'UTF-8 without a BOM'
+            },
+            @{
+                Name   = 'bytes'
+                Write  = {
+                    [System.IO.File]::WriteAllBytes($themePath, [byte[]]@(0x7B, 0xC3, 0x28, 0x7D))
+                }
+                Detail = 'not valid UTF-8'
+            }
+        )
+        try {
+            $env:CHROMA_THEMES_PATH = $themes
+            $env:CHROMA_EXAMPLES_PATH = $examples
+            foreach ($case in $cases) {
+                & $case.Write
+                Write-ChromaCurrentSlug 'linen'
+                $verbose = New-Object System.Collections.Generic.List[string]
+                $lines = @(chroma current -Verbose 4>&1 | ForEach-Object {
+                        if ($_ -is [System.Management.Automation.VerboseRecord]) { $verbose.Add([string]$_.Message) }
+                        else { $_ }
+                    })
+                @($lines).Count | Should -Be 1
+                [string]$lines[0] | Should -Be $plain
+                $LASTEXITCODE | Should -Be 0
+                @($verbose | Where-Object { $_ -match [regex]::Escape([string]$case.Detail) }).Count | Should -BeGreaterThan 0
+                $doc = chroma current -Json | ConvertFrom-Json
+                $doc.ok | Should -BeTrue
+                [string]$doc.slug | Should -Be 'linen'
+                $null -eq $doc.name | Should -BeTrue
+                $null -eq $doc.tone | Should -BeTrue
+                @($doc.warnings | ForEach-Object { [string]$_ }) | Should -Be @($warning)
+                [string]$doc.warnings[0] | Should -Not -Match 'UTF-8 BOM'
+                [string]$doc.warnings[0] | Should -Not -Match 'UTF-16'
+                [string]$doc.warnings[0] | Should -Not -Match 'not valid UTF-8'
+                $LASTEXITCODE | Should -Be 0
             }
         }
         finally {

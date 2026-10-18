@@ -180,7 +180,9 @@ function Get-ChromaCurrentTheme {
             if ($kind -eq 'invalid') { $broken = 'invalid' }
             else { $broken = 'read' }
             $warningKind = $kind
-            if ($warningKind -ne 'invalid' -and $warningKind -ne 'read' -and $warningKind -ne 'other') {
+            # A BOM, UTF-16, or any other encoding skip is not a raw parser
+            # sentence. The -Json warning uses the quoted couldn't-be-read line.
+            if ($warningKind -ne 'invalid' -and $warningKind -ne 'read') {
                 $warningKind = 'read'
             }
             $brokenWarning = Get-ChromaSkippedThemeLine -Path ([string]$found.Path) -Kind $warningKind -Detail ([string]$found.Message) -FailedPath ([string]$found.FailedPath)
@@ -429,7 +431,7 @@ function Write-ChromaUndoEntryFailures {
         }
         elseif ($entryType -eq 'windowTheme') {
             if ($tab) { $lines.Add("Couldn't remove the '" + $tab + "' window theme, so it was left in settings.json.") }
-            else { $lines.Add("Couldn't remove a window theme, so it was left in settings.json.") }
+            else { $lines.Add("Couldn't remove Chroma's window theme, so it was left in settings.json.") }
         }
         elseif ($RetryCommand -eq 'apply') {
             if ($tab) { $lines.Add("Couldn't update the '" + $tab + "' tab, so it still has the previous theme.") }
@@ -473,14 +475,38 @@ function Write-ChromaUndoEntryFailures {
     if ($prefixed.Count -gt 0) { $first = [string]$prefixed[0] }
     $retry = ''
     if ($lines.Count -gt 0) { $retry = [string]$lines[$lines.Count - 1] }
+    $errorId = 'ChromaTabRestoreFailed'
+    $category = [System.Management.Automation.ErrorCategory]::WriteError
+    $target = $null
+    $firstFailure = $items[0]
+    $entryType = ''
+    $typeProp = $firstFailure.PSObject.Properties['EntryType']
+    if ($typeProp) { $entryType = [string]$typeProp.Value }
+    if ($entryType -eq 'scheme') { $errorId = 'ChromaSchemeRestoreFailed' }
+    elseif ($entryType -eq 'windowTheme') { $errorId = 'ChromaWindowThemeRestoreFailed' }
+    elseif ($RetryCommand -eq 'apply') { $errorId = 'ChromaTabUpdateFailed' }
+    $detail = ''
+    $detailProp = $firstFailure.PSObject.Properties['Detail']
+    if ($detailProp) { $detail = [string]$detailProp.Value }
+    if ($detail -match 'access was denied' -or $detail -match 'Access to the path' -or $detail -match 'could not be read' -or $detail -match 'Could not read' -or $detail -match "Can't read") {
+        $category = [System.Management.Automation.ErrorCategory]::ReadError
+    }
+    elseif ($detail -match 'JSON' -or $detail -match 'parse' -or $detail -match 'not valid') {
+        $category = [System.Management.Automation.ErrorCategory]::InvalidData
+    }
+    $pathProp = $firstFailure.PSObject.Properties['SettingsPath']
+    if ($pathProp -and $pathProp.Value) { $target = [string]$pathProp.Value }
     if ($script:ChromaDirectCallDepth -gt 1) {
         if (-not $script:ChromaDirectErrorLine) {
             $script:ChromaDirectErrorLine = $first
             $script:ChromaDirectErrorAction = $retry
+            $script:ChromaDirectErrorId = $errorId
+            $script:ChromaDirectErrorCategory = $category
+            $script:ChromaDirectErrorTarget = $target
         }
         return
     }
-    Write-ChromaOrdinaryError -Message $first -RecommendedAction $retry -Cmdlet $Cmdlet
+    Write-ChromaOrdinaryError -Message $first -RecommendedAction $retry -Cmdlet $Cmdlet -ErrorId $errorId -Category $category -TargetObject $target
 }
 
 function Get-ChromaRethemeHint {
@@ -514,6 +540,7 @@ function Set-ChromaTheme {
     Enter-ChromaErrorCall -Cmdlet $PSCmdlet
     Enter-ChromaDirectCall
     try {
+    Reset-ChromaUndoAttempt
     if ($AllProfiles -and $PSBoundParameters.ContainsKey('Profiles')) {
         Write-ChromaFailure -Code 2 -Message 'chroma: Pass -Profiles or -AllProfiles, not both.' -Json:$Json
         return
@@ -688,7 +715,9 @@ function Set-ChromaTheme {
                     if ($null -ne $colorConflict) { $colorConflicts.Add($colorConflict) }
                 }
                 foreach ($failedUndo in @($reverted.Failed)) {
-                    if ($null -ne $failedUndo) { $undoFailures.Add($failedUndo) }
+                    if ($null -eq $failedUndo) { continue }
+                    $failedUndo | Add-Member -NotePropertyName SettingsPath -NotePropertyValue $settingsPath -Force
+                    $undoFailures.Add($failedUndo)
                 }
             }
             $parsed = $null
@@ -1243,6 +1272,7 @@ function Restore-ChromaTheme {
     Enter-ChromaErrorCall -Cmdlet $PSCmdlet
     Enter-ChromaDirectCall
     try {
+    Reset-ChromaUndoAttempt
     $state = $null
     if (Test-Path -LiteralPath (Get-ChromaStatePath)) {
         try { $state = Read-ChromaState }
@@ -1408,7 +1438,9 @@ function Restore-ChromaTheme {
             $cached = $probedSettings[$path]
             if ($cached.Text -ceq $text) { $cachedDocument = $cached.Document }
         }
-        $undo = Invoke-ChromaSettingsEntryUndo -Text $text -Entries @(Get-ChromaDictValue $file 'entries') -Document $cachedDocument
+        $createdSchemesFlag = [bool](Get-ChromaDictValue $file 'createdSchemesProperty')
+        $createdThemesFlag = [bool](Get-ChromaDictValue $file 'createdThemesProperty')
+        $undo = Invoke-ChromaSettingsEntryUndo -Text $text -Entries @(Get-ChromaDictValue $file 'entries') -Document $cachedDocument -RemoveEmptySchemes:$createdSchemesFlag -RemoveEmptyThemes:$createdThemesFlag
         $text = [string]$undo.Text
         $keptEntries = @()
         if ($undo.PSObject.Properties['KeptEntries'] -and $null -ne $undo.KeptEntries) {
@@ -1437,6 +1469,7 @@ function Restore-ChromaTheme {
                 }
             }
             elseif ($result.Status -eq 'failed') {
+                $result | Add-Member -NotePropertyName SettingsPath -NotePropertyValue $path -Force
                 $failedRestores.Add($result)
             }
             elseif ($result.Status -eq 'reverted') {
@@ -1453,12 +1486,12 @@ function Restore-ChromaTheme {
             }
         }
         $created = Get-ChromaDictValue $file 'createdSchemesProperty'
-        if ($created -and $removedScheme) {
+        if ($created -and $removedScheme -and -not $undo.RemovedEmptySchemes) {
             $stripped = Remove-ChromaEmptySchemesProperty $text
             if ($stripped -cne $text) { $text = $stripped; $changed = $true }
         }
         $createdThemes = Get-ChromaDictValue $file 'createdThemesProperty'
-        if ($createdThemes -and $removedWindowTheme) {
+        if ($createdThemes -and $removedWindowTheme -and -not $undo.RemovedEmptyThemes) {
             $strippedThemes = Remove-ChromaEmptyJsonArrayProperty -Text $text -Name 'themes'
             if ($strippedThemes -cne $text) { $text = $strippedThemes; $changed = $true }
         }

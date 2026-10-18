@@ -1257,8 +1257,10 @@ function Uninstall-ChromaModule {
         [switch]$FromInstallScript,
         [string]$Documents
     )
+    Enter-ChromaErrorCall -Cmdlet $PSCmdlet
     Enter-ChromaDirectCall
     try {
+    Reset-ChromaUndoAttempt
     $docs = Get-ChromaDocumentsPath -Documents $Documents
     $version = Get-ChromaInstallVersionFromManifest -ManifestPath (Get-ChromaModuleManifestPath)
     $targets = @(Get-ChromaInstallTargets -Documents $docs -Version $version)
@@ -1371,7 +1373,7 @@ function Uninstall-ChromaModule {
             # A later uninstall finds the same saved tab and prints it again.
             if ($undoExit -le 0) { $global:LASTEXITCODE = 3 }
             if (-not $script:ChromaInsideCli -and $script:ChromaDirectErrorLine) {
-                Write-ChromaOrdinaryError -Message ([string]$script:ChromaDirectErrorLine) -RecommendedAction ([string]$script:ChromaDirectErrorAction) -Cmdlet $PSCmdlet
+                Write-ChromaOrdinaryError -Message ([string]$script:ChromaDirectErrorLine) -RecommendedAction ([string]$script:ChromaDirectErrorAction) -Cmdlet $PSCmdlet -ErrorId ([string]$script:ChromaDirectErrorId) -Category $script:ChromaDirectErrorCategory -TargetObject $script:ChromaDirectErrorTarget
                 return
             }
             $emittedUndo = $false
@@ -1494,5 +1496,6 @@ function Uninstall-ChromaModule {
     }
     finally {
         Exit-ChromaDirectCall
+        Exit-ChromaErrorCall
     }
 }
