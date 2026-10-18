@@ -462,6 +462,12 @@ function Resolve-ChromaAssetFile {
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
         Stop-Chroma 2 "backgroundImage file was not found: $Relative"
     }
+    try {
+        $null = [System.IO.File]::ReadAllBytes($full)
+    }
+    catch {
+        Stop-Chroma 3 ("Can't read '" + $full + "'.") -VerboseDetail ([string]$_.Exception.Message)
+    }
     return $full
 }
 
@@ -469,14 +475,20 @@ function Read-ChromaThemeDocument {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [AllowEmptyCollection()][byte[]]$Content,
-        [switch]$RequireAsset
+        [switch]$RequireAsset,
+        [switch]$AuditAssets
     )
     $bytes = $Content
     if ($null -eq $bytes) {
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
             Stop-Chroma 3 "Theme file not found: $Path"
         }
-        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        try {
+            $bytes = [System.IO.File]::ReadAllBytes($Path)
+        }
+        catch {
+            Stop-Chroma 3 ("Can't read '" + $Path + "'.") -VerboseDetail ([string]$_.Exception.Message)
+        }
     }
     if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
         Stop-Chroma 2 "Theme file starts with a UTF-8 BOM: $Path"
@@ -498,17 +510,39 @@ function Read-ChromaThemeDocument {
         $doc = Read-ChromaStrictJson $text
     }
     catch {
+        if (Test-ChromaExceptionKind $_.Exception 'StrictJson') {
+            Stop-Chroma 2 $_.Exception.Message -Kind 'StrictJson'
+        }
         Stop-Chroma 2 $_.Exception.Message
     }
     $result = Test-ChromaThemeDocument $doc
     if (-not $result.Ok) {
-        Stop-Chroma 2 (Format-ChromaValidationMessage $result.Errors) $result.Errors
+        Stop-Chroma 2 (Format-ChromaValidationMessage $result.Errors) $result.Errors -Kind 'ThemeSchema'
     }
     $appearance = Get-ChromaDictValue $result.Document 'appearance'
     $image = Get-ChromaDictValue $appearance 'backgroundImage'
     if ($RequireAsset -and $image) {
         $dir = Split-Path -Parent $Path
         $null = Resolve-ChromaAssetFile -ThemeDirectory $dir -Relative ([string]$image)
+    }
+    # validate audits every file under assets/, including one the theme does
+    # not name. The catalog already hashed those bytes, so it does not audit
+    # them again while it parses.
+    if ($AuditAssets) {
+        $dir = Split-Path -Parent $Path
+        $assetRoot = Join-Path $dir 'assets'
+        if ($assetRoot -and (Test-Path -LiteralPath $assetRoot -PathType Container)) {
+            $assetFiles = @(Get-ChildItem -LiteralPath $assetRoot -Recurse -File -ErrorAction SilentlyContinue)
+            foreach ($assetFile in $assetFiles) {
+                if ($null -eq $assetFile) { continue }
+                try {
+                    $null = [System.IO.File]::ReadAllBytes([string]$assetFile.FullName)
+                }
+                catch {
+                    Stop-Chroma 3 ("Can't read '" + [string]$assetFile.FullName + "'.") -VerboseDetail ([string]$_.Exception.Message)
+                }
+            }
+        }
     }
     return $result.Document
 }

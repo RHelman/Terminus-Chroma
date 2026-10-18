@@ -33,16 +33,26 @@ $script:ChromaProfileMarker = '# chroma:active'
 $script:ChromaPsReadLineMinimum = [version]'2.0.0'
 $script:ChromaPsReadLinePrediction = [version]'2.2.0'
 $script:ChromaForcePlain = $false
+$script:ChromaUndoEntryFailed = $false
+$script:ChromaInsideCli = $false
+$script:ChromaDirectCallDepth = 0
+$script:ChromaDirectErrorLine = ''
+$script:ChromaDirectErrorAction = ''
+$script:ChromaErrorCallFrames = New-Object System.Collections.Generic.List[object]
 
 function Stop-Chroma {
     param(
         [Parameter(Mandatory = $true)][int]$Code,
         [Parameter(Mandatory = $true)][string]$Message,
-        [object[]]$Errors
+        [object[]]$Errors,
+        [string]$Kind,
+        [string]$VerboseDetail
     )
     $global:LASTEXITCODE = $Code
     $ex = New-Object System.Exception $Message
     $null = $ex.Data.Add('ChromaExitCode', $Code)
+    if ($Kind) { $null = $ex.Data.Add('ChromaKind', $Kind) }
+    if ($VerboseDetail) { $null = $ex.Data.Add('ChromaVerbose', $VerboseDetail) }
     if ($Errors) {
         $null = $ex.Data.Add('ChromaErrors', @($Errors))
     }
@@ -55,28 +65,155 @@ function Stop-Chroma {
     throw $record
 }
 
-function Clear-ChromaCaughtErrorSpill {
-    param(
-        $Cmdlet,
-        [int]$ErrorCount,
-        [string]$VariableName,
-        [int]$VariableCount
-    )
-    # Stop-Chroma throws, and the catch still leaves that record, a
-    # RuntimeException, and duplicates on $Error and -ErrorVariable. Drop those
-    # before the one chroma: record is written. Re-read the variable: the engine
-    # may have replaced $null with a new list.
-    if ($VariableName -and $Cmdlet) {
-        $variable = $Cmdlet.SessionState.PSVariable.Get($VariableName)
-        if ($variable -and $null -ne $variable.Value -and $variable.Value -is [System.Collections.IList]) {
-            $list = $variable.Value
-            while ($list.Count -gt $VariableCount) {
-                $list.RemoveAt($list.Count - 1)
-            }
+function Enter-ChromaErrorCall {
+    param($Cmdlet)
+    # Each command keeps its own frame. A later direct call must not reuse the
+    # previous command's error variable or a count saved on the module.
+    $name = ''
+    if ($Cmdlet -and $Cmdlet.MyInvocation.BoundParameters.ContainsKey('ErrorVariable')) {
+        $name = ([string]$Cmdlet.MyInvocation.BoundParameters['ErrorVariable']).TrimStart('+')
+    }
+    $script:ChromaErrorCallFrames.Add([pscustomobject]@{
+            Cmdlet       = $Cmdlet
+            VariableName = $name
+        })
+}
+
+function Exit-ChromaErrorCall {
+    $count = $script:ChromaErrorCallFrames.Count
+    if ($count -gt 0) {
+        $script:ChromaErrorCallFrames.RemoveAt($count - 1)
+    }
+}
+
+function Get-ChromaErrorReferenceList {
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($record in $global:Error) {
+        if ($null -ne $record) { $list.Add($record) }
+    }
+    return $list
+}
+
+function Get-ChromaErrorVariableList {
+    param($Cmdlet, [string]$Name)
+    $list = New-Object System.Collections.Generic.List[object]
+    if (-not $Name -or -not $Cmdlet) { return $list }
+    $variable = $Cmdlet.SessionState.PSVariable.Get($Name)
+    if (-not $variable -or $null -eq $variable.Value) { return $list }
+    foreach ($item in $variable.Value) {
+        if ($null -ne $item) { $list.Add($item) }
+    }
+    return $list
+}
+
+function Get-ChromaErrorFrameSnapshots {
+    $frames = New-Object System.Collections.Generic.List[object]
+    foreach ($frame in $script:ChromaErrorCallFrames) {
+        $name = [string]$frame.VariableName
+        $frames.Add([pscustomobject]@{
+                Cmdlet       = $frame.Cmdlet
+                VariableName = $name
+                Records      = (Get-ChromaErrorVariableList -Cmdlet $frame.Cmdlet -Name $name)
+            })
+    }
+    return ,$frames.ToArray()
+}
+
+function Test-ChromaSameErrorRecord {
+    param($Left, $Right)
+    return [object]::ReferenceEquals($Left, $Right)
+}
+
+function Test-ChromaErrorRecordListed {
+    param($Record, $Listed)
+    if ($null -eq $Record -or $null -eq $Listed) { return $false }
+    foreach ($item in $Listed) {
+        if (Test-ChromaSameErrorRecord $item $Record) { return $true }
+    }
+    return $false
+}
+
+function Test-ChromaVerboseRequested {
+    # A nested advanced function resets VerbosePreference. The caller's
+    # -Verbose switch is on the stack. Neither check uses Get-Variable, so a
+    # missing preference cannot write an error record.
+    if (Test-Path -Path 'variable:VerbosePreference') {
+        if ([string]$VerbosePreference -eq 'Continue') { return $true }
+    }
+    foreach ($frame in @(Get-PSCallStack)) {
+        if ($null -eq $frame) { continue }
+        $info = $frame.InvocationInfo
+        if ($null -eq $info) { continue }
+        $bound = $info.BoundParameters
+        $dict = $bound -as [System.Collections.IDictionary]
+        if (-not $dict) { continue }
+        foreach ($key in @($dict.Keys)) {
+            if ([string]$key -ceq 'Verbose' -and $dict[$key]) { return $true }
         }
     }
-    while ($global:Error.Count -gt $ErrorCount) {
-        $global:Error.RemoveAt(0)
+    return $false
+}
+
+function Remove-ChromaNewErrorRecords {
+    param($ErrorBefore)
+    # Drop records this call just wrote into $Error. Leave -ErrorVariable
+    # alone: that list is the caller's copy of the same line.
+    if ($null -eq $global:Error) { return }
+    for ($i = $global:Error.Count - 1; $i -ge 0; $i--) {
+        $record = $global:Error[$i]
+        if ($null -eq $record) { continue }
+        if (-not (Test-ChromaErrorRecordListed -Record $record -Listed $ErrorBefore)) {
+            $global:Error.RemoveAt($i)
+        }
+    }
+}
+
+function Remove-ChromaCaughtErrorRecords {
+    param($ErrorBefore, $FramesBefore)
+    # Drop the ErrorRecord objects this catch added. Compare by reference so a
+    # call cannot erase errors the user recorded before it started.
+    $caught = New-Object System.Collections.Generic.List[object]
+    foreach ($record in $global:Error) {
+        if ($null -eq $record) { continue }
+        if (-not (Test-ChromaErrorRecordListed -Record $record -Listed $ErrorBefore)) {
+            $caught.Add($record)
+        }
+    }
+    foreach ($frame in $FramesBefore) {
+        if ($null -eq $frame) { continue }
+        $name = [string]$frame.VariableName
+        if (-not $name -or -not $frame.Cmdlet) { continue }
+        $variable = $frame.Cmdlet.SessionState.PSVariable.Get($name)
+        if (-not $variable -or $null -eq $variable.Value) { continue }
+        foreach ($item in $variable.Value) {
+            if ($null -eq $item) { continue }
+            if (Test-ChromaErrorRecordListed -Record $item -Listed $frame.Records) { continue }
+            $known = $false
+            foreach ($existing in $caught) {
+                if (Test-ChromaSameErrorRecord $existing $item) { $known = $true }
+            }
+            if (-not $known) { $caught.Add($item) }
+        }
+    }
+    foreach ($record in $caught) {
+        for ($i = $global:Error.Count - 1; $i -ge 0; $i--) {
+            if (Test-ChromaSameErrorRecord $global:Error[$i] $record) {
+                $global:Error.RemoveAt($i)
+            }
+        }
+        foreach ($frame in $script:ChromaErrorCallFrames) {
+            $name = [string]$frame.VariableName
+            if (-not $name -or -not $frame.Cmdlet) { continue }
+            $variable = $frame.Cmdlet.SessionState.PSVariable.Get($name)
+            if (-not $variable -or $null -eq $variable.Value) { continue }
+            if (-not ($variable.Value -is [System.Collections.IList])) { continue }
+            $stored = $variable.Value
+            for ($i = $stored.Count - 1; $i -ge 0; $i--) {
+                if (Test-ChromaSameErrorRecord $stored[$i] $record) {
+                    $stored.RemoveAt($i)
+                }
+            }
+        }
     }
 }
 
@@ -104,17 +241,65 @@ function Get-ChromaEffectiveErrorAction {
     return $action
 }
 
+function Enter-ChromaDirectCall {
+    # chroma owns the error stream for a wrapper call. A direct cmdlet nests
+    # when uninstall calls restore, and only the outer call writes the record.
+    if ($script:ChromaInsideCli) { return }
+    $script:ChromaDirectCallDepth++
+}
+
+function Exit-ChromaDirectCall {
+    if ($script:ChromaInsideCli) { return }
+    if ($script:ChromaDirectCallDepth -gt 0) {
+        $script:ChromaDirectCallDepth--
+    }
+    if ($script:ChromaDirectCallDepth -le 0) {
+        $script:ChromaDirectCallDepth = 0
+        $script:ChromaDirectErrorLine = ''
+        $script:ChromaDirectErrorAction = ''
+    }
+}
+
+function Write-ChromaOrdinaryError {
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        [AllowEmptyString()][string]$RecommendedAction,
+        $Cmdlet
+    )
+    # An ordinary record, so -ErrorAction Stop throws and $? is false.
+    # The message is the first chroma: line. The retry line is the
+    # recommended action, not a second sentence in the message.
+    # NativeCommandError is reserved for the chroma wrapper.
+    $ex = New-Object System.Exception $Message
+    $record = New-Object System.Management.Automation.ErrorRecord(
+        $ex,
+        'ChromaUndoEntryFailed',
+        ([System.Management.Automation.ErrorCategory]::NotSpecified),
+        $null
+    )
+    $details = New-Object System.Management.Automation.ErrorDetails $Message
+    if ($RecommendedAction) { $details.RecommendedAction = $RecommendedAction }
+    $record.ErrorDetails = $details
+    $global:LASTEXITCODE = 3
+    if ($Cmdlet) {
+        $Cmdlet.WriteError($record)
+        return
+    }
+    Write-Error -ErrorRecord $record -ErrorAction Continue
+}
+
 function Write-ChromaCliError {
     param(
         [Parameter(Mandatory = $true)][string]$Message,
         $Cmdlet,
-        [string]$Action
+        [string]$Action,
+        [switch]$PreserveBreaks
     )
     $text = $Message
     if ($text -notlike 'chroma:*') { $text = 'chroma: ' + $text }
     # Unknown-command text is one sentence. A cleanup failure is the exception:
     # its steps stay on their own lines. Every other message is folded.
-    if ($text -notlike '*Already done:*') {
+    if (-not $PreserveBreaks -and $text -notlike '*Already done:*') {
         $text = [string]($text -replace '(\r\n|\n|\r)+', ' ')
     }
     # SilentlyContinue is 0, so a boolean test treats it as missing and would
@@ -167,6 +352,44 @@ $PSCmdlet.WriteError($Record)
         }
     }
     $null = & $writer $record -ErrorAction SilentlyContinue 2>$null
+}
+
+function Test-ChromaExceptionKind {
+    param($Exception, [string]$Kind)
+    $current = $Exception
+    while ($current) {
+        if ($current.Data -and $current.Data.Contains('ChromaKind')) {
+            if ([string]$current.Data['ChromaKind'] -eq $Kind) { return $true }
+        }
+        $current = $current.InnerException
+    }
+    return $false
+}
+
+function Test-ChromaCaughtUndoError {
+    param($ErrorRecord)
+    # Undo keeps going when a tab hits a file or JSON error. A programming
+    # error is not one of those, and the caller lets it surface.
+    $current = $null
+    if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
+        $current = $ErrorRecord.Exception
+    }
+    elseif ($ErrorRecord -is [System.Exception]) {
+        $current = $ErrorRecord
+    }
+    while ($current) {
+        if ($current -is [System.IO.IOException]) { return $true }
+        if ($current -is [System.UnauthorizedAccessException]) { return $true }
+        if ($current -is [System.Security.SecurityException]) { return $true }
+        if (Test-ChromaExceptionKind $current 'StrictJson') { return $true }
+        if (Test-ChromaExceptionKind $current 'ThemeSchema') { return $true }
+        $typeName = $current.GetType().FullName
+        if ($typeName -eq 'Newtonsoft.Json.JsonReaderException') { return $true }
+        if ($typeName -eq 'Newtonsoft.Json.JsonException') { return $true }
+        if ($typeName -eq 'System.Text.Json.JsonException') { return $true }
+        $current = $current.InnerException
+    }
+    return $false
 }
 
 function Get-ChromaErrorCode {
@@ -712,6 +935,19 @@ function Resolve-ChromaFileTarget {
         $current = $target
     }
     return $current
+}
+
+function Assert-ChromaSettingsJsonC {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text
+    )
+    try {
+        $null = Read-ChromaJsonCDocument $Text
+    }
+    catch {
+        Stop-Chroma 3 ("Didn't change '" + $Path + "', because the edit would have left Windows Terminal unable to read it.")
+    }
 }
 
 function Write-ChromaUtf8File {

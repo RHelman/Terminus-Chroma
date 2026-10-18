@@ -1,3 +1,10 @@
+function Throw-ChromaStrictJson {
+    param([Parameter(Mandatory = $true)][string]$Message)
+    $ex = New-Object System.Exception $Message
+    $null = $ex.Data.Add('ChromaKind', 'StrictJson')
+    throw $ex
+}
+
 function Skip-ChromaStrictSpace {
     param($State)
     $text = $State.Text
@@ -10,7 +17,7 @@ function Skip-ChromaStrictSpace {
             continue
         }
         if ($c -eq '/') {
-            throw 'Theme files are strict JSON and cannot contain comments.'
+            Throw-ChromaStrictJson ('Theme files are strict JSON and cannot contain comments.')
         }
         break
     }
@@ -31,7 +38,7 @@ function Read-ChromaJsonString {
         }
         if ($c -eq '\') {
             $i++
-            if ($i -ge $n) { throw 'Unterminated escape in JSON string.' }
+            if ($i -ge $n) { Throw-ChromaStrictJson ('Unterminated escape in JSON string.') }
             $e = $text[$i]
             $handled = $true
             if ($e -eq '"') { $null = $sb.Append('"'); $i++ }
@@ -43,9 +50,9 @@ function Read-ChromaJsonString {
             elseif ($e -eq 'r') { $null = $sb.Append([char]13); $i++ }
             elseif ($e -eq 't') { $null = $sb.Append([char]9); $i++ }
             elseif ($e -eq 'u') {
-                if ($i + 4 -ge $n) { throw 'Bad unicode escape in JSON string.' }
+                if ($i + 4 -ge $n) { Throw-ChromaStrictJson ('Bad unicode escape in JSON string.') }
                 $hex = $text.Substring($i + 1, 4)
-                if ($hex -notmatch '^[0-9A-Fa-f]{4}$') { throw 'Bad unicode escape in JSON string.' }
+                if ($hex -notmatch '^[0-9A-Fa-f]{4}$') { Throw-ChromaStrictJson ('Bad unicode escape in JSON string.') }
                 $code = [Convert]::ToInt32($hex, 16)
                 $i += 5
                 $paired = $false
@@ -65,14 +72,14 @@ function Read-ChromaJsonString {
                     $null = $sb.Append([char]$code)
                 }
             }
-            else { throw 'Invalid escape in JSON string.' }
+            else { Throw-ChromaStrictJson ('Invalid escape in JSON string.') }
             continue
         }
-        if ([int]$c -lt 0x20) { throw 'Unescaped control character in JSON string.' }
+        if ([int]$c -lt 0x20) { Throw-ChromaStrictJson ('Unescaped control character in JSON string.') }
         $null = $sb.Append($c)
         $i++
     }
-    throw 'Unterminated JSON string.'
+    Throw-ChromaStrictJson ('Unterminated JSON string.')
 }
 
 function Read-ChromaJsonNumber {
@@ -82,7 +89,7 @@ function Read-ChromaJsonNumber {
     $i = $State.Index
     $start = $i
     if ($i -lt $n -and $text[$i] -eq '-') { $i++ }
-    if ($i -ge $n -or -not [char]::IsDigit($text[$i])) { throw 'Invalid JSON number.' }
+    if ($i -ge $n -or -not [char]::IsDigit($text[$i])) { Throw-ChromaStrictJson ('Invalid JSON number.') }
     if ($text[$i] -eq '0') {
         $i++
     }
@@ -93,14 +100,14 @@ function Read-ChromaJsonNumber {
     if ($i -lt $n -and $text[$i] -eq '.') {
         $isFloat = $true
         $i++
-        if ($i -ge $n -or -not [char]::IsDigit($text[$i])) { throw 'Invalid JSON number.' }
+        if ($i -ge $n -or -not [char]::IsDigit($text[$i])) { Throw-ChromaStrictJson ('Invalid JSON number.') }
         while ($i -lt $n -and [char]::IsDigit($text[$i])) { $i++ }
     }
     if ($i -lt $n -and ($text[$i] -eq 'e' -or $text[$i] -eq 'E')) {
         $isFloat = $true
         $i++
         if ($i -lt $n -and ($text[$i] -eq '+' -or $text[$i] -eq '-')) { $i++ }
-        if ($i -ge $n -or -not [char]::IsDigit($text[$i])) { throw 'Invalid JSON number.' }
+        if ($i -ge $n -or -not [char]::IsDigit($text[$i])) { Throw-ChromaStrictJson ('Invalid JSON number.') }
         while ($i -lt $n -and [char]::IsDigit($text[$i])) { $i++ }
     }
     $token = $text.Substring($start, $i - $start)
@@ -114,7 +121,7 @@ function Read-ChromaJsonNumber {
 function Read-ChromaStrictValue {
     param($State)
     Skip-ChromaStrictSpace $State
-    if ($State.Index -ge $State.Length) { throw 'Unexpected end of JSON.' }
+    if ($State.Index -ge $State.Length) { Throw-ChromaStrictJson ('Unexpected end of JSON.') }
     $c = $State.Text[$State.Index]
     if ($c -eq '"') { return (Read-ChromaJsonString $State) }
     if ($c -eq '{') {
@@ -132,15 +139,15 @@ function Read-ChromaStrictValue {
         return ,$null
     }
     if ($c -eq '-' -or [char]::IsDigit($c)) { return (Read-ChromaJsonNumber $State) }
-    throw 'Unexpected character in JSON.'
+    Throw-ChromaStrictJson ('Unexpected character in JSON.')
 }
 
 function Read-ChromaLiteral {
     param($State, [string]$Word, $Value)
     $len = $Word.Length
-    if ($State.Index + $len -gt $State.Length) { throw "Expected $Word." }
+    if ($State.Index + $len -gt $State.Length) { Throw-ChromaStrictJson ("Expected $Word.") }
     $slice = $State.Text.Substring($State.Index, $len)
-    if ($slice -cne $Word) { throw "Expected $Word." }
+    if ($slice -cne $Word) { Throw-ChromaStrictJson ("Expected $Word.") }
     $State.Index += $len
     return ,$Value
 }
@@ -150,7 +157,7 @@ function Read-ChromaStrictObject {
     $obj = New-Object System.Collections.Specialized.OrderedDictionary
     $State.Index++
     Skip-ChromaStrictSpace $State
-    if ($State.Index -ge $State.Length) { throw 'Unterminated JSON object.' }
+    if ($State.Index -ge $State.Length) { Throw-ChromaStrictJson ('Unterminated JSON object.') }
     if ($State.Text[$State.Index] -eq '}') {
         $State.Index++
         return ,$obj
@@ -158,21 +165,21 @@ function Read-ChromaStrictObject {
     while ($true) {
         Skip-ChromaStrictSpace $State
         if ($State.Index -ge $State.Length -or $State.Text[$State.Index] -ne '"') {
-            throw 'JSON object key must be a string.'
+            Throw-ChromaStrictJson ('JSON object key must be a string.')
         }
         $key = Read-ChromaJsonString $State
         if ($obj.Contains($key)) {
-            throw "Duplicate key '$key'."
+            Throw-ChromaStrictJson ("Duplicate key '$key'.")
         }
         Skip-ChromaStrictSpace $State
         if ($State.Index -ge $State.Length -or $State.Text[$State.Index] -ne ':') {
-            throw "Expected ':' after JSON key '$key'."
+            Throw-ChromaStrictJson ("Expected ':' after JSON key '$key'.")
         }
         $State.Index++
         $value = Read-ChromaStrictValue $State
         $obj.Add($key, $value)
         Skip-ChromaStrictSpace $State
-        if ($State.Index -ge $State.Length) { throw 'Unterminated JSON object.' }
+        if ($State.Index -ge $State.Length) { Throw-ChromaStrictJson ('Unterminated JSON object.') }
         $c = $State.Text[$State.Index]
         if ($c -eq '}') {
             $State.Index++
@@ -182,11 +189,11 @@ function Read-ChromaStrictObject {
             $State.Index++
             Skip-ChromaStrictSpace $State
             if ($State.Index -lt $State.Length -and $State.Text[$State.Index] -eq '}') {
-                throw 'Theme files are strict JSON and cannot contain trailing commas.'
+                Throw-ChromaStrictJson ('Theme files are strict JSON and cannot contain trailing commas.')
             }
             continue
         }
-        throw 'Expected comma or end of JSON object.'
+        Throw-ChromaStrictJson ('Expected comma or end of JSON object.')
     }
 }
 
@@ -195,7 +202,7 @@ function Read-ChromaStrictArray {
     $items = New-Object System.Collections.Generic.List[psobject]
     $State.Index++
     Skip-ChromaStrictSpace $State
-    if ($State.Index -ge $State.Length) { throw 'Unterminated JSON array.' }
+    if ($State.Index -ge $State.Length) { Throw-ChromaStrictJson ('Unterminated JSON array.') }
     if ($State.Text[$State.Index] -eq ']') {
         $State.Index++
         return ,$items.ToArray()
@@ -204,7 +211,7 @@ function Read-ChromaStrictArray {
         $value = Read-ChromaStrictValue $State
         $items.Add($value)
         Skip-ChromaStrictSpace $State
-        if ($State.Index -ge $State.Length) { throw 'Unterminated JSON array.' }
+        if ($State.Index -ge $State.Length) { Throw-ChromaStrictJson ('Unterminated JSON array.') }
         $c = $State.Text[$State.Index]
         if ($c -eq ']') {
             $State.Index++
@@ -214,26 +221,26 @@ function Read-ChromaStrictArray {
             $State.Index++
             Skip-ChromaStrictSpace $State
             if ($State.Index -lt $State.Length -and $State.Text[$State.Index] -eq ']') {
-                throw 'Theme files are strict JSON and cannot contain trailing commas.'
+                Throw-ChromaStrictJson ('Theme files are strict JSON and cannot contain trailing commas.')
             }
             continue
         }
-        throw 'Expected comma or end of JSON array.'
+        Throw-ChromaStrictJson ('Expected comma or end of JSON array.')
     }
 }
 
 function Read-ChromaStrictJson {
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
     if ($Text.Length -gt 0 -and [int]$Text[0] -eq 0xFEFF) {
-        throw 'Theme file starts with a UTF-8 BOM.'
+        Throw-ChromaStrictJson ('Theme file starts with a UTF-8 BOM.')
     }
     $state = @{ Text = $Text; Index = 0; Length = $Text.Length }
     Skip-ChromaStrictSpace $state
-    if ($state.Index -ge $state.Length) { throw 'Theme file is empty.' }
+    if ($state.Index -ge $state.Length) { Throw-ChromaStrictJson ('Theme file is empty.') }
     $value = Read-ChromaStrictValue $state
     Skip-ChromaStrictSpace $state
     if ($state.Index -lt $state.Length) {
-        throw 'Theme file has trailing content after the JSON value.'
+        Throw-ChromaStrictJson ('Theme file has trailing content after the JSON value.')
     }
     return ,$value
 }

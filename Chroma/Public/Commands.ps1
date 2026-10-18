@@ -6,7 +6,7 @@ function ConvertTo-ChromaResultJson {
 }
 
 function Write-ChromaFailure {
-    param([int]$Code, [string]$Message, [object[]]$Errors, [switch]$Json, [switch]$Valid)
+    param([int]$Code, [string]$Message, [object[]]$Errors, [switch]$Json, [switch]$Valid, [string[]]$Warnings)
     $global:LASTEXITCODE = $Code
     if ($Json) {
         # Same rule as Write-ChromaCliError: one chroma: prefix, and only when
@@ -17,6 +17,13 @@ function Write-ChromaFailure {
         $payload.Add('ok', $false)
         $payload.Add('code', $Code)
         $payload.Add('error', $text)
+        if ($Warnings) {
+            $warnItems = New-Object System.Collections.Generic.List[string]
+            foreach ($warning in @($Warnings)) {
+                if ($warning) { $warnItems.Add([string]$warning) }
+            }
+            if ($warnItems.Count -gt 0) { $payload.Add('warnings', @($warnItems.ToArray())) }
+        }
         if ($PSBoundParameters.ContainsKey('Valid')) { $payload.Add('valid', [bool]$Valid) }
         if ($Errors -and @($Errors).Count -gt 0) {
             $items = New-Object System.Collections.Generic.List[psobject]
@@ -42,6 +49,8 @@ function Get-ChromaTheme {
     #>
     [CmdletBinding()]
     param([switch]$Json)
+    Enter-ChromaErrorCall -Cmdlet $PSCmdlet
+    try {
     $records = @(Get-ChromaThemeRecords)
     if ($Json) {
         $themes = New-Object System.Collections.Generic.List[psobject]
@@ -64,12 +73,146 @@ function Get-ChromaTheme {
         $payload.Add('ok', $true)
         $payload.Add('code', 0)
         $payload.Add('themes', $themes.ToArray())
+        $skipWarnings = New-Object System.Collections.Generic.List[string]
+        foreach ($skippedTheme in $script:ChromaUnreadableThemeFiles) {
+            if ($null -eq $skippedTheme) { continue }
+            $skipLine = ''
+            $lineProp = $skippedTheme.PSObject.Properties['Line']
+            if ($lineProp) { $skipLine = [string]$lineProp.Value }
+            if (-not $skipLine) {
+                $skipLine = "Skipped theme file " + [string]$skippedTheme.Path + ": " + [string]$skippedTheme.Detail
+            }
+            $skipWarnings.Add($skipLine)
+        }
+        if ($skipWarnings.Count -gt 0) {
+            $payload.Add('warnings', @($skipWarnings.ToArray()))
+        }
         $global:LASTEXITCODE = 0
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
     $global:LASTEXITCODE = 0
     return $records
+    }
+    finally {
+        Exit-ChromaErrorCall
+    }
+}
+
+# Sentences for chroma current.
+$script:ChromaCurrentNoTheme = 'No Chroma theme is applied. Run chroma list to pick one.'
+$script:ChromaCurrentNotFoundSuffix = ' (its theme file is no longer installed)'
+$script:ChromaCurrentUnreadableSuffix = " (its theme file couldn't be read)"
+$script:ChromaCurrentInvalidSuffix = " (its theme file isn't a valid theme)"
+
+function Get-ChromaCurrentStateMessage {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    return ("Can't read Chroma's saved state in '" + $Path + "', so the current theme is unknown.")
+}
+
+function Format-ChromaCurrentText {
+    param(
+        [AllowEmptyString()][string]$Slug,
+        [AllowEmptyString()][string]$Name,
+        [AllowEmptyString()][string]$Tone,
+        [switch]$Missing,
+        [string]$Broken
+    )
+    if (-not $Slug) { return $script:ChromaCurrentNoTheme }
+    if ($Broken -eq 'invalid') { return ($Slug + $script:ChromaCurrentInvalidSuffix) }
+    if ($Broken -eq 'read') { return ($Slug + $script:ChromaCurrentUnreadableSuffix) }
+    if ($Missing) { return ($Slug + $script:ChromaCurrentNotFoundSuffix) }
+    # Same fields as a chroma list row, without the marker or the swatch.
+    return ($Slug + '  ' + $Name + '  ' + $Tone)
+}
+
+function Get-ChromaCurrentTheme {
+    <#
+    .SYNOPSIS
+        Shows the theme Chroma last applied, from the saved active slug.
+    #>
+    [CmdletBinding()]
+    param([switch]$Json)
+    # A missing state file is no theme. A theme file that cannot be read, or
+    # that is not a valid theme, names that fact and leaves the raw detail for
+    # -Verbose. The name and tone stay empty.
+    $state = $null
+    try {
+        $state = Read-ChromaState
+    }
+    catch {
+        Stop-Chroma 3 (Get-ChromaCurrentStateMessage -Path (Get-ChromaStatePath))
+    }
+    $slug = ''
+    if ($state -and ($state -is [System.Collections.IDictionary]) -and $state.Contains('activeSlug')) {
+        $rawSlug = $state['activeSlug']
+        # JSON null, and a missing key, mean no theme. An empty string is not
+        # a slug, and neither is a number or any other non-string.
+        if ($null -eq $rawSlug) {
+            $slug = ''
+        }
+        elseif ($rawSlug -isnot [string]) {
+            Stop-Chroma 3 (Get-ChromaCurrentStateMessage -Path (Get-ChromaStatePath))
+        }
+        elseif (-not ([string]$rawSlug).Trim()) {
+            Stop-Chroma 3 (Get-ChromaCurrentStateMessage -Path (Get-ChromaStatePath))
+        }
+        else {
+            $slug = [string]$rawSlug
+        }
+    }
+    $name = $null
+    $tone = $null
+    $missing = $false
+    $broken = ''
+    $brokenWarning = ''
+    $brokenDetail = ''
+    if ($slug) {
+        # A slug that is not a theme id is unreadable state. Do not print it
+        # and do not build a path from it.
+        if ($slug -notmatch $script:ChromaSlugRegex) {
+            Stop-Chroma 3 (Get-ChromaCurrentStateMessage -Path (Get-ChromaStatePath))
+        }
+        $found = Find-ChromaCurrentThemeName -Slug $slug
+        if ($null -eq $found) { $missing = $true }
+        elseif ($found.Unreadable) {
+            $kind = [string]$found.Kind
+            if ($kind -eq 'invalid') { $broken = 'invalid' }
+            else { $broken = 'read' }
+            $warningKind = $kind
+            if ($warningKind -ne 'invalid' -and $warningKind -ne 'read' -and $warningKind -ne 'other') {
+                $warningKind = 'read'
+            }
+            $brokenWarning = Get-ChromaSkippedThemeLine -Path ([string]$found.Path) -Kind $warningKind -Detail ([string]$found.Message) -FailedPath ([string]$found.FailedPath)
+            $brokenDetail = [string]$found.Detail
+        }
+        else {
+            $name = [string]$found.Name
+            $tone = [string]$found.Tone
+        }
+    }
+    $global:LASTEXITCODE = 0
+    $line = Format-ChromaCurrentText -Slug $slug -Name ([string]$name) -Tone ([string]$tone) -Missing:$missing -Broken $broken
+    if ($brokenDetail) { Write-ChromaSkippedThemeDetail $brokenDetail }
+    if ($Json) {
+        $payload = New-Object System.Collections.Specialized.OrderedDictionary
+        $payload.Add('ok', $true)
+        if ($slug) { $payload.Add('slug', $slug) }
+        else { $payload.Add('slug', $null) }
+        if ($slug -and -not $missing -and -not $broken) {
+            $payload.Add('name', $name)
+            $payload.Add('tone', $tone)
+        }
+        else {
+            $payload.Add('name', $null)
+            $payload.Add('tone', $null)
+        }
+        if ($missing) { $payload.Add('warnings', @($line)) }
+        elseif ($broken) { $payload.Add('warnings', @($brokenWarning)) }
+        Write-Output (ConvertTo-ChromaResultJson $payload)
+        return
+    }
+    Write-Output $line
 }
 
 function Show-ChromaTheme {
@@ -251,6 +394,95 @@ function Import-ChromaTheme {
     Write-Output ("Imported " + $slug + " to " + $destDir)
 }
 
+function Write-ChromaUndoEntryFailures {
+    param(
+        $Failures,
+        [switch]$Json,
+        $Cmdlet,
+        [string]$RetryCommand = 'undo',
+        [string]$Slug = '',
+        [string[]]$Warnings
+    )
+    $items = New-Object System.Collections.Generic.List[object]
+    foreach ($failure in $Failures) {
+        if ($null -ne $failure) { $items.Add($failure) }
+    }
+    if ($items.Count -eq 0) { return }
+    $script:ChromaUndoEntryFailed = $true
+    foreach ($failure in $items) {
+        Write-ChromaSkippedThemeDetail ([string]$failure.Detail)
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    foreach ($failure in $items) {
+        $entryType = ''
+        $typeProp = $failure.PSObject.Properties['EntryType']
+        if ($typeProp) { $entryType = [string]$typeProp.Value }
+        $tab = [string]$failure.ProfileName
+        if (-not (Test-ChromaUndoHasName $tab)) { $tab = '' }
+        $key = $entryType + '|' + $tab
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        if ($entryType -eq 'scheme') {
+            if ($tab) { $lines.Add("Couldn't remove the '" + $tab + "' color scheme, so it was left in settings.json.") }
+            else { $lines.Add("Couldn't remove a color scheme, so it was left in settings.json.") }
+        }
+        elseif ($entryType -eq 'windowTheme') {
+            if ($tab) { $lines.Add("Couldn't remove the '" + $tab + "' window theme, so it was left in settings.json.") }
+            else { $lines.Add("Couldn't remove a window theme, so it was left in settings.json.") }
+        }
+        elseif ($RetryCommand -eq 'apply') {
+            if ($tab) { $lines.Add("Couldn't update the '" + $tab + "' tab, so it still has the previous theme.") }
+            else { $lines.Add("Couldn't update a tab, so it still has the previous theme.") }
+        }
+        else {
+            if ($tab) { $lines.Add("Couldn't restore the '" + $tab + "' tab, so it was left as it is.") }
+            else { $lines.Add("Couldn't restore a tab, so it was left as it is.") }
+        }
+    }
+    if ($RetryCommand -eq 'apply') {
+        $lines.Add('Run chroma apply ' + $Slug + ' again to retry it.')
+    }
+    elseif ($RetryCommand -eq 'uninstall') {
+        $lines.Add('Run chroma uninstall again to retry it.')
+    }
+    else {
+        $lines.Add('Run chroma undo again to retry it.')
+    }
+    $prefixed = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $lines) { $prefixed.Add('chroma: ' + $line) }
+    $message = [string]::Join([Environment]::NewLine, $prefixed.ToArray())
+    if ($Json) {
+        Write-ChromaFailure -Code 3 -Message $message -Json -Warnings $Warnings
+        return
+    }
+    $global:LASTEXITCODE = 3
+    if ($script:ChromaInsideCli) {
+        # The wrapper keeps every line in one record and then drops that
+        # record from $Error. -ErrorVariable still has it.
+        $action = 'Continue'
+        if ($Cmdlet) {
+            $action = Get-ChromaEffectiveErrorAction -Cmdlet $Cmdlet -LocalAction ([string]$ErrorActionPreference)
+        }
+        $errorBefore = Get-ChromaErrorReferenceList
+        Write-ChromaCliError -Message $message -Cmdlet $Cmdlet -Action $action -PreserveBreaks
+        Remove-ChromaNewErrorRecords -ErrorBefore $errorBefore
+        return
+    }
+    $first = ''
+    if ($prefixed.Count -gt 0) { $first = [string]$prefixed[0] }
+    $retry = ''
+    if ($lines.Count -gt 0) { $retry = [string]$lines[$lines.Count - 1] }
+    if ($script:ChromaDirectCallDepth -gt 1) {
+        if (-not $script:ChromaDirectErrorLine) {
+            $script:ChromaDirectErrorLine = $first
+            $script:ChromaDirectErrorAction = $retry
+        }
+        return
+    }
+    Write-ChromaOrdinaryError -Message $first -RecommendedAction $retry -Cmdlet $Cmdlet
+}
+
 function Get-ChromaRethemeHint {
     param(
         [Parameter(Mandatory = $true)][string]$Slug,
@@ -279,6 +511,9 @@ function Set-ChromaTheme {
         [switch]$AllProfiles,
         [switch]$Json
     )
+    Enter-ChromaErrorCall -Cmdlet $PSCmdlet
+    Enter-ChromaDirectCall
+    try {
     if ($AllProfiles -and $PSBoundParameters.ContainsKey('Profiles')) {
         Write-ChromaFailure -Code 2 -Message 'chroma: Pass -Profiles or -AllProfiles, not both.' -Json:$Json
         return
@@ -301,9 +536,27 @@ function Set-ChromaTheme {
     if ($unreadableMessage) {
         Stop-Chroma 3 $unreadableMessage
     }
+    $skippedThemeWarnings = New-Object System.Collections.Generic.List[string]
     foreach ($skippedTheme in $script:ChromaUnreadableThemeFiles) {
         if ($null -eq $skippedTheme) { continue }
-        Write-Warning ("Skipped theme file " + [string]$skippedTheme.Path + ": " + [string]$skippedTheme.Detail)
+        $skipLine = ''
+        $lineProp = $skippedTheme.PSObject.Properties['Line']
+        if ($lineProp) { $skipLine = [string]$lineProp.Value }
+        if (-not $skipLine) {
+            $skipLine = "Skipped theme file " + [string]$skippedTheme.Path + ": " + [string]$skippedTheme.Detail
+        }
+        $hostLine = ''
+        $hostProp = $skippedTheme.PSObject.Properties['HostLine']
+        if ($hostProp) { $hostLine = [string]$hostProp.Value }
+        if (-not $hostLine) { $hostLine = $skipLine }
+        $skippedThemeWarnings.Add($skipLine)
+        Write-Warning $hostLine
+        $kind = ''
+        $kindProp = $skippedTheme.PSObject.Properties['Kind']
+        if ($kindProp) { $kind = [string]$kindProp.Value }
+        if ($kind -eq 'read' -or $kind -eq 'invalid') {
+            Write-ChromaSkippedThemeDetail ([string]$skippedTheme.Detail)
+        }
     }
     $record = $null
     foreach ($candidate in $loadedThemes) {
@@ -421,6 +674,7 @@ function Set-ChromaTheme {
             $removedSchemes = New-Object System.Collections.Generic.List[string]
             $removedWindowThemes = New-Object System.Collections.Generic.List[string]
             $colorConflicts = New-Object System.Collections.Generic.List[object]
+            $undoFailures = New-Object System.Collections.Generic.List[object]
             if ($previousFile) {
                 $reverted = Undo-ChromaRecordedSettings -Text $baseline -FileRecord $previousFile
                 $baseline = $reverted.Text
@@ -432,6 +686,9 @@ function Set-ChromaTheme {
                 }
                 foreach ($colorConflict in @($reverted.ColorSchemeConflicts)) {
                     if ($null -ne $colorConflict) { $colorConflicts.Add($colorConflict) }
+                }
+                foreach ($failedUndo in @($reverted.Failed)) {
+                    if ($null -ne $failedUndo) { $undoFailures.Add($failedUndo) }
                 }
             }
             $parsed = $null
@@ -454,6 +711,7 @@ function Set-ChromaTheme {
                 RemovedSchemes      = $removedSchemes
                 RemovedWindowThemes = $removedWindowThemes
                 ColorConflicts      = $colorConflicts
+                UndoFailures        = $undoFailures
             })
         }
         catch {
@@ -468,6 +726,19 @@ function Set-ChromaTheme {
             Write-ChromaFailure -Code $code -Message $message -Json:$Json
             return
         }
+    }
+    $applyUndoFailures = New-Object System.Collections.Generic.List[object]
+    foreach ($loaded in $loadedSettings) {
+        foreach ($failedUndo in $loaded.UndoFailures) {
+            if ($null -ne $failedUndo) { $applyUndoFailures.Add($failedUndo) }
+        }
+    }
+    if ($applyUndoFailures.Count -gt 0) {
+        # The new theme is not written. Other tabs stay as they are on disk
+        # because this apply has not committed the in-memory restore. chroma
+        # undo is the command that keeps restoring the tabs that succeeded.
+        Write-ChromaUndoEntryFailures -Failures $applyUndoFailures -Json:$Json -Cmdlet $PSCmdlet -RetryCommand 'apply' -Slug $Slug -Warnings @($skippedThemeWarnings.ToArray())
+        return
     }
     if ($null -ne $requestedProfiles) {
         $catalog = @()
@@ -582,6 +853,9 @@ function Set-ChromaTheme {
         return
     }
     $warnings = New-Object System.Collections.Generic.List[string]
+    foreach ($skipWarning in $skippedThemeWarnings) {
+        if ($skipWarning) { $warnings.Add([string]$skipWarning) }
+    }
     foreach ($missingWarning in @($missingSettingsWarnings.ToArray())) {
         if (-not $missingWarning) { continue }
         $knownWarning = $false
@@ -732,6 +1006,7 @@ function Set-ChromaTheme {
         $file.Add('bom', [bool]$plan.Bom)
         $file.Add('createdSchemesProperty', [bool]$plan.CreatedSchemesProperty)
         $file.Add('createdThemesProperty', [bool]$plan.CreatedThemesProperty)
+        $file.Add('insertedCommentComma', [bool]$plan.InsertedCommentComma)
         $file.Add('entries', @($plan.Entries))
         $files.Add($file)
     }
@@ -800,6 +1075,7 @@ function Set-ChromaTheme {
                         Backup      = $imageBackup
                     })
             }
+            Assert-ChromaSettingsJsonC -Path $plan.Path -Text $plan.NewText
             $backup = Backup-ChromaFile $plan.Path
             if ($backup) { $backups.Add($backup) }
             Write-ChromaUtf8File -Path $plan.Path -Text $plan.NewText -Bom $plan.Bom
@@ -816,6 +1092,7 @@ function Set-ChromaTheme {
         foreach ($plan in $plans) {
             try {
                 if ($null -ne $plan.OriginalText -and (Test-Path -LiteralPath $plan.Path)) {
+                    Assert-ChromaSettingsJsonC -Path $plan.Path -Text $plan.OriginalText
                     Write-ChromaUtf8File -Path $plan.Path -Text $plan.OriginalText -Bom $plan.Bom
                 }
             }
@@ -857,8 +1134,10 @@ function Set-ChromaTheme {
             }
         }
         catch { }
-        $message = $_.Exception.Message
-        if ($message -notmatch 'No changes were written') {
+        $caughtFailure = $_
+        $message = ''
+        if ($caughtFailure -and $caughtFailure.Exception) { $message = [string]$caughtFailure.Exception.Message }
+        if ($message -notmatch 'No changes were written' -and $message -notmatch 'unable to read it') {
             $message = 'Could not write the theme because a file could not be updated. No changes were written.'
         }
         Write-ChromaFailure -Code 3 -Message $message -Json:$Json
@@ -871,6 +1150,9 @@ function Set-ChromaTheme {
         Write-ChromaHostMessage -Warning -Message ("The theme was written, but the current session could not be updated: " + $_.Exception.Message)
     }
     foreach ($warning in @($warnings)) {
+        # Already written once, when the catalog was read. The JSON warnings
+        # array still carries the same text.
+        if ($warning -like 'Skipped theme file *') { continue }
         $hintPrefix = 'To theme it again, run: '
         if ($warning -like ($hintPrefix + '*')) {
             $command = $warning.Substring($hintPrefix.Length)
@@ -918,6 +1200,11 @@ function Set-ChromaTheme {
         }
     }
     if ($clearTip) { Write-ChromaHostMessage -Message $clearTip }
+    }
+    finally {
+        Exit-ChromaDirectCall
+        Exit-ChromaErrorCall
+    }
 }
 
 function Update-ChromaRecordedFileHash {
@@ -953,6 +1240,9 @@ function Restore-ChromaTheme {
         [switch]$SuppressModuleWarning,
         [string]$GoneSettingsAction = 'undo'
     )
+    Enter-ChromaErrorCall -Cmdlet $PSCmdlet
+    Enter-ChromaDirectCall
+    try {
     $state = $null
     if (Test-Path -LiteralPath (Get-ChromaStatePath)) {
         try { $state = Read-ChromaState }
@@ -1000,6 +1290,7 @@ function Restore-ChromaTheme {
         }
         return
     }
+    $probedSettings = @{}
     foreach ($file in @($files)) {
         if ($null -eq $file) { continue }
         $probePath = [string](Get-ChromaDictValue $file 'path')
@@ -1021,13 +1312,19 @@ function Restore-ChromaTheme {
             return
         }
         if ($probeKind -ne 'settings') { continue }
-        try { $null = Read-ChromaJsonCDocument $probe.Text }
+        try {
+            $probedSettings[$probePath] = [pscustomobject]@{
+                Text     = $probe.Text
+                Document = (Read-ChromaJsonCDocument $probe.Text)
+            }
+        }
         catch {
             Write-ChromaHostMessage -Warning -Message 'Left settings.json could not be parsed unchanged'
             Write-ChromaFailure -Code 3 -Message ("Could not restore '" + $probePath + "' because it could not be parsed. The installed module was left in place.") -Json:$Json
             return
         }
     }
+    $keptByPath = @{}
     $warnings = New-Object System.Collections.Generic.List[string]
     $goneSettings = Get-ChromaGoneSettingsTabs -State $state -Action $GoneSettingsAction
     foreach ($goneWarning in @($goneSettings.Warnings)) {
@@ -1040,6 +1337,7 @@ function Restore-ChromaTheme {
     $parseWarned = $false
     $unparsedPath = ''
     $conflicts = New-Object System.Collections.Generic.List[string]
+    $failedRestores = New-Object System.Collections.Generic.List[object]
     $reverted = New-Object System.Collections.Generic.List[string]
     $hashMismatch = $false
     $owned = @(Get-ChromaDictValue $state 'ownedSchemes')
@@ -1105,8 +1403,18 @@ function Restore-ChromaTheme {
         $changed = $false
         $removedScheme = $false
         $removedWindowTheme = $false
-        $undo = Invoke-ChromaSettingsEntryUndo -Text $text -Entries @(Get-ChromaDictValue $file 'entries')
+        $cachedDocument = $null
+        if ($probedSettings.ContainsKey($path)) {
+            $cached = $probedSettings[$path]
+            if ($cached.Text -ceq $text) { $cachedDocument = $cached.Document }
+        }
+        $undo = Invoke-ChromaSettingsEntryUndo -Text $text -Entries @(Get-ChromaDictValue $file 'entries') -Document $cachedDocument
         $text = [string]$undo.Text
+        $keptEntries = @()
+        if ($undo.PSObject.Properties['KeptEntries'] -and $null -ne $undo.KeptEntries) {
+            $keptEntries = @($undo.KeptEntries)
+        }
+        $keptByPath[$path] = $keptEntries
         foreach ($result in @($undo.Results)) {
             if ($null -eq $result) { continue }
             if ($result.Status -eq 'conflict') {
@@ -1127,6 +1435,9 @@ function Restore-ChromaTheme {
                         $warnings.Add("Left '$($result.Detail)' unchanged because it no longer matches the value Chroma wrote.")
                     }
                 }
+            }
+            elseif ($result.Status -eq 'failed') {
+                $failedRestores.Add($result)
             }
             elseif ($result.Status -eq 'reverted') {
                 $changed = $true
@@ -1151,7 +1462,12 @@ function Restore-ChromaTheme {
             $strippedThemes = Remove-ChromaEmptyJsonArrayProperty -Text $text -Name 'themes'
             if ($strippedThemes -cne $text) { $text = $strippedThemes; $changed = $true }
         }
+        if (Get-ChromaDictValue $file 'insertedCommentComma') {
+            $strippedComma = Remove-ChromaInsertedCommentComma -Text $text
+            if ($strippedComma -cne $text) { $text = $strippedComma; $changed = $true }
+        }
         if ($changed) {
+            Assert-ChromaSettingsJsonC -Path $path -Text $text
             $null = Backup-ChromaFile $path
             Write-ChromaUtf8File -Path $path -Text $text -Bom $current.Bom
             $writtenFile = Read-ChromaUtf8File $path
@@ -1166,12 +1482,53 @@ function Restore-ChromaTheme {
     }
     $newState = New-Object System.Collections.Specialized.OrderedDictionary
     $newState.Add('version', 1)
-    $newState.Add('activeSlug', $null)
-    $newState.Add('previousSlug', $null)
+    $keptFiles = New-Object System.Collections.Generic.List[object]
+    if ($failedRestores.Count -gt 0) {
+        foreach ($file in @($files)) {
+            if ($null -eq $file) { continue }
+            $keptPath = [string](Get-ChromaDictValue $file 'path')
+            $keptKind = [string](Get-ChromaDictValue $file 'kind')
+            if ($keptKind -ne 'settings' -or -not $keptPath) { continue }
+            $keptEntries = @()
+            if ($keptByPath.ContainsKey($keptPath)) { $keptEntries = @($keptByPath[$keptPath]) }
+            if ($keptEntries.Count -eq 0) { continue }
+            $copy = New-Object System.Collections.Specialized.OrderedDictionary
+            foreach ($key in @(Get-ChromaDictKeys $file)) {
+                if ($key -ceq 'entries') { continue }
+                $copy.Add($key, (Get-ChromaDictValue $file $key))
+            }
+            $copy.Add('entries', @($keptEntries))
+            $keptFiles.Add($copy)
+        }
+    }
+    if ($keptFiles.Count -gt 0) {
+        $newState.Add('activeSlug', (Get-ChromaDictValue $state 'activeSlug'))
+        $newState.Add('previousSlug', (Get-ChromaDictValue $state 'previousSlug'))
+    }
+    else {
+        $newState.Add('activeSlug', $null)
+        $newState.Add('previousSlug', $null)
+    }
     $newState.Add('ownedSchemes', @($owned))
     $newState.Add('ownedWindowThemes', @($ownedWindow))
     $newState.Add('terminalVersions', (Get-ChromaCacheEntries $versionCache))
-    $newState.Add('files', @())
+    $keptExtras = New-Object System.Collections.Generic.List[object]
+    if ($keptFiles.Count -gt 0) {
+        $keptNames = @{}
+        foreach ($keptFile in $keptFiles) {
+            foreach ($keptEntry in @(Get-ChromaDictValue $keptFile 'entries')) {
+                $keptName = [string](Get-ChromaDictValue $keptEntry 'profileName')
+                if ($keptName) { $keptNames[$keptName] = $true }
+            }
+        }
+        foreach ($identity in @(Get-ChromaDictValue $state 'extraProfiles')) {
+            if ($null -eq $identity) { continue }
+            $label = Get-ChromaProfileLabel $identity
+            if ($label -and $keptNames.ContainsKey($label)) { $keptExtras.Add($identity) }
+        }
+        $newState.Add('extraProfiles', @($keptExtras.ToArray()))
+    }
+    $newState.Add('files', @($keptFiles.ToArray()))
     $newState.Add('psReadLinePrevious', $null)
     $newState.Add('psStylePrevious', $null)
     $newState.Add('psStyleApplied', $null)
@@ -1185,6 +1542,17 @@ function Restore-ChromaTheme {
         Write-ChromaHostMessage -Warning -Message ('Could not restore PSStyle formatting colors: ' + $_.Exception.Message)
     }
     foreach ($warning in @($warnings)) { Write-ChromaHostMessage -Warning -Message $warning }
+    if ($failedRestores.Count -gt 0) {
+        $undoWarnings = New-Object System.Collections.Generic.List[string]
+        if ($moduleWarning) { $undoWarnings.Add([string]$moduleWarning) }
+        foreach ($warning in @($warnings)) {
+            if ($warning) { $undoWarnings.Add([string]$warning) }
+        }
+        $retryCommand = 'undo'
+        if ($GoneSettingsAction -eq 'uninstall') { $retryCommand = 'uninstall' }
+        Write-ChromaUndoEntryFailures -Failures $failedRestores -Json:$Json -Cmdlet $PSCmdlet -Warnings @($undoWarnings.ToArray()) -RetryCommand $retryCommand
+        return
+    }
     $global:LASTEXITCODE = 0
     if ($Json) {
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
@@ -1210,6 +1578,11 @@ function Restore-ChromaTheme {
     if (Test-ChromaModuleOnPath) {
         Write-ChromaHostMessage -Message 'The theme is removed and chroma is still available in new tabs.'
     }
+    }
+    finally {
+        Exit-ChromaDirectCall
+        Exit-ChromaErrorCall
+    }
 }
 
 function Test-ChromaTheme {
@@ -1228,13 +1601,18 @@ function Test-ChromaTheme {
         $full = Join-Path (Get-Location) $Path
     }
     try {
-        $null = Read-ChromaThemeDocument -Path $full -RequireAsset
+        $null = Read-ChromaThemeDocument -Path $full -RequireAsset -AuditAssets
     }
     catch {
         $code = Get-ChromaErrorCode $_
         $details = Get-ChromaErrorDetails $_
+        $verbose = ''
+        if ($_.Exception -and $_.Exception.Data -and $_.Exception.Data.Contains('ChromaVerbose')) {
+            $verbose = [string]$_.Exception.Data['ChromaVerbose']
+        }
+        if ($verbose) { Write-ChromaSkippedThemeDetail $verbose }
         if ($Json) {
-            Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json -Valid $false
+            Write-ChromaFailure -Code $code -Message $_.Exception.Message -Errors $details -Json -Valid:$false
             return
         }
         Stop-Chroma -Code $code -Message $_.Exception.Message -Errors $details
@@ -1249,7 +1627,7 @@ function Test-ChromaTheme {
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
-    Write-Output $true
+    Write-Output ("'" + $full + "' is a valid theme.")
 }
 
 function Import-ChromaSession {
@@ -1270,6 +1648,7 @@ function Import-ChromaSession {
     $slug = $null
     if ($state) { $slug = Get-ChromaDictValue $state 'activeSlug' }
     if (-not $slug) { return }
+    if (([string]$slug) -notmatch $script:ChromaSlugRegex) { return }
     $record = Resolve-ChromaThemeRecord -Slug ([string]$slug)
     if (-not $record) {
         Write-ChromaHostMessage -Warning -Message "Chroma theme '$slug' is not available."
@@ -1323,11 +1702,11 @@ function Get-ChromaEditDistance {
 function Get-ChromaUnknownCommandMessage {
     param([AllowNull()][string]$Command)
     $shown = [string]$Command
-    $base = "Unknown command '$shown'. Use list, preview, apply, import, install, uninstall, undo, or validate."
+    $base = "Unknown command '$shown'. Use list, current, preview, apply, import, install, uninstall, undo, or validate."
     $bestDistance = [int]::MaxValue
     $bestKind = ''
     $bestName = ''
-    foreach ($candidate in @('list', 'preview', 'apply', 'import', 'install', 'uninstall', 'undo', 'validate')) {
+    foreach ($candidate in @('list', 'current', 'preview', 'apply', 'import', 'install', 'uninstall', 'undo', 'validate')) {
         $distance = Get-ChromaEditDistance -Left $shown -Right $candidate
         if ($distance -lt $bestDistance) {
             $bestDistance = $distance
@@ -1357,7 +1736,7 @@ function Get-ChromaUnknownCommandMessage {
 function chroma {
     <#
     .SYNOPSIS
-        Dispatches Chroma commands: list, preview, apply, import, install, uninstall, undo, validate.
+        Dispatches Chroma commands: list, current, preview, apply, import, install, uninstall, undo, validate.
     .DESCRIPTION
         chroma sets $LASTEXITCODE and returns. It does not call exit.
         From pwsh -Command, finish with exit $LASTEXITCODE when the process exit code matters.
@@ -1386,6 +1765,7 @@ function chroma {
         $help = @(
             'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-Profiles <name>] [-AllProfiles] [-WhatIf]',
             '  list                     List themes, dark then light, with a 16-color swatch',
+            '  current                  Show the applied theme slug, name, and tone',
             '  preview <slug>           Render a sample session and a 16-color swatch',
             '  apply <slug>             Apply a theme (-CurrentOnly for this edition, -NoWindowTheme to skip the tab row)',
             '  <slug>                   Apply that theme. chroma linen is chroma apply linen. -Profiles and -AllProfiles pass through',
@@ -1400,38 +1780,34 @@ function chroma {
         if (-not $name) {
             $global:LASTEXITCODE = 2
             if ($Json) {
-                Write-ChromaFailure -Code 2 -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Json
+                Write-ChromaFailure -Code 2 -Message 'Missing command. Use list, current, preview, apply, import, install, uninstall, undo, or validate.' -Json
                 return
             }
             $help | ForEach-Object { Write-Output $_ }
-            Write-ChromaCliError -Message 'Missing command. Use list, preview, apply, import, install, uninstall, undo, or validate.' -Cmdlet $PSCmdlet -Action $cliAction
+            Write-ChromaCliError -Message 'Missing command. Use list, current, preview, apply, import, install, uninstall, undo, or validate.' -Cmdlet $PSCmdlet -Action $cliAction
             return
         }
         $global:LASTEXITCODE = 0
         $help | ForEach-Object { Write-Output $_ }
         return
     }
-    $errorVariableName = ''
-    if ($PSBoundParameters.ContainsKey('ErrorVariable')) {
-        $errorVariableName = ([string]$PSBoundParameters['ErrorVariable']).TrimStart('+')
-    }
-    $savedErrorCount = $global:Error.Count
-    $savedErrorVariableCount = 0
-    if ($errorVariableName) {
-        $savedVariable = $PSCmdlet.SessionState.PSVariable.Get($errorVariableName)
-        if ($savedVariable -and $null -ne $savedVariable.Value) {
-            $savedErrorVariableCount = @($savedVariable.Value).Count
-        }
-    }
+    $script:ChromaUndoEntryFailed = $false
+    $script:ChromaInsideCli = $true
     # Hash the theme catalog once for this command. Help returns above and
-    # never reaches a lookup. undo, install, and validate hash only when a
-    # lookup actually runs.
+    # never reaches a lookup. current, undo, install, and validate hash only
+    # when a lookup actually runs. current reads the active file and does not.
     $script:ChromaCatalogStamp++
     $script:ChromaCatalogDepth++
+    $errorBefore = $null
+    $framesBefore = $null
     try {
+        Enter-ChromaErrorCall -Cmdlet $PSCmdlet
+        $errorBefore = Get-ChromaErrorReferenceList
+        $framesBefore = Get-ChromaErrorFrameSnapshots
         try {
         $known = @{
             list      = $true
+            current   = $true
             preview   = $true
             apply     = $true
             import    = $true
@@ -1464,6 +1840,10 @@ function chroma {
             Stop-Chroma 2 'Pass -Profiles or -AllProfiles, not both.'
         }
         switch ($name) {
+            'current' {
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
+                Get-ChromaCurrentTheme -Json:$Json
+            }
             'list' {
                 if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 if ($Json) {
@@ -1528,7 +1908,7 @@ function chroma {
         $details = Get-ChromaErrorDetails $_
         $message = $_.Exception.Message
         $global:LASTEXITCODE = $code
-        Clear-ChromaCaughtErrorSpill -Cmdlet $PSCmdlet -ErrorCount $savedErrorCount -VariableName $errorVariableName -VariableCount $savedErrorVariableCount
+        Remove-ChromaCaughtErrorRecords -ErrorBefore $errorBefore -FramesBefore $framesBefore
         if ($Json) {
             Write-ChromaFailure -Code $code -Message $message -Errors $details -Json
             return
@@ -1537,6 +1917,8 @@ function chroma {
         }
     }
     finally {
+        $script:ChromaInsideCli = $false
+        Exit-ChromaErrorCall
         if ($script:ChromaCatalogDepth -gt 0) { $script:ChromaCatalogDepth-- }
     }
 }
@@ -1546,6 +1928,15 @@ Register-ArgumentCompleter -CommandName Set-ChromaTheme, Show-ChromaTheme -Param
     foreach ($theme in @(Get-ChromaTheme)) {
         if ($theme.Slug -like ($wordToComplete + '*')) {
             [System.Management.Automation.CompletionResult]::new($theme.Slug, $theme.Slug, 'ParameterValue', $theme.Name)
+        }
+    }
+}
+
+Register-ArgumentCompleter -CommandName chroma -ParameterName Command -ScriptBlock {
+    param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameter)
+    foreach ($name in @('list', 'current', 'preview', 'apply', 'import', 'install', 'uninstall', 'undo', 'validate', 'help')) {
+        if ($name -like ($wordToComplete + '*')) {
+            [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $name)
         }
     }
 }

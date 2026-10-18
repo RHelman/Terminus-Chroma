@@ -1257,6 +1257,8 @@ function Uninstall-ChromaModule {
         [switch]$FromInstallScript,
         [string]$Documents
     )
+    Enter-ChromaDirectCall
+    try {
     $docs = Get-ChromaDocumentsPath -Documents $Documents
     $version = Get-ChromaInstallVersionFromManifest -ManifestPath (Get-ChromaModuleManifestPath)
     $targets = @(Get-ChromaInstallTargets -Documents $docs -Version $version)
@@ -1343,8 +1345,9 @@ function Uninstall-ChromaModule {
         }
     }
     if ($hasApply) {
+        $undoOutput = @()
         try {
-            $null = Restore-ChromaTheme -Confirm:$false -SuppressModuleWarning -GoneSettingsAction uninstall
+            $undoOutput = @(Restore-ChromaTheme -Json:$Json -Confirm:$false -SuppressModuleWarning -GoneSettingsAction uninstall -ErrorAction Continue)
         }
         catch {
             $changed = @(Get-ChromaUninstallDoneLines -Stamps $stamps -ProfilePaths $profilePaths)
@@ -1357,6 +1360,28 @@ function Uninstall-ChromaModule {
             }
             $left = @(Get-ChromaUninstallRemainder -StatePath $statePath -ModuleDirs $moduleDirs -Extra $unchanged.ToArray())
             Stop-Chroma 3 (Format-ChromaUninstallStopped -Changed $changed -Left $left -FromInstallScript ([bool]$FromInstallScript))
+        }
+        $undoExit = 0
+        if (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore) {
+            $undoExit = [int]$global:LASTEXITCODE
+        }
+        if ($script:ChromaUndoEntryFailed -or $undoExit -ne 0) {
+            # Per-entry errors and other undo failures already say what happened.
+            # Keep that text, including -Json, and do not add the success line.
+            # A later uninstall finds the same saved tab and prints it again.
+            if ($undoExit -le 0) { $global:LASTEXITCODE = 3 }
+            if (-not $script:ChromaInsideCli -and $script:ChromaDirectErrorLine) {
+                Write-ChromaOrdinaryError -Message ([string]$script:ChromaDirectErrorLine) -RecommendedAction ([string]$script:ChromaDirectErrorAction) -Cmdlet $PSCmdlet
+                return
+            }
+            $emittedUndo = $false
+            foreach ($undoItem in @($undoOutput)) {
+                if ($null -ne $undoItem -and "$undoItem" -ne '') {
+                    Write-Output $undoItem
+                    $emittedUndo = $true
+                }
+            }
+            if ($script:ChromaUndoEntryFailed -or $emittedUndo) { return }
         }
         if ([int]$global:LASTEXITCODE -ne 0) {
             $code = [int]$global:LASTEXITCODE
@@ -1465,5 +1490,9 @@ function Uninstall-ChromaModule {
     }
     foreach ($line in @($lines)) {
         if ($line) { Write-ChromaHostMessage -Message $line }
+    }
+    }
+    finally {
+        Exit-ChromaDirectCall
     }
 }

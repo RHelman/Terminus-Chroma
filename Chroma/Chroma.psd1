@@ -11,6 +11,7 @@
     FormatsToProcess  = @('Chroma.Format.ps1xml')
     FunctionsToExport = @(
         'Get-ChromaTheme',
+        'Get-ChromaCurrentTheme',
         'Set-ChromaTheme',
         'Show-ChromaTheme',
         'Import-ChromaTheme',
