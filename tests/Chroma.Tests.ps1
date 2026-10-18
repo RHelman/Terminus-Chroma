@@ -6926,8 +6926,26 @@ Describe 'other Windows Terminal profiles' {
             Remove-Item -LiteralPath $first -Force
             New-Item -ItemType Directory -Path $first | Out-Null
             [System.IO.File]::WriteAllText($second, $script:ProfileSettings, $script:Utf8)
-            $secondBefore = [System.IO.File]::ReadAllBytes($second)
             $stateBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_STATE_PATH)
+            $settingsBefore = @{}
+            foreach ($settingsFile in @($savedSettings, $second)) {
+                if (-not $settingsFile) { continue }
+                if (-not (Test-Path -LiteralPath $settingsFile -PathType Leaf)) { continue }
+                if ($settingsBefore.ContainsKey($settingsFile)) { continue }
+                $settingsBefore[$settingsFile] = [System.IO.File]::ReadAllBytes($settingsFile)
+            }
+            $recorded = Get-Content -LiteralPath $env:CHROMA_STATE_PATH -Raw | ConvertFrom-Json
+            foreach ($recordedFile in @($recorded.files)) {
+                if ($null -eq $recordedFile) { continue }
+                if ([string]$recordedFile.kind -ne 'settings') { continue }
+                $recordedPath = [string]$recordedFile.path
+                if (-not $recordedPath) { continue }
+                if (-not (Test-Path -LiteralPath $recordedPath -PathType Leaf)) { continue }
+                if ($settingsBefore.ContainsKey($recordedPath)) { continue }
+                $settingsBefore[$recordedPath] = [System.IO.File]::ReadAllBytes($recordedPath)
+            }
+            $settingsBefore.ContainsKey($savedSettings) | Should -BeTrue
+            $settingsBefore.ContainsKey($second) | Should -BeTrue
             $env:CHROMA_SETTINGS_PATH = $second
             $expected = "chroma: Can't read '" + $first + "' because it's a folder, not a file."
             $switched = chroma apply moss -Json | ConvertFrom-Json
@@ -6937,7 +6955,10 @@ Describe 'other Windows Terminal profiles' {
             @([regex]::Matches([string]$switched.error, 'chroma:')).Count | Should -Be 1
             $LASTEXITCODE | Should -Be 3
             (Test-Path -LiteralPath $first -PathType Container) | Should -BeTrue
-            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($second)) | Should -Be ([Convert]::ToBase64String($secondBefore))
+            foreach ($settingsPath in @($settingsBefore.Keys)) {
+                (Test-Path -LiteralPath $settingsPath -PathType Leaf) | Should -BeTrue
+                [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($settingsPath)) | Should -Be ([Convert]::ToBase64String($settingsBefore[$settingsPath]))
+            }
             [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_STATE_PATH)) | Should -Be ([Convert]::ToBase64String($stateBefore))
             [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_DESKTOP)) | Should -Be ([Convert]::ToBase64String($desktopBefore))
             [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)) | Should -Be ([Convert]::ToBase64String($coreBefore))
@@ -6947,6 +6968,9 @@ Describe 'other Windows Terminal profiles' {
                 @($plain).Count | Should -Be 1
                 [string]$plain[0] | Should -Be $expected
             }
+            foreach ($settingsPath in @($settingsBefore.Keys)) {
+                [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($settingsPath)) | Should -Be ([Convert]::ToBase64String($settingsBefore[$settingsPath]))
+            }
             [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_STATE_PATH)) | Should -Be ([Convert]::ToBase64String($stateBefore))
             Remove-Item -LiteralPath $first -Recurse -Force
             [System.IO.File]::WriteAllBytes($first, $afterEmber)
@@ -6954,7 +6978,7 @@ Describe 'other Windows Terminal profiles' {
             $undo.ok | Should -BeTrue
             $undo.code | Should -Be 0
             [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($first)) | Should -Be ([Convert]::ToBase64String($before))
-            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($second)) | Should -Be ([Convert]::ToBase64String($secondBefore))
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($second)) | Should -Be ([Convert]::ToBase64String($settingsBefore[$second]))
         }
         finally {
             $env:CHROMA_SETTINGS_PATH = $savedSettings
