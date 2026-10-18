@@ -333,6 +333,20 @@ function Set-ChromaTheme {
             return
         }
     }
+    # A recorded settings file that is now a folder stops apply before any
+    # write, including when this session's discovery points at a different file.
+    # The record stays. Undo and uninstall use this same sentence.
+    if ($state) {
+        foreach ($recordedFile in @(Get-ChromaDictValue $state 'files')) {
+            if ($null -eq $recordedFile) { continue }
+            if ([string](Get-ChromaDictValue $recordedFile 'kind') -ne 'settings') { continue }
+            $recordedPath = [string](Get-ChromaDictValue $recordedFile 'path')
+            if ($recordedPath -and (Test-Path -LiteralPath $recordedPath -PathType Container)) {
+                Write-ChromaFailure -Code 3 -Message ("Can't read '" + $recordedPath + "' because it's a folder, not a file.") -Json:$Json
+                return
+            }
+        }
+    }
     $previousSlug = $null
     if ($state) { $previousSlug = Get-ChromaDictValue $state 'activeSlug' }
     $owned = @()

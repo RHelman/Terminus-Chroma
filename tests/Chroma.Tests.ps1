@@ -6908,7 +6908,7 @@ Describe 'other Windows Terminal profiles' {
         }
     }
 
-    It 'keeps a recorded settings file when that path is a folder during a later apply' {
+    It 'stops apply when a recorded settings file is a folder and leaves state unchanged' {
         $savedSettings = $env:CHROMA_SETTINGS_PATH
         $dir = Join-Path $script:Lab 'settings-folder-record'
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -6921,33 +6921,38 @@ Describe 'other Windows Terminal profiles' {
             $applied = chroma apply ember -Profiles 'Git Bash' -Json | ConvertFrom-Json
             $applied.ok | Should -BeTrue
             $afterEmber = [System.IO.File]::ReadAllBytes($first)
+            $desktopBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_DESKTOP)
+            $coreBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)
             Remove-Item -LiteralPath $first -Force
             New-Item -ItemType Directory -Path $first | Out-Null
             [System.IO.File]::WriteAllText($second, $script:ProfileSettings, $script:Utf8)
             $secondBefore = [System.IO.File]::ReadAllBytes($second)
+            $stateBefore = [System.IO.File]::ReadAllBytes($env:CHROMA_STATE_PATH)
             $env:CHROMA_SETTINGS_PATH = $second
-            $printed = @()
-            $switched = chroma apply moss -Json -WarningVariable printed | ConvertFrom-Json
-            $switched.ok | Should -BeTrue
-            $switched.code | Should -Be 0
-            $LASTEXITCODE | Should -Be 0
-            @($switched.warnings | Where-Object { $_ -match 'no longer there' }).Count | Should -Be 0
-            $flat = ((@($printed) | ForEach-Object { [string]$_ }) -join ' ') -replace '\s+', ' '
-            $flat | Should -Not -Match 'no longer there'
+            $expected = "chroma: Can't read '" + $first + "' because it's a folder, not a file."
+            $switched = chroma apply moss -Json | ConvertFrom-Json
+            $switched.ok | Should -BeFalse
+            $switched.code | Should -Be 3
+            $switched.error | Should -Be $expected
+            @([regex]::Matches([string]$switched.error, 'chroma:')).Count | Should -Be 1
+            $LASTEXITCODE | Should -Be 3
             (Test-Path -LiteralPath $first -PathType Container) | Should -BeTrue
-            $state = Get-Content -LiteralPath $env:CHROMA_STATE_PATH -Raw | ConvertFrom-Json
-            @($state.files | ForEach-Object { [string]$_.path }) | Should -Contain $first
-            $saved = @($state.extraProfiles | Where-Object { [string]$_.name -eq 'Git Bash' -and [string]$_.path -eq $first })
-            @($saved).Count | Should -Be 1
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($second)) | Should -Be ([Convert]::ToBase64String($secondBefore))
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_STATE_PATH)) | Should -Be ([Convert]::ToBase64String($stateBefore))
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_DESKTOP)) | Should -Be ([Convert]::ToBase64String($desktopBefore))
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_PROFILE_CORE)) | Should -Be ([Convert]::ToBase64String($coreBefore))
+            if ($PSVersionTable.PSVersion.Major -ge 6) {
+                $plain = @(chroma apply moss 2>&1)
+                $LASTEXITCODE | Should -Be 3
+                @($plain).Count | Should -Be 1
+                [string]$plain[0] | Should -Be $expected
+            }
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($env:CHROMA_STATE_PATH)) | Should -Be ([Convert]::ToBase64String($stateBefore))
             Remove-Item -LiteralPath $first -Recurse -Force
             [System.IO.File]::WriteAllBytes($first, $afterEmber)
-            $undoPrinted = @()
-            $undo = chroma undo -Json -WarningVariable undoPrinted | ConvertFrom-Json
+            $undo = chroma undo -Json | ConvertFrom-Json
             $undo.ok | Should -BeTrue
             $undo.code | Should -Be 0
-            @($undo.warnings | Where-Object { $_ -match 'no longer there' }).Count | Should -Be 0
-            $undoFlat = ((@($undoPrinted) | ForEach-Object { [string]$_ }) -join ' ') -replace '\s+', ' '
-            $undoFlat | Should -Not -Match 'no longer there'
             [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($first)) | Should -Be ([Convert]::ToBase64String($before))
             [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($second)) | Should -Be ([Convert]::ToBase64String($secondBefore))
         }
