@@ -1,6 +1,6 @@
 # Terminus-Chroma starter themes
 
-Seven original starter themes in theme format v1.0 (`schemaVersion` `"1.0"`). Apply with `chroma apply <slug>`.
+Eight original starter themes in theme format v1.0 (`schemaVersion` `"1.0"`). Apply with `chroma apply <slug>`.
 
 ![overview](../docs/previews/overview.png)
 
@@ -21,6 +21,7 @@ Every theme passes `check-jsonschema` 0.38.2 against [`schema/theme.schema.json`
 | Moss | `moss` | dark | `#171C17` | `#D8DCCD` | 12.38 | 5.53 (red) | 4.51 | `#2D3528` 1.36 / 9.11 / 4.96 | `#2D373A` 1.42 / 8.75 / 4.76 |
 | Neon Arcade | `neon-arcade` | dark | `#0E0B1A` | `#F0EAFF` | 16.57 | 5.97 (red) | 4.53 | `#431A44` 1.36 / 12.19 / 5.01 | `#1D2D4C` 1.42 / 11.70 / 4.81 |
 | Cyberpunk | `cyberpunk` | dark | `#0A0C13` | `#D9E0EA` | 14.70 | 5.97 (red) | 4.52 | `#421D38` 1.36 / 10.79 / 4.58 | `#102F36` 1.38 / 10.66 / 4.52 |
+| Machine Cult | `machine-cult` | dark | `#160D0C` | `#E4DFD8` | 14.44 | 4.99 (red) | 4.63 | `#47201B` 1.36 / 10.63 / 5.53 | `#352628` 1.33 / 10.86 / 5.64 |
 | Linen | `linen` | light | `#F6F0E6` | `#2E2620` | 13.10 | 4.71 (brightYellow) | 4.50 | `#E7CBBA` 1.36 / 9.65 / 5.54 | `#DCCCAC` 1.40 / 9.39 / 5.39 |
 | Glacier | `glacier` | light | `#F2F7FA` | `#1A2733` | 14.08 | 4.70 (brightCyan) | 4.52 | `#C1D8ED` 1.36 / 10.36 / 5.52 | `#C1D5E6` 1.40 / 10.08 / 5.37 |
 
@@ -68,6 +69,15 @@ A gritty high-tech city at night: rain-slick chrome on cold blue-black, cut with
 - bg `#0A0C13`, fg `#D9E0EA`: **14.70:1**; min ANSI **5.97:1** (red)
 - Red/green dE 127 normal, 27 deuteranopia, 70 protanopia
 - [`cyberpunk/cyberpunk.tctheme.json`](cyberpunk/cyberpunk.tctheme.json), [`docs/previews/cyberpunk.png`](../docs/previews/cyberpunk.png)
+
+## Machine Cult (`machine-cult`)
+
+Forge-red and tarnished chrome on oxidized iron, lit by old phosphor screens and brass warning lamps.
+
+- dark; layout `twoLine`; Cascadia Mono 12pt; cursor `vintage`
+- bg `#160D0C`, fg `#E4DFD8`: **14.44:1**; min ANSI **4.99:1** (red)
+- Red/green dE 101 normal, 23 deuteranopia, 37 protanopia
+- [`machine-cult/machine-cult.tctheme.json`](machine-cult/machine-cult.tctheme.json)
 
 ## Linen (`linen`)
 

@@ -1,0 +1,79 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Machine Cult",
+    "slug": "machine-cult",
+    "author": "Terminus-Chroma",
+    "version": "1.0.0",
+    "description": "Forge-red and tarnished chrome on oxidized iron, lit by old phosphor screens and brass warning lamps.",
+    "tone": "dark",
+    "accentColor": "#E84A3A",
+    "tags": [
+      "dark",
+      "red",
+      "industrial"
+    ]
+  },
+  "colors": {
+    "background": "#160D0C",
+    "foreground": "#E4DFD8",
+    "cursorColor": "#F0412F",
+    "selectionBackground": "#4A1E1A",
+    "black": "#2A1A18",
+    "red": "#E84A3A",
+    "green": "#8FD47A",
+    "yellow": "#E0A843",
+    "blue": "#8AA4BE",
+    "purple": "#BE88A8",
+    "cyan": "#5FC4C0",
+    "white": "#C6C3BF",
+    "brightBlack": "#8E7873",
+    "brightRed": "#FF7A68",
+    "brightGreen": "#C2FAA6",
+    "brightYellow": "#FFCF70",
+    "brightBlue": "#B9CDE0",
+    "brightPurple": "#DDB0CB",
+    "brightCyan": "#96E4DE",
+    "brightWhite": "#FFF5EC"
+  },
+  "appearance": {
+    "font": {
+      "face": "Cascadia Mono",
+      "size": 12,
+      "weight": "normal"
+    },
+    "opacity": 100,
+    "useAcrylic": false,
+    "cursorShape": "vintage",
+    "padding": "10, 8",
+    "intenseTextStyle": "bright"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#8E7873",
+        "Emphasis": "#FFCF70",
+        "Error": "#FF7A68",
+        "Selection": "#47201B",
+        "Default": "#E4DFD8",
+        "Comment": "#8E7873",
+        "Keyword": "#FF7A68",
+        "String": "#8FD47A",
+        "Operator": "#C6C3BF",
+        "Variable": "#DDB0CB",
+        "Command": "#FFF5EC",
+        "Parameter": "#5FC4C0",
+        "Type": "#E0A843",
+        "Number": "#FFCF70",
+        "Member": "#96E4DE",
+        "InlinePrediction": "#8E7873",
+        "ListPrediction": "#5FC4C0",
+        "ListPredictionSelected": "#352628"
+      }
+    },
+    "layout": {
+      "preset": "twoLine"
+    }
+  }
+}
