@@ -315,6 +315,51 @@ function Show-ChromaTheme {
     $global:LASTEXITCODE = 0
 }
 
+function Move-ChromaImportDirectory {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+    # Rename-Item -LiteralPath still treats '[' in the parent path as a
+    # wildcard on Windows PowerShell 5.1. Directory.Move does not.
+    [System.IO.Directory]::Move($Path, $Destination)
+}
+
+function Remove-ChromaImportDirectory {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    # Directory.Delete(path, true) on .NET Framework follows a directory
+    # junction and deletes the target. A cloud-files tag (the allowlist in
+    # Test-ChromaCloudReparseTag) is a OneDrive folder that holds real files,
+    # so it is emptied like a normal directory. Any other reparse point,
+    # including a tag that could not be read, is removed as a link.
+    $attrs = [System.IO.File]::GetAttributes($Path)
+    $isDir = ($attrs -band [System.IO.FileAttributes]::Directory) -ne 0
+    $reparse = ($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+    if (-not $isDir) {
+        # Copy-Item keeps the source ReadOnly bit. Clearing it on a reparse
+        # point can change the target, so only a normal file is cleared.
+        if (-not $reparse -and (($attrs -band [System.IO.FileAttributes]::ReadOnly) -ne 0)) {
+            $cleared = $attrs -band (-bnot [System.IO.FileAttributes]::ReadOnly)
+            [System.IO.File]::SetAttributes($Path, $cleared)
+        }
+        [System.IO.File]::Delete($Path)
+        return
+    }
+    $unlink = $false
+    if ($reparse) {
+        $tag = Get-ChromaReparseTag -Path $Path
+        $cloud = $false
+        if ($null -ne $tag) { $cloud = [bool](Test-ChromaCloudReparseTag $tag) }
+        if (-not $cloud) { $unlink = $true }
+    }
+    if (-not $unlink) {
+        foreach ($child in @([System.IO.Directory]::GetFileSystemEntries($Path))) {
+            Remove-ChromaImportDirectory -Path $child
+        }
+    }
+    [System.IO.Directory]::Delete($Path, $false)
+}
+
 function Assert-ChromaImportStageClear {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -445,14 +490,14 @@ function Import-ChromaTheme {
             }
         }
         if ($exists -and (Test-Path -LiteralPath $destDir)) {
-            Rename-Item -LiteralPath $destDir -NewName $asideName -ErrorAction Stop
+            Move-ChromaImportDirectory -Path $destDir -Destination $aside
             $displaced = $true
             $createdAside = $true
         }
-        Rename-Item -LiteralPath $stage -NewName $slug -ErrorAction Stop
+        Move-ChromaImportDirectory -Path $stage -Destination $destDir
         $swapped = $true
         if ($createdAside -and (Test-Path -LiteralPath $aside)) {
-            Remove-Item -LiteralPath $aside -Recurse -Force -ErrorAction Stop
+            Remove-ChromaImportDirectory -Path $aside
         }
     }
     catch {
@@ -466,7 +511,7 @@ function Import-ChromaTheme {
         else {
             if ($displaced -and -not (Test-Path -LiteralPath $destDir) -and (Test-Path -LiteralPath $aside)) {
                 try {
-                    Rename-Item -LiteralPath $aside -NewName $slug -ErrorAction Stop
+                    Move-ChromaImportDirectory -Path $aside -Destination $destDir
                     $restored = $true
                 }
                 catch {
@@ -478,7 +523,8 @@ function Import-ChromaTheme {
             # Only a folder this run created may be removed. A refused
             # pre-existing stage or aside path stays byte for byte.
             if ($createdStage -and (Test-Path -LiteralPath $stage)) {
-                Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+                try { Remove-ChromaImportDirectory -Path $stage }
+                catch { }
             }
             if ($restoreFailed) {
                 Stop-Chroma 3 ("Couldn't replace theme '" + $slug + "' or put the old copy back. The old copy is in '" + $aside + "'. To get it back, rename that folder to '" + $slug + "'.") -Exception $already

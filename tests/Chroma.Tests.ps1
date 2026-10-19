@@ -2130,7 +2130,10 @@ Write-Output 'ok'
                 ${function:Undo-ChromaSettingsEntry} = $saved
             }
             function Undo-ChromaSettingsEntry {
-                ConvertFrom-Json -InputObject '{' -ErrorAction Stop | Out-Null
+                # Undo parses with Read-ChromaStrictJson, not ConvertFrom-Json.
+                # 5.1's ConvertFrom-Json throws a bare ArgumentException, which
+                # the guard is supposed to let escape.
+                Throw-ChromaStrictJson 'Unexpected end of JSON.'
             }
             try {
                 $entry = New-Object System.Collections.Specialized.OrderedDictionary
@@ -2138,8 +2141,10 @@ Write-Output 'ok'
                 $entry.Add('property', 'colorScheme')
                 $entry.Add('profileName', 'Git Bash')
                 $parsedUndo = Invoke-ChromaSettingsEntryUndo -Text '{ "profiles": { "list": [] } }' -Entries @($entry)
-                [string]$parsedUndo.Results[0].ExceptionType | Should -Be 'System.ArgumentException'
-                [string](Get-ChromaUndoFailureCategory $parsedUndo.Results[0]) | Should -Be 'InvalidArgument'
+                [string]$parsedUndo.Results[0].Status | Should -Be 'failed'
+                [string]$parsedUndo.Results[0].ExceptionType | Should -Be 'System.Exception'
+                [string]$parsedUndo.Results[0].ExceptionKind | Should -Be 'StrictJson'
+                [string](Get-ChromaUndoFailureCategory $parsedUndo.Results[0]) | Should -Be 'InvalidData'
             }
             finally {
                 ${function:Undo-ChromaSettingsEntry} = $saved
@@ -2629,24 +2634,28 @@ Write-Output 'ok'
         $slugDir = Join-Path $library 'moss'
         $themeFile = Join-Path $slugDir 'moss.tctheme.json'
         $before = (Get-FileHash -LiteralPath $themeFile -Algorithm SHA256).Hash
-        $global:ChromaRenameMockCount = 0
-        Mock Rename-Item -ModuleName Chroma {
-            $global:ChromaRenameMockCount++
-            $bound = $PesterBoundParameters
-            if ($global:ChromaRenameMockCount -eq 1) {
-                $renameParams = @{ ErrorAction = 'Stop' }
-                if ($bound.ContainsKey('LiteralPath')) { $renameParams['LiteralPath'] = $bound['LiteralPath'] }
-                elseif ($bound.ContainsKey('Path')) { $renameParams['Path'] = $bound['Path'] }
-                $renameParams['NewName'] = $bound['NewName']
-                Microsoft.PowerShell.Management\Rename-Item @renameParams
-                return
+        InModuleScope Chroma {
+            $script:ChromaSavedImportMove = ${function:Move-ChromaImportDirectory}
+            $script:ChromaImportMoveCount = 0
+            ${function:Move-ChromaImportDirectory} = {
+                param($Path, $Destination)
+                $script:ChromaImportMoveCount++
+                if ($script:ChromaImportMoveCount -eq 1) {
+                    [System.IO.Directory]::Move($Path, $Destination)
+                    return
+                }
+                throw (New-Object System.IO.IOException 'rename blocked')
             }
-            throw (New-Object System.IO.IOException 'rename blocked')
         }
         $caught = $null
         try { Import-ChromaTheme -Path $source -Force -Confirm:$false }
         catch { $caught = $_ }
-        $global:ChromaRenameMockCount = 0
+        finally {
+            InModuleScope Chroma {
+                ${function:Move-ChromaImportDirectory} = $script:ChromaSavedImportMove
+                $script:ChromaImportMoveCount = 0
+            }
+        }
         $caught | Should -Not -BeNullOrEmpty
         [string]$caught.Exception.Message | Should -Match "Couldn't replace theme 'moss' or put the old copy back\."
         [string]$caught.Exception.Message | Should -Not -Match '^chroma:'
@@ -2824,7 +2833,12 @@ Write-Output 'ok'
             Set-Location -LiteralPath $elsewhere
             $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
             $imported = chroma import $source -Json | ConvertFrom-Json
-            $imported.ok | Should -BeTrue
+            $importError = ''
+            if ($null -ne $imported) {
+                $errorProp = $imported.PSObject.Properties['error']
+                if ($errorProp) { $importError = [string]$errorProp.Value }
+            }
+            $imported.ok | Should -BeTrue -Because $importError
             $imported.code | Should -Be 0
             $dest = [System.IO.Path]::Combine($library, 'moss', 'moss.tctheme.json')
             [System.IO.File]::Exists($dest) | Should -BeTrue
@@ -2838,7 +2852,12 @@ Write-Output 'ok'
             $applied = chroma apply moss -NoWindowTheme -Json | ConvertFrom-Json
             $applied.ok | Should -BeTrue
             $forced = chroma import $source -Force -Json | ConvertFrom-Json
-            $forced.ok | Should -BeTrue
+            $forcedError = ''
+            if ($null -ne $forced) {
+                $forcedProp = $forced.PSObject.Properties['error']
+                if ($forcedProp) { $forcedError = [string]$forcedProp.Value }
+            }
+            $forced.ok | Should -BeTrue -Because $forcedError
             $forced.code | Should -Be 0
             [System.IO.File]::Exists($dest) | Should -BeTrue
             $names = @([System.IO.Directory]::GetDirectories($library) | ForEach-Object { [System.IO.Path]::GetFileName($_) })
@@ -2875,6 +2894,141 @@ Write-Output 'ok'
 
     It 'imports into a library path with an unmatched bracket' {
         Assert-ChromaWildcardLibraryImport -HomeName 'Sam [Work' -Siblings @('Sam W') -LocationName 'unmatched'
+    }
+
+    It 'removes a directory link inside the old copy and leaves its target' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        Import-ChromaTheme -Path $source -Confirm:$false | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $slugDir = Join-Path $library 'moss'
+        $target = Join-Path $script:Lab 'import-link-target'
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        [System.IO.Directory]::CreateDirectory($target) | Out-Null
+        $marker = Join-Path $target 'keep.txt'
+        $payload = [System.Text.Encoding]::UTF8.GetBytes('junction-target')
+        [System.IO.File]::WriteAllBytes($marker, $payload)
+        $before = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+        $link = Join-Path $slugDir 'linked'
+        $linked = $false
+        try {
+            if ($env:OS -eq 'Windows_NT') {
+                New-Item -ItemType Junction -Path $link -Target $target -ErrorAction Stop | Out-Null
+            }
+            else {
+                New-Item -ItemType SymbolicLink -Path $link -Target $target -ErrorAction Stop | Out-Null
+            }
+            $probe = Get-Item -LiteralPath $link -Force
+            $linked = [bool]($probe.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+        }
+        catch { $linked = $false }
+        if (-not $linked) {
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+            return
+        }
+        try {
+            $forced = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json | ConvertFrom-Json
+            $forced.ok | Should -BeTrue
+            [System.IO.File]::Exists($marker) | Should -BeTrue
+            (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash | Should -Be $before
+            Test-Path -LiteralPath $link | Should -BeFalse
+            $aside = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                    [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+                })
+            @($aside).Count | Should -Be 0
+        }
+        finally {
+            if (Test-Path -LiteralPath $link) {
+                try { [System.IO.Directory]::Delete($link, $false) } catch { }
+            }
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        }
+    }
+
+    It 'removes a cloud-tagged aside and the files inside it' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        Import-ChromaTheme -Path $source -Confirm:$false | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $slugDir = Join-Path $library 'moss'
+        $held = Join-Path $script:Lab 'cloud-aside-held'
+        if (Test-Path -LiteralPath $held) { Remove-Item -LiteralPath $held -Recurse -Force }
+        [System.IO.Directory]::CreateDirectory($held) | Out-Null
+        $inside = Join-Path $held 'inside.txt'
+        [System.IO.File]::WriteAllText($inside, 'cloud-body')
+        if (Test-Path -LiteralPath $slugDir) { Remove-Item -LiteralPath $slugDir -Recurse -Force }
+        $linked = $false
+        try {
+            if ($env:OS -eq 'Windows_NT') {
+                New-Item -ItemType Junction -Path $slugDir -Target $held -ErrorAction Stop | Out-Null
+            }
+            else {
+                New-Item -ItemType SymbolicLink -Path $slugDir -Target $held -ErrorAction Stop | Out-Null
+            }
+            $probe = Get-Item -LiteralPath $slugDir -Force
+            $linked = [bool]($probe.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+        }
+        catch { $linked = $false }
+        if (-not $linked) {
+            if (Test-Path -LiteralPath $held) { Remove-Item -LiteralPath $held -Recurse -Force }
+            return
+        }
+        InModuleScope Chroma {
+            $script:ChromaSavedReparseTag = ${function:Get-ChromaReparseTag}
+            ${function:Get-ChromaReparseTag} = {
+                param($Path)
+                return [uint32]'0x9000001A'
+            }
+        }
+        try {
+            $forced = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json | ConvertFrom-Json
+            $forced.ok | Should -BeTrue
+            [System.IO.File]::Exists($inside) | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $library 'moss/moss.tctheme.json') | Should -BeTrue
+            $aside = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                    [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+                })
+            @($aside).Count | Should -Be 0
+        }
+        finally {
+            InModuleScope Chroma { ${function:Get-ChromaReparseTag} = $script:ChromaSavedReparseTag }
+            if (Test-Path -LiteralPath $slugDir) {
+                $left = Get-Item -LiteralPath $slugDir -Force -ErrorAction SilentlyContinue
+                if ($left -and (($left.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                    try { [System.IO.Directory]::Delete($slugDir, $false) } catch { }
+                }
+            }
+            if (Test-Path -LiteralPath $held) { Remove-Item -LiteralPath $held -Recurse -Force }
+        }
+    }
+
+    It 'deletes a read-only file in the old copy and the stage' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        Import-ChromaTheme -Path $source -Confirm:$false | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $oldFile = Join-Path (Join-Path $library 'moss') 'old-readonly.txt'
+        [System.IO.File]::WriteAllText($oldFile, 'old')
+        $oldAttrs = [System.IO.File]::GetAttributes($oldFile)
+        [System.IO.File]::SetAttributes($oldFile, ($oldAttrs -bor [System.IO.FileAttributes]::ReadOnly))
+        $stage = Join-Path $library '.moss.staging-readonly'
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+        [System.IO.Directory]::CreateDirectory($stage) | Out-Null
+        $stageFile = Join-Path $stage 'staged-readonly.txt'
+        [System.IO.File]::WriteAllText($stageFile, 'staged')
+        $stageAttrs = [System.IO.File]::GetAttributes($stageFile)
+        [System.IO.File]::SetAttributes($stageFile, ($stageAttrs -bor [System.IO.FileAttributes]::ReadOnly))
+        InModuleScope Chroma -Parameters @{ Stage = $stage } {
+            param($Stage)
+            Remove-ChromaImportDirectory -Path $Stage
+        }
+        [System.IO.Directory]::Exists($stage) | Should -BeFalse
+        [System.IO.File]::Exists($stageFile) | Should -BeFalse
+        $forced = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json | ConvertFrom-Json
+        $forced.ok | Should -BeTrue
+        [System.IO.File]::Exists($oldFile) | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $library 'moss/moss.tctheme.json') | Should -BeTrue
+        $aside = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+            })
+        @($aside).Count | Should -Be 0
     }
 
     It 'ignores a stale import staging folder' {
@@ -8871,7 +9025,7 @@ exit $LASTEXITCODE
         Test-Path -LiteralPath $one | Should -BeTrue
     }
 
-    It 'treats a prompt with no input as a decline' {
+    It 'lets uninstall go ahead and the backup prompt see end of input' {
         $backupDir = Join-Path $env:CHROMA_HOME 'backups'
         if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
         New-Item -ItemType Directory -Path $backupDir | Out-Null
@@ -8894,9 +9048,29 @@ exit $LASTEXITCODE
 '@
         [System.IO.File]::WriteAllText($runner, $runnerText, $script:Utf8)
         $manifest = Join-Path $script:Repo 'Chroma/Chroma.psd1'
-        $output = '' | & pwsh -NoProfile -File $runner $manifest $env:CHROMA_HOME $env:CHROMA_DOCUMENTS $env:CHROMA_STATE_PATH $env:CHROMA_SETTINGS_PATH $env:CHROMA_PROFILE_DESKTOP $env:CHROMA_PROFILE_CORE 2>&1
-        $text = @($output | ForEach-Object { [string]$_ }) -join "`n"
-        $LASTEXITCODE | Should -Be 0
+        # A 5.1 parent piping '' into pwsh closes stdin before the first
+        # prompt. Write one blank line, then close, so the uninstall prompt
+        # takes its default and the backup prompt sees end of input.
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = (Get-Command pwsh).Source
+        $start.Arguments = "-NoProfile -File `"$runner`" `"$manifest`" `"$env:CHROMA_HOME`" `"$env:CHROMA_DOCUMENTS`" `"$env:CHROMA_STATE_PATH`" `"$env:CHROMA_SETTINGS_PATH`" `"$env:CHROMA_PROFILE_DESKTOP`" `"$env:CHROMA_PROFILE_CORE`""
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.UseShellExecute = $false
+        $proc = [System.Diagnostics.Process]::Start($start)
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $proc.StandardInput.Write("`r`n")
+        $proc.StandardInput.Close()
+        if (-not $proc.WaitForExit(60000)) {
+            try { $proc.Kill() } catch { }
+            throw 'uninstall prompt did not exit within 60 seconds'
+        }
+        $stdout = $stdoutTask.Result
+        $stderr = $stderrTask.Result
+        $text = $stdout + "`n" + $stderr
+        $proc.ExitCode | Should -Be 0
         $text | Should -Not -Match 'NullReference'
         $text | Should -Not -Match 'Chroma and its theme are gone'
         ($text -replace '\s+', ' ') | Should -Match "Chroma is uninstalled\. Your terminal was already back to how it was, so its settings weren't changed\."
