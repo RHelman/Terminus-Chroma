@@ -452,8 +452,8 @@ function Resolve-ChromaAssetFile {
         [Parameter(Mandatory = $true)][string]$Relative
     )
     $rel = $Relative.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
-    $full = [System.IO.Path]::GetFullPath((Join-Path $ThemeDirectory $rel))
-    $assets = [System.IO.Path]::GetFullPath((Join-Path $ThemeDirectory 'assets'))
+    $full = Resolve-ChromaJoinedFullPath -Parent $ThemeDirectory -Child $rel
+    $assets = Resolve-ChromaJoinedFullPath -Parent $ThemeDirectory -Child 'assets'
     $prefix = $assets.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
     $cmp = [System.StringComparison]::OrdinalIgnoreCase
     if (-not $full.StartsWith($prefix, $cmp)) {
@@ -466,9 +466,35 @@ function Resolve-ChromaAssetFile {
         $null = [System.IO.File]::ReadAllBytes($full)
     }
     catch {
-        Stop-Chroma 3 ("Can't read '" + $full + "'.") -VerboseDetail ([string]$_.Exception.Message)
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+        Stop-Chroma 3 ("Can't read '" + $full + "'.") -VerboseDetail ([string]$_.Exception.Message) -Exception $_.Exception
     }
     return $full
+}
+
+function Test-ChromaUtf16WithoutBom {
+    param([AllowNull()][byte[]]$Bytes)
+    # UTF-16 LE text has NUL in the odd bytes. UTF-16 BE has NUL in the even bytes.
+    # A BOM is classified earlier. This catches the same encoding with no BOM.
+    if ($null -eq $Bytes) { return $false }
+    if ($Bytes.Length -lt 4) { return $false }
+    $sample = $Bytes.Length
+    if ($sample -gt 256) { $sample = 256 }
+    if (($sample % 2) -eq 1) { $sample = $sample - 1 }
+    $pairs = [int]($sample / 2)
+    if ($pairs -lt 2) { return $false }
+    $evenNul = 0
+    $oddNul = 0
+    for ($i = 0; $i -lt $sample; $i += 2) {
+        if ($Bytes[$i] -eq 0) { $evenNul++ }
+        if ($Bytes[$i + 1] -eq 0) { $oddNul++ }
+    }
+    $high = [int]($pairs * 0.8)
+    if ($high -lt 1) { $high = 1 }
+    $low = [int]($pairs * 0.2)
+    if ($oddNul -ge $high -and $evenNul -le $low) { return $true }
+    if ($evenNul -ge $high -and $oddNul -le $low) { return $true }
+    return $false
 }
 
 function Read-ChromaThemeDocument {
@@ -480,20 +506,31 @@ function Read-ChromaThemeDocument {
     )
     $bytes = $Content
     if ($null -eq $bytes) {
-        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-            Stop-Chroma 3 "Theme file not found: $Path"
+        if (-not (Test-Path -LiteralPath $Path)) {
+            $missing = New-Object System.IO.FileNotFoundException ("Theme file not found: " + $Path), $Path
+            Set-ChromaExceptionOp -Exception $missing -Op 'read'
+            Stop-Chroma 3 "Theme file not found: $Path" -Exception $missing
+        }
+        if (Test-Path -LiteralPath $Path -PathType Container) {
+            $folder = New-Object System.IO.IOException ("Can't read '" + $Path + "' because it's a folder, not a file.")
+            Set-ChromaExceptionOp -Exception $folder -Op 'read'
+            Stop-Chroma 3 ("Can't read '" + $Path + "' because it's a folder, not a file.") -Exception $folder
         }
         try {
             $bytes = [System.IO.File]::ReadAllBytes($Path)
         }
         catch {
-            Stop-Chroma 3 ("Can't read '" + $Path + "'.") -VerboseDetail ([string]$_.Exception.Message)
+            Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+            Stop-Chroma 3 ("Can't read '" + $Path + "'.") -VerboseDetail ([string]$_.Exception.Message) -Exception $_.Exception
         }
     }
     if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
         Stop-Chroma 2 "Theme file starts with a UTF-8 BOM: $Path"
     }
     if ($bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))) {
+        Stop-Chroma 2 "Theme file must be UTF-8 without a BOM: $Path"
+    }
+    if (Test-ChromaUtf16WithoutBom $bytes) {
         Stop-Chroma 2 "Theme file must be UTF-8 without a BOM: $Path"
     }
     $enc = New-Object System.Text.UTF8Encoding $false, $true
@@ -539,7 +576,8 @@ function Read-ChromaThemeDocument {
                     $null = [System.IO.File]::ReadAllBytes([string]$assetFile.FullName)
                 }
                 catch {
-                    Stop-Chroma 3 ("Can't read '" + [string]$assetFile.FullName + "'.") -VerboseDetail ([string]$_.Exception.Message)
+                    Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+                    Stop-Chroma 3 ("Can't read '" + [string]$assetFile.FullName + "'.") -VerboseDetail ([string]$_.Exception.Message) -Exception $_.Exception
                 }
             }
         }

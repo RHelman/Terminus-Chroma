@@ -52,6 +52,7 @@ function Get-ChromaGitBranch {
     $existed = $null -ne $saved
     $savedValue = $null
     if ($existed) { $savedValue = $saved.Value }
+    $savedKeep = [bool]$script:ChromaKeepExitCode
     try {
         $git = Get-Command git -ErrorAction SilentlyContinue
         if (-not $git) { return $null }
@@ -70,6 +71,7 @@ function Get-ChromaGitBranch {
         return $null
     }
     finally {
+        $script:ChromaKeepExitCode = $savedKeep
         if ($existed) {
             $global:LASTEXITCODE = $savedValue
         }
@@ -115,6 +117,14 @@ function Get-ChromaThemedPromptText {
 }
 
 function Invoke-ChromaPrompt {
+    <#
+    .SYNOPSIS
+        Returns the themed prompt for the current location.
+    .DESCRIPTION
+        Import-ChromaSession points the prompt function at Invoke-ChromaPrompt.
+        The text uses the applied theme's foreground, and pathAndBranch adds the git branch when git can read it.
+        If building that text throws, the function returns an uncolored PS location prompt instead.
+    #>
     try {
         return (Get-ChromaThemedPromptText)
     }

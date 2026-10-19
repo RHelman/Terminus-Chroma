@@ -1,5 +1,8 @@
 Set-StrictMode -Version 2.0
 
+# A failure sets this so a later success assignment does not wipe that exit code.
+$script:ChromaKeepExitCode = $false
+
 $script:ChromaAnsiKeys = @(
     'black', 'red', 'green', 'yellow', 'blue', 'purple', 'cyan', 'white',
     'brightBlack', 'brightRed', 'brightGreen', 'brightYellow',
@@ -42,6 +45,160 @@ $script:ChromaDirectErrorId = ''
 $script:ChromaDirectErrorCategory = [System.Management.Automation.ErrorCategory]::WriteError
 $script:ChromaDirectErrorTarget = $null
 $script:ChromaErrorCallFrames = New-Object System.Collections.Generic.List[object]
+$script:ChromaImportNameToken = ''
+
+function Set-ChromaExceptionOp {
+    param($Exception, [string]$Op)
+    if (-not $Exception -or -not $Op) { return }
+    $current = $Exception
+    if ($current -is [System.Management.Automation.ErrorRecord]) { $current = $current.Exception }
+    if (-not $current -or -not $current.Data) { return }
+    try {
+        if (-not $current.Data.Contains('ChromaOp')) {
+            $null = $current.Data.Add('ChromaOp', $Op)
+        }
+    }
+    catch { }
+}
+
+function Get-ChromaExceptionDataValue {
+    param($Exception, [string]$Key)
+    $current = $Exception
+    if ($current -is [System.Management.Automation.ErrorRecord]) { $current = $current.Exception }
+    while ($current) {
+        if ($current.Data -and $current.Data.Contains($Key)) {
+            return [string]$current.Data[$Key]
+        }
+        $current = $current.InnerException
+    }
+    return ''
+}
+
+function Test-ChromaJsonExceptionTypeName {
+    param([string]$TypeName)
+    if (-not $TypeName) { return $false }
+    return (
+        $TypeName -eq 'System.Text.Json.JsonException' -or
+        $TypeName -eq 'Newtonsoft.Json.JsonReaderException' -or
+        $TypeName -eq 'Newtonsoft.Json.JsonException' -or
+        $TypeName -eq 'Newtonsoft.Json.JsonSerializationException'
+    )
+}
+
+function Test-ChromaExceptionTypeName {
+    param([string]$TypeName, [type]$BaseType)
+    if (-not $TypeName -or -not $BaseType) { return $false }
+    if ($TypeName -eq $BaseType.FullName) { return $true }
+    $resolved = $null
+    try { $resolved = [type]$TypeName }
+    catch { return $false }
+    if (-not $resolved) { return $false }
+    if ($resolved -eq $BaseType) { return $true }
+    return $resolved.IsSubclassOf($BaseType)
+}
+
+function Get-ChromaCategoryFromTypeName {
+    param(
+        [string]$TypeName,
+        [string]$Op,
+        [string]$Kind
+    )
+    if ($Kind -eq 'StrictJson' -or $Kind -eq 'ThemeSchema') {
+        return [System.Management.Automation.ErrorCategory]::InvalidData
+    }
+    if ((Test-ChromaExceptionTypeName $TypeName ([System.UnauthorizedAccessException])) -or (Test-ChromaExceptionTypeName $TypeName ([System.Security.SecurityException]))) {
+        return [System.Management.Automation.ErrorCategory]::PermissionDenied
+    }
+    if (Test-ChromaExceptionTypeName $TypeName ([System.ArgumentException])) {
+        return [System.Management.Automation.ErrorCategory]::InvalidArgument
+    }
+    if (Test-ChromaJsonExceptionTypeName $TypeName) {
+        return [System.Management.Automation.ErrorCategory]::InvalidData
+    }
+    if (Test-ChromaExceptionTypeName $TypeName ([System.IO.IOException])) {
+        if ($Op -eq 'read') {
+            return [System.Management.Automation.ErrorCategory]::ReadError
+        }
+        return [System.Management.Automation.ErrorCategory]::WriteError
+    }
+    if (-not $TypeName) {
+        return [System.Management.Automation.ErrorCategory]::InvalidData
+    }
+    return [System.Management.Automation.ErrorCategory]::WriteError
+}
+
+function Get-ChromaClassifiedExceptionTypeName {
+    param($Exception)
+    $current = $Exception
+    if ($current -is [System.Management.Automation.ErrorRecord]) { $current = $current.Exception }
+    while ($current) {
+        # ArgumentException is checked before its inner JSON exception, so
+        # ConvertFrom-Json stays InvalidArgument.
+        if ($current -is [System.UnauthorizedAccessException] -or $current -is [System.Security.SecurityException] -or $current -is [System.ArgumentException]) {
+            return $current.GetType().FullName
+        }
+        $name = $current.GetType().FullName
+        if (Test-ChromaJsonExceptionTypeName $name) { return $name }
+        if ($current -is [System.IO.IOException]) { return $name }
+        $current = $current.InnerException
+    }
+    return ''
+}
+
+function Get-ChromaErrorRecordCategory {
+    param($Exception)
+    if (-not $Exception) { return $null }
+    $record = $null
+    if ($Exception -is [System.Management.Automation.ErrorRecord]) {
+        $record = $Exception
+    }
+    else {
+        $prop = $Exception.PSObject.Properties['ErrorRecord']
+        if ($prop -and $prop.Value -is [System.Management.Automation.ErrorRecord]) {
+            $record = $prop.Value
+        }
+    }
+    if (-not $record -or -not $record.CategoryInfo) { return $null }
+    $category = $record.CategoryInfo.Category
+    if ($category -eq [System.Management.Automation.ErrorCategory]::NotSpecified) { return $null }
+    return $category
+}
+
+function Get-ChromaExceptionCategory {
+    param(
+        $Exception,
+        [string]$Op,
+        [string]$TypeName,
+        [string]$Kind
+    )
+    if ($Kind -eq 'StrictJson' -or $Kind -eq 'ThemeSchema') {
+        return [System.Management.Automation.ErrorCategory]::InvalidData
+    }
+    if ($Exception) {
+        if (Test-ChromaExceptionKind $Exception 'StrictJson') {
+            return [System.Management.Automation.ErrorCategory]::InvalidData
+        }
+        if (Test-ChromaExceptionKind $Exception 'ThemeSchema') {
+            return [System.Management.Automation.ErrorCategory]::InvalidData
+        }
+        $dataOp = $Op
+        if (-not $dataOp) { $dataOp = Get-ChromaExceptionDataValue -Exception $Exception -Key 'ChromaOp' }
+        $dataType = Get-ChromaExceptionDataValue -Exception $Exception -Key 'ChromaExceptionType'
+        if (-not $dataType) { $dataType = Get-ChromaClassifiedExceptionTypeName -Exception $Exception }
+        if ($dataType) {
+            return (Get-ChromaCategoryFromTypeName -TypeName $dataType -Op $dataOp -Kind '')
+        }
+        # Chroma's own exception has no system type. Keep a category that was
+        # already chosen on an ErrorRecord. Never invent WriteError.
+        $recorded = Get-ChromaErrorRecordCategory $Exception
+        if ($null -ne $recorded) { return $recorded }
+        return [System.Management.Automation.ErrorCategory]::InvalidData
+    }
+    if ($TypeName) {
+        return (Get-ChromaCategoryFromTypeName -TypeName $TypeName -Op $Op -Kind $Kind)
+    }
+    return [System.Management.Automation.ErrorCategory]::InvalidData
+}
 
 function Stop-Chroma {
     param(
@@ -49,9 +206,15 @@ function Stop-Chroma {
         [Parameter(Mandatory = $true)][string]$Message,
         [object[]]$Errors,
         [string]$Kind,
-        [string]$VerboseDetail
+        [string]$VerboseDetail,
+        $Exception
     )
     $global:LASTEXITCODE = $Code
+    $script:ChromaKeepExitCode = $true
+    if (-not $Kind -and $Exception) {
+        $carriedKind = Get-ChromaExceptionDataValue -Exception $Exception -Key 'ChromaKind'
+        if ($carriedKind) { $Kind = $carriedKind }
+    }
     $ex = New-Object System.Exception $Message
     $null = $ex.Data.Add('ChromaExitCode', $Code)
     if ($Kind) { $null = $ex.Data.Add('ChromaKind', $Kind) }
@@ -59,10 +222,19 @@ function Stop-Chroma {
     if ($Errors) {
         $null = $ex.Data.Add('ChromaErrors', @($Errors))
     }
+    $category = [System.Management.Automation.ErrorCategory]::InvalidData
+    if ($Exception) {
+        $op = Get-ChromaExceptionDataValue -Exception $Exception -Key 'ChromaOp'
+        if ($op) { $null = $ex.Data.Add('ChromaOp', $op) }
+        $typeName = Get-ChromaExceptionDataValue -Exception $Exception -Key 'ChromaExceptionType'
+        if (-not $typeName) { $typeName = Get-ChromaClassifiedExceptionTypeName -Exception $Exception }
+        if ($typeName) { $null = $ex.Data.Add('ChromaExceptionType', $typeName) }
+        $category = Get-ChromaExceptionCategory -Exception $Exception -Kind $Kind
+    }
     $record = New-Object System.Management.Automation.ErrorRecord(
         $ex,
         ('Chroma' + $Code),
-        ([System.Management.Automation.ErrorCategory]::InvalidData),
+        $category,
         $null
     )
     throw $record
@@ -331,6 +503,7 @@ function Write-ChromaOrdinaryError {
     if ($RecommendedAction) { $details.RecommendedAction = $RecommendedAction }
     $record.ErrorDetails = $details
     $global:LASTEXITCODE = 3
+    $script:ChromaKeepExitCode = $true
     if ($Cmdlet) {
         try { $Cmdlet.WriteError($record) }
         finally { Clear-ChromaExtraErrorVariableRecords -Keep $record }
@@ -345,7 +518,8 @@ function Write-ChromaCliError {
         [Parameter(Mandatory = $true)][string]$Message,
         $Cmdlet,
         [string]$Action,
-        [switch]$PreserveBreaks
+        [switch]$PreserveBreaks,
+        [System.Management.Automation.ErrorCategory]$Category = [System.Management.Automation.ErrorCategory]::NotSpecified
     )
     $text = $Message
     if ($text -notlike 'chroma:*') { $text = 'chroma: ' + $text }
@@ -366,7 +540,7 @@ function Write-ChromaCliError {
     $record = New-Object System.Management.Automation.ErrorRecord(
         $ex,
         'NativeCommandError',
-        ([System.Management.Automation.ErrorCategory]::NotSpecified),
+        $Category,
         $null
     )
     $record.ErrorDetails = New-Object System.Management.Automation.ErrorDetails $text
@@ -418,6 +592,60 @@ function Test-ChromaExceptionKind {
     return $false
 }
 
+function Test-ChromaAccessDeniedException {
+    param($Exception)
+    $current = $Exception
+    if ($current -is [System.Management.Automation.ErrorRecord]) { $current = $current.Exception }
+    while ($current) {
+        if ($current -is [System.UnauthorizedAccessException]) { return $true }
+        if ($current -is [System.Security.SecurityException]) { return $true }
+        $current = $current.InnerException
+    }
+    return $false
+}
+
+function Get-ChromaAccessDeniedException {
+    param($Exception)
+    $current = $Exception
+    if ($current -is [System.Management.Automation.ErrorRecord]) { $current = $current.Exception }
+    while ($current) {
+        if ($current -is [System.UnauthorizedAccessException] -or $current -is [System.Security.SecurityException]) {
+            return $current
+        }
+        $current = $current.InnerException
+    }
+    return $Exception
+}
+
+function Test-ChromaGuardedArgumentException {
+    param($Exception)
+    # Path failures are ArgumentException with ParamName path. The message
+    # text depends on the locale, and PowerShell 7's empty-path wording is
+    # not the Framework sentence. GetFullPath and Join-Path are rewritten to
+    # that ParamName before undo sees them. A bare ArgumentException is still
+    # a bug.
+    if (-not $Exception) { return $false }
+    $inner = $Exception
+    while ($inner) {
+        if (Test-ChromaJsonExceptionTypeName $inner.GetType().FullName) { return $true }
+        if (Test-ChromaExceptionKind $inner 'StrictJson') { return $true }
+        # ArgumentNullException is an ArgumentException. A null argument is a
+        # bug even when ParamName is path, so it must not stay on this entry.
+        if ($inner -is [System.ArgumentNullException]) {
+            $inner = $inner.InnerException
+            continue
+        }
+        if ($inner -is [System.ArgumentException]) {
+            $paramName = ''
+            $paramProp = $inner.PSObject.Properties['ParamName']
+            if ($paramProp -and $null -ne $paramProp.Value) { $paramName = [string]$paramProp.Value }
+            if ($paramName -eq 'path') { return $true }
+        }
+        $inner = $inner.InnerException
+    }
+    return $false
+}
+
 function Test-ChromaCaughtUndoError {
     param($ErrorRecord)
     # Undo keeps going when a tab hits a file or JSON error. A programming
@@ -433,6 +661,14 @@ function Test-ChromaCaughtUndoError {
         if ($current -is [System.IO.IOException]) { return $true }
         if ($current -is [System.UnauthorizedAccessException]) { return $true }
         if ($current -is [System.Security.SecurityException]) { return $true }
+        if ($current -is [System.ArgumentNullException]) {
+            # A null argument is a programming error, not a path failure.
+        }
+        elseif ($current -is [System.ArgumentException]) {
+            # A bare ArgumentException is a bug. Only a JSON or path failure
+            # from the guarded operation stays on this entry.
+            if (Test-ChromaGuardedArgumentException $current) { return $true }
+        }
         if (Test-ChromaExceptionKind $current 'StrictJson') { return $true }
         if (Test-ChromaExceptionKind $current 'ThemeSchema') { return $true }
         $typeName = $current.GetType().FullName
@@ -866,29 +1102,68 @@ function Get-ChromaFileAccessMessage {
         [Parameter(Mandatory = $true)][string]$Path,
         $Exception
     )
-    $raw = ''
-    if ($Exception) { $raw = [string]$Exception.Message }
     $because = 'the file could not be accessed'
-    if ($raw -match 'denied|read-only|readonly|unauthorized|Access to the path') {
+    if (Test-ChromaAccessDeniedException $Exception) {
         $because = 'access was denied'
     }
     return ("Could not " + $Action + " '" + $Path + "' because " + $because + ". No changes were written.")
 }
 
+function Get-ChromaJoinedFullPath {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Parent,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Child
+    )
+    return [System.IO.Path]::GetFullPath((Join-Path $Parent $Child))
+}
+
+function Resolve-ChromaJoinedFullPath {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Parent,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Child
+    )
+    # Framework reports illegal paths as ArgumentException or
+    # NotSupportedException, sometimes with no ParamName. Rewrite only that
+    # failure so undo still treats every other exception as a bug.
+    try {
+        return (Get-ChromaJoinedFullPath -Parent $Parent -Child $Child)
+    }
+    catch {
+        $current = $_.Exception
+        $message = ''
+        $matched = $false
+        while ($current) {
+            if ($current -is [System.ArgumentException] -or $current -is [System.NotSupportedException]) {
+                $matched = $true
+                if (-not $message -and $current.Message) { $message = [string]$current.Message }
+            }
+            $current = $current.InnerException
+        }
+        if (-not $matched) { throw }
+        if (-not $message) { $message = 'The path is not valid.' }
+        throw (New-Object System.ArgumentException $message, 'path')
+    }
+}
+
 function Read-ChromaUtf8File {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) {
-        Stop-Chroma 3 "File not found: $Path"
+        $missing = New-Object System.IO.FileNotFoundException ("File not found: " + $Path), $Path
+        Set-ChromaExceptionOp -Exception $missing -Op 'read'
+        Stop-Chroma 3 "File not found: $Path" -Exception $missing
     }
     # A directory passes Test-Path. ReadAllBytes then reports access denied.
     if (Test-Path -LiteralPath $Path -PathType Container) {
-        Stop-Chroma 3 ("Can't read '" + $Path + "' because it's a folder, not a file.")
+        $folder = New-Object System.IO.IOException ("Can't read '" + $Path + "' because it's a folder, not a file.")
+        Set-ChromaExceptionOp -Exception $folder -Op 'read'
+        Stop-Chroma 3 ("Can't read '" + $Path + "' because it's a folder, not a file.") -Exception $folder
     }
     try {
         $bytes = [System.IO.File]::ReadAllBytes($Path)
     }
     catch {
-        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'read' -Path $Path -Exception $_.Exception)
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'read' -Path $Path -Exception $_.Exception) -Exception $_.Exception
     }
     if ($bytes.Length -ge 2 -and (($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or ($bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF))) {
         Stop-Chroma 3 "File is UTF-16 and cannot be edited safely: $Path"
@@ -945,22 +1220,29 @@ public static class ChromaNativePath {
     catch { return $null }
 }
 
+function Resolve-ChromaProviderPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    # File APIs use the process directory. Validate uses the caller location,
+    # which Set-Location updates and the process directory does not. These
+    # helpers are not cmdlets, so ExecutionContext is the same Path API.
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
 function Resolve-ChromaFileTarget {
     param([Parameter(Mandatory = $true)][string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return $Path }
+    # A caller may pass a PowerShell-relative path. .NET would resolve that
+    # against the process directory.
+    $Path = Resolve-ChromaProviderPath $Path
+    # Test-Path -LiteralPath globs [ ] in a parent path on Windows PowerShell 5.1.
+    if (-not ([System.IO.File]::Exists($Path) -or [System.IO.Directory]::Exists($Path))) { return $Path }
     $seen = @{}
     $current = $Path
     for ($hop = 0; $hop -lt 32; $hop++) {
         if ($seen.ContainsKey($current)) { return $current }
         $seen[$current] = $true
         $item = Get-Item -LiteralPath $current -Force
-        $isLink = $false
-        $linkProp = $item.PSObject.Properties['LinkType']
-        if ($linkProp -and $linkProp.Value) { $isLink = $true }
-        if (-not $isLink -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
-            $isLink = $true
-        }
-        if (-not $isLink) { return $current }
+        # Cloud placeholders stay in place. Every other reparse point is followed.
+        if (-not (Test-ChromaItemIsLink $item)) { return $current }
         $target = $null
         $targetProp = $item.PSObject.Properties['Target']
         if ($targetProp -and $targetProp.Value) {
@@ -981,7 +1263,7 @@ function Resolve-ChromaFileTarget {
         if (-not [System.IO.Path]::IsPathRooted($target)) {
             $parent = Split-Path -Parent $item.FullName
             if (-not $parent) { $parent = (Get-Location).Path }
-            $target = [System.IO.Path]::GetFullPath((Join-Path $parent $target))
+            $target = Resolve-ChromaJoinedFullPath -Parent $parent -Child $target
         }
         if ($target -ceq $current) { return $current }
         $current = $target
@@ -998,7 +1280,7 @@ function Assert-ChromaSettingsJsonC {
         $null = Read-ChromaJsonCDocument $Text
     }
     catch {
-        Stop-Chroma 3 ("Didn't change '" + $Path + "', because the edit would have left Windows Terminal unable to read it.")
+        Stop-Chroma 3 ("Didn't change '" + $Path + "', because the edit would have left Windows Terminal unable to read it.") -Exception $_.Exception -Kind StrictJson
     }
 }
 
@@ -1009,30 +1291,40 @@ function Write-ChromaUtf8File {
         [bool]$Bom = $false
     )
     # Replace on a symlink swaps the link for a regular file. Write the target instead.
+    # Resolve-ChromaFileTarget also turns a PowerShell-relative path into a full path.
     $Path = Resolve-ChromaFileTarget $Path
     $dir = Split-Path -Parent $Path
     if (-not $dir) { $dir = (Get-Location).Path }
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    if (-not [System.IO.Directory]::Exists($dir)) {
+        try {
+            $null = [System.IO.Directory]::CreateDirectory($dir)
+        }
+        catch {
+            Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $_.Exception) -Exception $_.Exception
+        }
     }
-    if (Test-Path -LiteralPath $Path) {
-        $existing = Get-Item -LiteralPath $Path -Force
-        if ($existing.IsReadOnly) {
-            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception ([System.UnauthorizedAccessException]::new('Access to the path is denied.')))
+    if ([System.IO.File]::Exists($Path)) {
+        $existingAttributes = [System.IO.File]::GetAttributes($Path)
+        if (($existingAttributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+            $denied = New-Object System.UnauthorizedAccessException 'Access to the path is denied.'
+            Set-ChromaExceptionOp -Exception $denied -Op 'write'
+            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $denied) -Exception $denied
         }
         try {
             $probe = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
             $probe.Dispose()
         }
         catch {
-            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $_.Exception)
+            Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
+            Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $_.Exception) -Exception $_.Exception
         }
     }
     $temp = Join-Path $dir ('.chroma-' + [guid]::NewGuid().ToString('n') + '.tmp')
     $enc = New-Object System.Text.UTF8Encoding $Bom
     try {
         [System.IO.File]::WriteAllText($temp, $Text, $enc)
-        if (Test-Path -LiteralPath $Path) {
+        if ([System.IO.File]::Exists($Path)) {
             # NullString passes a real null. An empty backup path makes Replace throw.
             [System.IO.File]::Replace($temp, $Path, [NullString]::Value)
         }
@@ -1041,31 +1333,41 @@ function Write-ChromaUtf8File {
         }
     }
     catch {
-        if (Test-Path -LiteralPath $temp) {
-            Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+        if ([System.IO.File]::Exists($temp)) {
+            try { [System.IO.File]::Delete($temp) } catch { }
         }
         $already = $_.Exception
         if ($already -and $already.Data -and $already.Data.Contains('ChromaExitCode')) { throw }
-        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $already)
+        Set-ChromaExceptionOp -Exception $already -Op 'write'
+        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $already) -Exception $already
     }
 }
 
 function Backup-ChromaFile {
     param([Parameter(Mandatory = $true)][string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    $root = Join-Path (Get-ChromaHome) 'backups'
-    if (-not (Test-Path -LiteralPath $root)) {
-        New-Item -ItemType Directory -Path $root -Force | Out-Null
-    }
+    # CHROMA_HOME, a settings path, and a profile path may all be relative.
+    $Path = Resolve-ChromaProviderPath $Path
+    if (-not [System.IO.File]::Exists($Path)) { return $null }
+    $root = Resolve-ChromaProviderPath (Join-Path (Get-ChromaHome) 'backups')
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
     $name = [System.IO.Path]::GetFileName($Path)
     $dest = Join-Path $root ($stamp + '-' + $name)
     $i = 0
-    while (Test-Path -LiteralPath $dest) {
+    while ([System.IO.File]::Exists($dest)) {
         $i++
         $dest = Join-Path $root ($stamp + '-' + $i + '-' + $name)
     }
-    Copy-Item -LiteralPath $Path -Destination $dest
+    try {
+        if (-not [System.IO.Directory]::Exists($root)) {
+            $null = [System.IO.Directory]::CreateDirectory($root)
+        }
+        # File.Copy throws. Copy-Item did not, unless ErrorAction was Stop.
+        [System.IO.File]::Copy($Path, $dest, $false)
+    }
+    catch {
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'backup'
+        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $_.Exception) -Exception $_.Exception
+    }
     return $dest
 }
 

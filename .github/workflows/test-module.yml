@@ -32,10 +32,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Windows Pester and Windows Discovery are the expensive jobs. Skip both
-      # when every changed path is markdown (including README.md), a theme
-      # under themes/, or a file under tools/design/. The Ubuntu Pester job
-      # still runs. An unknown base runs the Windows jobs.
+      # Windows Pester and Windows Discovery are the expensive jobs. On a pull
+      # request, skip both when every changed path is markdown, a non-script
+      # file under themes/ or tools/design/, or a file under docs/previews/.
+      # A .ps1, .psm1, .psd1, or .ps1xml under themes/ or tools/design/ still
+      # runs Windows. Pushes to main run every check. The Ubuntu Pester job
+      # still runs. An unknown base runs the Windows jobs. Diffs use --no-renames.
       - name: Decide whether Windows Pester is needed
         id: scope
         shell: bash
@@ -53,7 +55,7 @@ jobs:
             base="$BEFORE_SHA"
           fi
           windows=true
-          if [ -n "${base}" ] && [ "$base" != "0000000000000000000000000000000000000000" ]; then
+          if [ "$EVENT_NAME" != "push" ] && [ -n "${base}" ] && [ "$base" != "0000000000000000000000000000000000000000" ]; then
             if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
               if [ -n "${BASE_REF}" ]; then
                 git fetch --no-tags origin "$BASE_REF" || true
@@ -63,13 +65,14 @@ jobs:
             if git cat-file -e "${base}^{commit}" 2>/dev/null; then
               diff_base=""
               if diff_base="$(git merge-base "$base" HEAD 2>/dev/null)"; then
-                mapfile -t paths < <(git diff --name-only "$diff_base" HEAD)
+                mapfile -t paths < <(git diff --no-renames --name-only "$diff_base" HEAD)
                 if [ "${#paths[@]}" -gt 0 ]; then
                   windows=false
                   for path in "${paths[@]}"; do
                     [ -z "$path" ] && continue
                     case "$path" in
-                      *.md|themes/*|tools/design/*) ;;
+                      *.ps1|*.psm1|*.psd1|*.ps1xml) windows=true ;;
+                      *.md|docs/previews/*|themes/*|tools/design/*) ;;
                       *) windows=true ;;
                     esac
                   done
@@ -155,6 +158,13 @@ jobs:
           $cfg.Run.Exit = $true
           $cfg.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $cfg
+
+      - name: Install the built package and smoke it
+        if: runner.os == 'Linux' || matrix.shell == 'powershell'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\tests\nupkg-smoke.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-discovery:
     name: Discovery (${{ matrix.shell }})

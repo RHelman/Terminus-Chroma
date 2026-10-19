@@ -259,7 +259,7 @@ function ConvertTo-ChromaJsonText {
         return 'false'
     }
     if ($Value -is [string]) { return (ConvertTo-ChromaJsonString $Value) }
-    if (Test-ChromaWholeNumber $Value -or $Value -is [double] -or $Value -is [float] -or $Value -is [decimal]) {
+    if ((Test-ChromaWholeNumber $Value) -or $Value -is [double] -or $Value -is [float] -or $Value -is [decimal]) {
         return (ConvertTo-ChromaJsonNumber $Value)
     }
     if ($Value -is [System.Array] -or ($Value -is [System.Collections.IList] -and -not ($Value -is [string]))) {

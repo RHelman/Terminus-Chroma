@@ -16,15 +16,19 @@ if (-not (Test-Path -LiteralPath $manifest)) {
     throw "Could not find $manifest. Run install.ps1 from the Chroma repository."
 }
 Import-Module -Name $manifest -Force
-# This script is the repo checkout. Always copy from these files, even if a
-# session had previously loaded the copy under Documents.
+# Copy from these files, even if a session had previously loaded the copy
+# under Documents. Kind git only when this folder is the repository root.
 $moduleRoot = Join-Path $PSScriptRoot 'Chroma'
+$sourceKind = 'other'
+if ((Test-Path -LiteralPath (Join-Path $PSScriptRoot '.git')) -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') -PathType Leaf) -and (Test-Path -LiteralPath $moduleRoot -PathType Container)) {
+    $sourceKind = 'git'
+}
 try {
     if ($Uninstall) {
         Uninstall-ChromaModule -RemoveThemes:$RemoveThemes -FromInstallScript
     }
     else {
-        Install-ChromaModule -SourceRoot $moduleRoot -ContentRoot $PSScriptRoot
+        Install-ChromaModule -SourceRoot $moduleRoot -ContentRoot $PSScriptRoot -SourceKind $sourceKind
     }
 }
 catch {

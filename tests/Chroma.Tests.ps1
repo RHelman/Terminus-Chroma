@@ -137,6 +137,11 @@ BeforeAll {
         }
         $script:ChromaLabAclSaved.Clear()
     }
+    $script:LabDocuments = Join-Path $script:Lab 'documents-default'
+    $desktopStub = Join-Path $script:LabDocuments (Join-Path 'WindowsPowerShell' (Join-Path 'Modules' (Join-Path 'Chroma' '1.0.0')))
+    New-Item -ItemType Directory -Path $desktopStub -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $desktopStub 'Chroma.psd1'), "@{ ModuleVersion = '1.0.0' }`n", $script:Utf8)
+    $env:CHROMA_DOCUMENTS = $script:LabDocuments
     $warnings = @()
     Import-Module (Join-Path $script:Repo 'Chroma/Chroma.psd1') -Force -WarningVariable warnings
     $script:ImportWarnings = @($warnings)
@@ -188,6 +193,49 @@ Describe 'theme validation' {
         $json.valid | Should -BeTrue
         [string]$json.path | Should -Be $path
         $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'reports a relative theme path from the current location' {
+        $dir = Join-Path $script:Lab 'validate-relative'
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $source = Join-Path $script:Repo (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))
+        Copy-Item -LiteralPath $source -Destination (Join-Path $dir 'file.tctheme.json')
+        $saved = Get-Location
+        try {
+            Set-Location -LiteralPath $dir
+            $expected = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath('.\file.tctheme.json')
+            $line = chroma validate '.\file.tctheme.json'
+            [string]$line | Should -Be ("'" + $expected + "' is a valid theme.")
+            [string]$line | Should -Not -Match '^\s*''\.\\'
+            $global:LASTEXITCODE = 3
+            $json = chroma validate '.\file.tctheme.json' -Json | ConvertFrom-Json
+            [string]$json.path | Should -Be $expected
+            [string]$json.path | Should -Not -Match '^\.\\'
+            $json.path | Should -Match ([regex]::Escape('file.tctheme.json'))
+            $LASTEXITCODE | Should -Be 0
+        }
+        finally {
+            Set-Location -LiteralPath $saved.Path
+        }
+    }
+
+    It 'clears a leftover LASTEXITCODE after current, list, and help' {
+        $global:LASTEXITCODE = 3
+        chroma current | Out-Null
+        $global:LASTEXITCODE | Should -Be 0
+        $global:LASTEXITCODE = 3
+        chroma list | Out-Null
+        $global:LASTEXITCODE | Should -Be 0
+        $global:LASTEXITCODE = 3
+        chroma help | Out-Null
+        $global:LASTEXITCODE | Should -Be 0
+        $global:LASTEXITCODE = 3
+        Get-ChromaCurrentTheme | Out-Null
+        $global:LASTEXITCODE | Should -Be 0
+        $global:LASTEXITCODE = 3
+        Get-ChromaTheme | Out-Null
+        $global:LASTEXITCODE | Should -Be 0
     }
 
     It 'accepts bundled themes, examples, and valid fixtures' {
@@ -796,6 +844,54 @@ Write-Output 'ok'
         $doc.code | Should -Be 2
     }
 
+    It 'does not copy a hidden desktop.ini or a system file from assets' {
+        $dir = Join-Path $script:Lab 'hidden-assets'
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        $assets = Join-Path $dir 'assets'
+        New-Item -ItemType Directory -Path $assets -Force | Out-Null
+        $png = Join-Path $script:Repo 'tests/fixtures/valid/assets/bg.PNG'
+        Copy-Item -LiteralPath $png -Destination (Join-Path $assets 'bg.png')
+        $desktop = Join-Path $assets 'desktop.ini'
+        [System.IO.File]::WriteAllText($desktop, "[.ShellClassInfo]`r`n")
+        [System.IO.File]::SetAttributes($desktop, [System.IO.FileAttributes]::Hidden)
+        $systemFile = Join-Path $assets 'Thumbs.db'
+        [System.IO.File]::WriteAllBytes($systemFile, [byte[]](1, 2, 3))
+        [System.IO.File]::SetAttributes($systemFile, [System.IO.FileAttributes]::System)
+        $desktopAttributes = [System.IO.File]::GetAttributes($desktop)
+        $systemAttributes = [System.IO.File]::GetAttributes($systemFile)
+        $hiddenStuck = ($desktopAttributes -band [System.IO.FileAttributes]::Hidden) -ne 0
+        $systemStuck = ($systemAttributes -band [System.IO.FileAttributes]::System) -ne 0
+        if (-not $hiddenStuck -or -not $systemStuck) {
+            Set-ItResult -Skipped -Because 'This filesystem does not store the Hidden or System attribute.'
+            return
+        }
+        $text = Get-Content -LiteralPath (Join-Path $script:Repo 'themes/moss/moss.tctheme.json') -Raw
+        [System.IO.File]::WriteAllText((Join-Path $dir 'moss.tctheme.json'), $text, $script:Utf8)
+        $imported = chroma import (Join-Path $dir 'moss.tctheme.json') -Json | ConvertFrom-Json
+        $imported.ok | Should -BeTrue
+        $destAssets = Join-Path (Join-Path $env:CHROMA_HOME 'themes/moss') 'assets'
+        Test-Path -LiteralPath (Join-Path $destAssets 'bg.png') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $destAssets 'desktop.ini') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $destAssets 'Thumbs.db') | Should -BeFalse
+    }
+
+    It 'skips a file named assets' {
+        $dir = Join-Path $script:Lab 'assets-file'
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $text = Get-Content -LiteralPath (Join-Path $script:Repo 'themes/moss/moss.tctheme.json') -Raw
+        $theme = Join-Path $dir 'moss.tctheme.json'
+        [System.IO.File]::WriteAllText($theme, $text, $script:Utf8)
+        $assets = Join-Path $dir 'assets'
+        [System.IO.File]::WriteAllText($assets, 'not-a-directory')
+        $imported = chroma import $theme -Json | ConvertFrom-Json
+        $imported.ok | Should -BeTrue
+        $imported.code | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $env:CHROMA_HOME 'themes/moss/moss.tctheme.json') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $env:CHROMA_HOME 'themes/moss/assets') | Should -BeFalse
+        [System.IO.File]::ReadAllText($assets) | Should -Be 'not-a-directory'
+    }
+
     It 'applies a rewritten theme when the length and timestamp stay the same' {
         $emberPath = Join-Path (Join-Path $script:Repo 'themes/ember') 'ember.tctheme.json'
         $original = [System.IO.File]::ReadAllBytes($emberPath)
@@ -912,7 +1008,7 @@ Write-Output 'ok'
             $slugs = @($listed.themes | ForEach-Object { [string]$_.slug })
             $slugs | Should -Contain 'ember'
             $slugs | Should -Not -Contain 'colors-only'
-            $expected = "Skipped theme file '${themePath}' because it couldn't be read."
+            $expected = "Skipped theme file '${themePath}' because access was denied."
             $readDetail = "Exception calling `"ReadAllBytes`" with `"1`" argument(s): `"Access to the path '${themePath}' is denied.`""
             $skips = @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' })
             @($skips).Count | Should -Be 1
@@ -949,7 +1045,7 @@ Write-Output 'ok'
             [string]$applyJsonSkips[0] | Should -Not -Match 'chroma:'
             @($applyVerbose | Where-Object { $_ -ceq $readDetail }).Count | Should -Be 1
             (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Match 'Chroma - Ember'
-            $readError = "chroma: Could not read '" + $themePath + "' because access was denied. No changes were written."
+            $readError = "chroma: Can't read theme 'colors-only' because access was denied."
             $failed = chroma apply colors-only -Json | ConvertFrom-Json
             $failed.ok | Should -BeFalse
             $failed.code | Should -Be 3
@@ -1007,7 +1103,7 @@ Write-Output 'ok'
             $slugs = @($listed.themes | ForEach-Object { [string]$_.slug })
             $slugs | Should -Contain 'ember'
             $slugs | Should -Not -Contain 'tidepool'
-            $expected = "Skipped theme file '${themePath}' because it couldn't be read."
+            $expected = "Skipped theme file '${themePath}' because access was denied."
             $skips = @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' })
             @($skips).Count | Should -Be 1
             [string]$skips[0] | Should -Be $expected
@@ -1027,7 +1123,7 @@ Write-Output 'ok'
             @($applyJsonSkips).Count | Should -Be 1
             [string]$applyJsonSkips[0] | Should -Be $expected
             (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Match 'Chroma - Ember'
-            $readError = "chroma: Could not read '" + $themePath + "' because access was denied. No changes were written."
+            $readError = "chroma: Can't read theme 'tidepool' because access was denied."
             $failed = chroma apply tidepool -Json | ConvertFrom-Json
             $failed.ok | Should -BeFalse
             $failed.code | Should -Be 3
@@ -1148,12 +1244,12 @@ Write-Output 'ok'
             $slugs = @($listed.themes | ForEach-Object { [string]$_.slug })
             $slugs | Should -Contain 'ember'
             $slugs | Should -Not -Contain 'odd-slug'
-            $expected = "Skipped theme file '${themePath}' because it couldn't be read."
+            $expected = "Skipped theme file '${themePath}' because access was denied."
             $skips = @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' })
             @($skips).Count | Should -Be 1
             [string]$skips[0] | Should -Be $expected
             @($listed.warnings | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
-            $readError = "chroma: Could not read '" + $themePath + "' because access was denied. No changes were written."
+            $readError = "chroma: Can't read theme 'odd-slug' because access was denied."
             $failed = chroma apply odd-slug -Json | ConvertFrom-Json
             $failed.ok | Should -BeFalse
             $failed.code | Should -Be 3
@@ -1189,7 +1285,7 @@ Write-Output 'ok'
             $slugs = @($listed.themes | ForEach-Object { [string]$_.slug })
             $slugs | Should -Contain 'ember'
             $slugs | Should -Not -Contain 'colors-only'
-            $expected = "Skipped theme file '${themePath}' because it couldn't be read."
+            $expected = "Skipped theme file '${themePath}' because access was denied."
             $skips = @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' })
             @($skips).Count | Should -Be 1
             [string]$skips[0] | Should -Be $expected
@@ -1200,7 +1296,7 @@ Write-Output 'ok'
             $applied.code | Should -Be 0
             @($applyPrinted | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
             @($applied.warnings | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
-            $readError = "chroma: Could not read '" + $themePath + "' because access was denied. No changes were written."
+            $readError = "chroma: Can't read theme 'colors-only' because access was denied."
             $failed = chroma apply colors-only -Json | ConvertFrom-Json
             $failed.ok | Should -BeFalse
             $failed.code | Should -Be 3
@@ -1228,7 +1324,7 @@ Write-Output 'ok'
             $slugs = @($listed.themes | ForEach-Object { [string]$_.slug })
             $slugs | Should -Contain 'ember'
             $slugs | Should -Not -Contain 'tidepool'
-            $expected = "Skipped theme file '${themePath}' because it couldn't be read."
+            $expected = "Skipped theme file '${themePath}' because access was denied."
             @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
             @($listed.warnings | ForEach-Object { [string]$_ }) | Should -Be @($expected)
             $applyPrinted = @()
@@ -1236,7 +1332,7 @@ Write-Output 'ok'
             $applied.ok | Should -BeTrue
             @($applyPrinted | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
             @($applied.warnings | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
-            $readError = "chroma: Could not read '" + $themePath + "' because access was denied. No changes were written."
+            $readError = "chroma: Can't read theme 'tidepool' because access was denied."
             $failed = chroma apply tidepool -Json | ConvertFrom-Json
             $failed.code | Should -Be 3
             $failed.error | Should -Be $readError
@@ -1397,13 +1493,20 @@ Write-Output 'ok'
         $themePath = Join-Path $dir 'has-bom.tctheme.json'
         $bom = New-Object System.Text.UTF8Encoding $true
         [System.IO.File]::WriteAllText($themePath, $body, $bom)
-        $expected = "Skipped theme file ${themePath}: Theme file starts with a UTF-8 BOM: ${themePath}"
+        $expected = "Skipped theme file '${themePath}' because it isn't saved as UTF-8 without a BOM."
+        $raw = "Theme file starts with a UTF-8 BOM: ${themePath}"
         $printed = @()
-        $listed = chroma list -Json -WarningVariable printed | ConvertFrom-Json
+        $verbose = New-Object System.Collections.Generic.List[string]
+        $listedText = @(chroma list -Json -Verbose -WarningVariable printed 4>&1 | ForEach-Object {
+                if ($_ -is [System.Management.Automation.VerboseRecord]) { $verbose.Add([string]$_.Message); return }
+                $_
+            })
+        $listed = ($listedText -join "`n") | ConvertFrom-Json
         $listed.ok | Should -BeTrue
         $LASTEXITCODE | Should -Be 0
         @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
-        $listed.PSObject.Properties.Name | Should -Not -Contain 'warnings'
+        @($verbose | Where-Object { $_ -ceq $raw }).Count | Should -BeGreaterThan 0
+        @($listed.warnings | ForEach-Object { [string]$_ }) | Should -Be @($expected)
     }
 
     It 'keeps the current skip text when a background image is missing' {
@@ -1422,7 +1525,7 @@ Write-Output 'ok'
         $listed.ok | Should -BeTrue
         $LASTEXITCODE | Should -Be 0
         @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
-        $listed.PSObject.Properties.Name | Should -Not -Contain 'warnings'
+        @($listed.warnings | ForEach-Object { [string]$_ }) | Should -Contain $expected
     }
 
     It 'treats Expected true as an invalid theme' {
@@ -1858,10 +1961,11 @@ Write-Output 'ok'
         $global:Error.Clear()
         $cases = @(
             @{
-                EntryType = 'windowTheme'
-                Name      = ''
-                Detail    = 'simulated undo failure'
-                Retry     = 'undo'
+                EntryType     = 'windowTheme'
+                Name          = ''
+                Detail        = 'simulated undo failure'
+                ExceptionType = 'System.IO.IOException'
+                Retry         = 'undo'
                 Slug      = ''
                 Id        = 'ChromaWindowThemeRestoreFailed'
                 Category  = 'WriteError'
@@ -1869,10 +1973,11 @@ Write-Output 'ok'
                 Action    = 'Run chroma undo again to retry it.'
             },
             @{
-                EntryType = 'windowTheme'
-                Name      = 'window theme'
-                Detail    = 'simulated undo failure'
-                Retry     = 'undo'
+                EntryType     = 'windowTheme'
+                Name          = 'window theme'
+                Detail        = 'simulated undo failure'
+                ExceptionType = 'System.IO.IOException'
+                Retry         = 'undo'
                 Slug      = ''
                 Id        = 'ChromaWindowThemeRestoreFailed'
                 Category  = 'WriteError'
@@ -1880,10 +1985,11 @@ Write-Output 'ok'
                 Action    = 'Run chroma undo again to retry it.'
             },
             @{
-                EntryType = 'profileProperty'
-                Name      = 'profile'
-                Detail    = 'simulated undo failure'
-                Retry     = 'apply'
+                EntryType     = 'profileProperty'
+                Name          = 'profile'
+                Detail        = 'simulated undo failure'
+                ExceptionType = 'System.IO.IOException'
+                Retry         = 'apply'
                 Slug      = 'linen'
                 Id        = 'ChromaTabUpdateFailed'
                 Category  = 'WriteError'
@@ -1891,21 +1997,73 @@ Write-Output 'ok'
                 Action    = 'Run chroma apply linen again to retry it.'
             },
             @{
-                EntryType = 'scheme'
-                Name      = 'Chroma - Ember'
-                Detail    = 'access was denied'
-                Retry     = 'undo'
+                EntryType     = 'scheme'
+                Name          = 'Chroma - Ember'
+                Detail        = 'access was denied'
+                ExceptionType = 'System.UnauthorizedAccessException'
+                ChromaOp      = 'read'
+                Retry         = 'undo'
                 Slug      = ''
                 Id        = 'ChromaSchemeRestoreFailed'
-                Category  = 'ReadError'
+                Category  = 'PermissionDenied'
                 Message   = "chroma: Couldn't remove the 'Chroma - Ember' color scheme, so it was left in settings.json."
                 Action    = 'Run chroma undo again to retry it.'
             },
             @{
-                EntryType = 'scheme'
-                Name      = ''
-                Detail    = 'settings.json could not be parsed'
-                Retry     = 'undo'
+                EntryType     = 'profileProperty'
+                Name          = 'Git Bash'
+                Detail        = 'qa denied'
+                ExceptionType = 'System.UnauthorizedAccessException'
+                Retry         = 'undo'
+                Slug          = ''
+                Id            = 'ChromaTabRestoreFailed'
+                Category      = 'PermissionDenied'
+                Message       = "chroma: Couldn't restore the 'Git Bash' tab, so it was left as it is."
+                Action        = 'Run chroma undo again to retry it.'
+            },
+            @{
+                EntryType     = 'profileProperty'
+                Name          = 'Git Bash'
+                Detail        = 'Could not read file'
+                ExceptionType = 'System.IO.IOException'
+                ChromaOp      = 'read'
+                Retry         = 'undo'
+                Slug          = ''
+                Id            = 'ChromaTabRestoreFailed'
+                Category      = 'ReadError'
+                Message       = "chroma: Couldn't restore the 'Git Bash' tab, so it was left as it is."
+                Action        = 'Run chroma undo again to retry it.'
+            },
+            @{
+                EntryType     = 'profileProperty'
+                Name          = 'Git Bash'
+                Detail        = 'qa json'
+                ExceptionType = 'System.Text.Json.JsonException'
+                Retry         = 'undo'
+                Slug          = ''
+                Id            = 'ChromaTabRestoreFailed'
+                Category      = 'InvalidData'
+                Message       = "chroma: Couldn't restore the 'Git Bash' tab, so it was left as it is."
+                Action        = 'Run chroma undo again to retry it.'
+            },
+            @{
+                EntryType     = 'profileProperty'
+                Name          = 'Git Bash'
+                Detail        = "'x' is an invalid start of a value."
+                ExceptionType = 'System.Text.Json.JsonException'
+                Retry         = 'undo'
+                Slug          = ''
+                Id            = 'ChromaTabRestoreFailed'
+                Category      = 'InvalidData'
+                Message       = "chroma: Couldn't restore the 'Git Bash' tab, so it was left as it is."
+                Action        = 'Run chroma undo again to retry it.'
+            },
+            @{
+                EntryType      = 'scheme'
+                Name           = ''
+                Detail         = 'settings.json could not be parsed'
+                ExceptionKind  = 'StrictJson'
+                Retry          = 'undo'
                 Slug      = ''
                 Id        = 'ChromaSchemeRestoreFailed'
                 Category  = 'InvalidData'
@@ -1918,10 +2076,13 @@ Write-Output 'ok'
             InModuleScope Chroma -Parameters @{ Case = $case; Settings = $env:CHROMA_SETTINGS_PATH } {
                 param($Case, $Settings)
                 $failure = [pscustomobject]@{
-                    EntryType    = [string]$Case.EntryType
-                    ProfileName  = [string]$Case.Name
-                    Detail       = [string]$Case.Detail
-                    SettingsPath = [string]$Settings
+                    EntryType      = [string]$Case['EntryType']
+                    ProfileName    = [string]$Case['Name']
+                    Detail         = [string]$Case['Detail']
+                    ExceptionType  = [string]$Case['ExceptionType']
+                    ExceptionKind  = [string]$Case['ExceptionKind']
+                    ChromaOp       = [string]$Case['ChromaOp']
+                    SettingsPath   = [string]$Settings
                 }
                 Write-ChromaUndoEntryFailures -Failures @($failure) -RetryCommand ([string]$Case.Retry) -Slug ([string]$Case.Slug)
             } 2>$null
@@ -1939,6 +2100,1200 @@ Write-Output 'ok'
         }
         $global:Error.Clear()
         $global:LASTEXITCODE = 0
+    }
+
+    It 'classifies undo failures from the operation flag' {
+        InModuleScope Chroma {
+            $readDenied = [pscustomobject]@{
+                ExceptionType = 'System.UnauthorizedAccessException'
+                ChromaOp      = 'read'
+                Detail        = 'access was denied'
+                SettingsPath  = 'C:\settings.json'
+            }
+            [string](Get-ChromaUndoFailureCategory $readDenied) | Should -Be 'PermissionDenied'
+            $writeDenied = [pscustomobject]@{
+                ExceptionType = 'System.UnauthorizedAccessException'
+                ChromaOp      = 'write'
+                Detail        = 'access was denied'
+                SettingsPath  = 'C:\settings.json'
+            }
+            [string](Get-ChromaUndoFailureCategory $writeDenied) | Should -Be 'PermissionDenied'
+            $readLocked = [pscustomobject]@{
+                ExceptionType = 'System.IO.IOException'
+                ChromaOp      = 'read'
+                Detail        = 'The process cannot access the file because it is being used by another process.'
+                SettingsPath  = 'C:\settings.json'
+            }
+            [string](Get-ChromaUndoFailureCategory $readLocked) | Should -Be 'ReadError'
+            $writeLocked = [pscustomobject]@{
+                ExceptionType = 'System.IO.IOException'
+                ChromaOp      = 'write'
+                Detail        = 'The process cannot access the file because it is being used by another process.'
+                SettingsPath  = 'C:\settings.json'
+            }
+            [string](Get-ChromaUndoFailureCategory $writeLocked) | Should -Be 'WriteError'
+            $parsed = [pscustomobject]@{
+                ExceptionType = 'System.Text.Json.JsonException'
+                Detail        = "'x' is an invalid start of a value."
+                SettingsPath  = 'C:\not-settings.txt'
+            }
+            [string](Get-ChromaUndoFailureCategory $parsed) | Should -Be 'InvalidData'
+            $argument = [pscustomobject]@{
+                ExceptionType = 'System.ArgumentException'
+                Detail        = 'Conversion from JSON failed with error: unexpected character'
+            }
+            [string](Get-ChromaUndoFailureCategory $argument) | Should -Be 'InvalidArgument'
+            foreach ($ioName in @('System.IO.FileNotFoundException', 'System.IO.DirectoryNotFoundException', 'System.IO.PathTooLongException')) {
+                $missingRead = [pscustomobject]@{ ExceptionType = $ioName; ChromaOp = 'read' }
+                [string](Get-ChromaUndoFailureCategory $missingRead) | Should -Be 'ReadError'
+                $missingWrite = [pscustomobject]@{ ExceptionType = $ioName; ChromaOp = 'write' }
+                [string](Get-ChromaUndoFailureCategory $missingWrite) | Should -Be 'WriteError'
+            }
+            $secured = [pscustomobject]@{ ExceptionType = 'System.Security.SecurityException'; ChromaOp = 'read' }
+            [string](Get-ChromaUndoFailureCategory $secured) | Should -Be 'PermissionDenied'
+            $denied = New-Object System.UnauthorizedAccessException 'access was denied'
+            Set-ChromaExceptionOp -Exception $denied -Op 'read'
+            $caught = $null
+            try { Stop-Chroma 3 'Could not read the file.' -Exception $denied }
+            catch { $caught = $_ }
+            (Get-ChromaExceptionDataValue -Exception $caught.Exception -Key 'ChromaOp') | Should -Be 'read'
+            (Get-ChromaExceptionDataValue -Exception $caught.Exception -Key 'ChromaExceptionType') | Should -Be 'System.UnauthorizedAccessException'
+            $saved = ${function:Undo-ChromaSettingsEntry}
+            function Undo-ChromaSettingsEntry {
+                $ex = New-Object System.IO.IOException 'locked'
+                $null = $ex.Data.Add('ChromaOp', 'write')
+                throw $ex
+            }
+            try {
+                $entry = New-Object System.Collections.Specialized.OrderedDictionary
+                $entry.Add('type', 'profileProperty')
+                $entry.Add('property', 'colorScheme')
+                $entry.Add('profileName', 'Git Bash')
+                $undo = Invoke-ChromaSettingsEntryUndo -Text '{ "profiles": { "list": [] } }' -Entries @($entry)
+                [string]$undo.Results[0].ChromaOp | Should -Be 'write'
+                [string]$undo.Results[0].ExceptionType | Should -Be 'System.IO.IOException'
+                [string](Get-ChromaUndoFailureCategory $undo.Results[0]) | Should -Be 'WriteError'
+            }
+            finally {
+                ${function:Undo-ChromaSettingsEntry} = $saved
+            }
+            function Undo-ChromaSettingsEntry {
+                # Undo parses with Read-ChromaStrictJson, not ConvertFrom-Json.
+                # 5.1's ConvertFrom-Json throws a bare ArgumentException, which
+                # the guard is supposed to let escape.
+                Throw-ChromaStrictJson 'Unexpected end of JSON.'
+            }
+            try {
+                $entry = New-Object System.Collections.Specialized.OrderedDictionary
+                $entry.Add('type', 'profileProperty')
+                $entry.Add('property', 'colorScheme')
+                $entry.Add('profileName', 'Git Bash')
+                $parsedUndo = Invoke-ChromaSettingsEntryUndo -Text '{ "profiles": { "list": [] } }' -Entries @($entry)
+                [string]$parsedUndo.Results[0].Status | Should -Be 'failed'
+                [string]$parsedUndo.Results[0].ExceptionType | Should -Be 'System.Exception'
+                [string]$parsedUndo.Results[0].ExceptionKind | Should -Be 'StrictJson'
+                [string](Get-ChromaUndoFailureCategory $parsedUndo.Results[0]) | Should -Be 'InvalidData'
+            }
+            finally {
+                ${function:Undo-ChromaSettingsEntry} = $saved
+            }
+            function Undo-ChromaSettingsEntry {
+                throw (New-Object System.ArgumentException 'The path is empty.', 'path')
+            }
+            try {
+                $entry = New-Object System.Collections.Specialized.OrderedDictionary
+                $entry.Add('type', 'profileProperty')
+                $entry.Add('property', 'colorScheme')
+                $entry.Add('profileName', 'Git Bash')
+                $pathUndo = Invoke-ChromaSettingsEntryUndo -Text '{ "profiles": { "list": [] } }' -Entries @($entry)
+                [string]$pathUndo.Results[0].Status | Should -Be 'failed'
+                [string]$pathUndo.Results[0].ExceptionType | Should -Be 'System.ArgumentException'
+            }
+            finally {
+                ${function:Undo-ChromaSettingsEntry} = $saved
+            }
+            function Undo-ChromaSettingsEntry {
+                throw (New-Object System.ArgumentException 'Value cannot be null.')
+            }
+            $bugEscaped = $false
+            try {
+                $entry = New-Object System.Collections.Specialized.OrderedDictionary
+                $entry.Add('type', 'profileProperty')
+                $entry.Add('property', 'colorScheme')
+                $entry.Add('profileName', 'Git Bash')
+                try {
+                    Invoke-ChromaSettingsEntryUndo -Text '{ "profiles": { "list": [] } }' -Entries @($entry) | Out-Null
+                }
+                catch {
+                    if ($_.Exception -is [System.ArgumentException]) { $bugEscaped = $true }
+                    else { throw }
+                }
+            }
+            finally {
+                ${function:Undo-ChromaSettingsEntry} = $saved
+            }
+            $bugEscaped | Should -BeTrue
+            function Undo-ChromaSettingsEntry {
+                throw (New-Object System.ArgumentNullException 'path')
+            }
+            $nullEscaped = $false
+            try {
+                $entry = New-Object System.Collections.Specialized.OrderedDictionary
+                $entry.Add('type', 'profileProperty')
+                $entry.Add('property', 'colorScheme')
+                $entry.Add('profileName', 'Git Bash')
+                try {
+                    Invoke-ChromaSettingsEntryUndo -Text '{ "profiles": { "list": [] } }' -Entries @($entry) | Out-Null
+                }
+                catch {
+                    if ($_.Exception -is [System.ArgumentNullException]) { $nullEscaped = $true }
+                    else { throw }
+                }
+            }
+            finally {
+                ${function:Undo-ChromaSettingsEntry} = $saved
+            }
+            $nullEscaped | Should -BeTrue
+            $savedJoin = ${function:Get-ChromaJoinedFullPath}
+            function Undo-ChromaSettingsEntry {
+                $null = Resolve-ChromaJoinedFullPath -Parent 'parent' -Child 'child'
+            }
+            function Get-ChromaJoinedFullPath {
+                throw [System.ArgumentException]::new('Illegal characters in path.')
+            }
+            try {
+                $global:Error.Clear()
+                $global:LASTEXITCODE = 0
+                $entry = New-Object System.Collections.Specialized.OrderedDictionary
+                $entry.Add('type', 'profileProperty')
+                $entry.Add('property', 'colorScheme')
+                $entry.Add('profileName', 'Git Bash')
+                $pathUndo = Invoke-ChromaSettingsEntryUndo -Text '{ "profiles": { "list": [] } }' -Entries @($entry)
+                [string]$pathUndo.Results[0].Status | Should -Be 'failed'
+                [string]$pathUndo.Results[0].ExceptionType | Should -Be 'System.ArgumentException'
+                [string](Get-ChromaUndoFailureCategory $pathUndo.Results[0]) | Should -Be 'InvalidArgument'
+                Write-ChromaUndoEntryFailures -Failures @($pathUndo.Results[0])
+                $LASTEXITCODE | Should -Be 3
+                [string]$global:Error[0].CategoryInfo.Category | Should -Be 'InvalidArgument'
+                function Get-ChromaJoinedFullPath {
+                    throw [System.NotSupportedException]::new('The given path''s format is not supported.')
+                }
+                $global:Error.Clear()
+                $global:LASTEXITCODE = 0
+                $unsupported = Invoke-ChromaSettingsEntryUndo -Text '{ "profiles": { "list": [] } }' -Entries @($entry)
+                [string]$unsupported.Results[0].Status | Should -Be 'failed'
+                [string]$unsupported.Results[0].ExceptionType | Should -Be 'System.ArgumentException'
+                [string](Get-ChromaUndoFailureCategory $unsupported.Results[0]) | Should -Be 'InvalidArgument'
+                Write-ChromaUndoEntryFailures -Failures @($unsupported.Results[0])
+                $LASTEXITCODE | Should -Be 3
+                [string]$global:Error[0].CategoryInfo.Category | Should -Be 'InvalidArgument'
+            }
+            finally {
+                ${function:Get-ChromaJoinedFullPath} = $savedJoin
+                ${function:Undo-ChromaSettingsEntry} = $saved
+            }
+        }
+    }
+
+    It 'classifies real file errors from the exception type' {
+        $global:Error.Clear()
+        $missing = Join-Path $script:Lab 'missing-settings.json'
+        if (Test-Path -LiteralPath $missing) { Remove-Item -LiteralPath $missing -Force }
+        $missingRecord = InModuleScope Chroma -Parameters @{ Path = $missing } {
+            param($Path)
+            $caught = $null
+            try { Read-ChromaUtf8File $Path }
+            catch { $caught = $_ }
+            return $caught
+        }
+        $missingRecord | Should -Not -BeNullOrEmpty
+        [string]$missingRecord.CategoryInfo.Category | Should -Be 'ReadError'
+        $item = Get-Item -LiteralPath $env:CHROMA_SETTINGS_PATH
+        $item.IsReadOnly = $true
+        try {
+            $caught = $null
+            try { Set-ChromaTheme -Slug ember -NoWindowTheme }
+            catch { $caught = $_ }
+            $caught | Should -Not -BeNullOrEmpty
+            [string]$caught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+        }
+        finally {
+            $item.IsReadOnly = $false
+        }
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $item = Get-Item -LiteralPath $env:CHROMA_SETTINGS_PATH
+        $item.IsReadOnly = $true
+        try {
+            $caught = $null
+            try { Restore-ChromaTheme }
+            catch { $caught = $_ }
+            $caught | Should -Not -BeNullOrEmpty
+            [string]$caught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+        }
+        finally {
+            $item.IsReadOnly = $false
+        }
+        $roDir = Join-Path $script:Lab 'readonly-settings-dir'
+        if (Test-Path -LiteralPath $roDir) { Remove-Item -LiteralPath $roDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $roDir | Out-Null
+        $roSettings = Join-Path $roDir 'settings.json'
+        $roDesktop = Join-Path $roDir 'desktop.ps1'
+        $roCore = Join-Path $roDir 'core.ps1'
+        Copy-Item -LiteralPath $env:CHROMA_SETTINGS_PATH -Destination $roSettings
+        [System.IO.File]::WriteAllText($roDesktop, "# user desktop`n")
+        [System.IO.File]::WriteAllText($roCore, "# user core`n")
+        $savedSettings = $env:CHROMA_SETTINGS_PATH
+        $savedDesktop = $env:CHROMA_PROFILE_DESKTOP
+        $savedCore = $env:CHROMA_PROFILE_CORE
+        $env:CHROMA_SETTINGS_PATH = $roSettings
+        $env:CHROMA_PROFILE_DESKTOP = $roDesktop
+        $env:CHROMA_PROFILE_CORE = $roCore
+        try {
+            if ($env:OS -ne 'Windows_NT') { & chmod a-w $roDir }
+            $beforeHash = (Get-FileHash -LiteralPath $roSettings).Hash
+            $applyCaught = $null
+            try { Set-ChromaTheme -Slug moss -NoWindowTheme }
+            catch { $applyCaught = $_ }
+            $afterHash = (Get-FileHash -LiteralPath $roSettings).Hash
+            if ($afterHash -eq $beforeHash -and $applyCaught) {
+                [string]$applyCaught.CategoryInfo.Category | Should -BeIn @('PermissionDenied', 'WriteError')
+            }
+            if ($env:OS -ne 'Windows_NT') { & chmod u+w $roDir }
+            $applyOk = $null
+            try { Set-ChromaTheme -Slug moss -NoWindowTheme }
+            catch { $applyOk = $_ }
+            if (-not $applyOk) {
+                if ($env:OS -ne 'Windows_NT') { & chmod a-w $roDir }
+                $restoreBefore = (Get-FileHash -LiteralPath $roSettings).Hash
+                $restoreCaught = $null
+                try { Restore-ChromaTheme }
+                catch { $restoreCaught = $_ }
+                $restoreAfter = (Get-FileHash -LiteralPath $roSettings).Hash
+                if ($restoreAfter -eq $restoreBefore -and $restoreCaught) {
+                    [string]$restoreCaught.CategoryInfo.Category | Should -BeIn @('PermissionDenied', 'WriteError')
+                }
+            }
+        }
+        finally {
+            if ($env:OS -ne 'Windows_NT') { & chmod u+w $roDir }
+            $env:CHROMA_SETTINGS_PATH = $savedSettings
+            $env:CHROMA_PROFILE_DESKTOP = $savedDesktop
+            $env:CHROMA_PROFILE_CORE = $savedCore
+        }
+        $blocked = Join-Path $script:Lab 'chmod-000-read.json'
+        [System.IO.File]::WriteAllText($blocked, '{}')
+        if ($env:OS -eq 'Windows_NT') { return }
+        & chmod 000 $blocked
+        try {
+            $readRecord = InModuleScope Chroma -Parameters @{ Path = $blocked } {
+                param($Path)
+                try { Read-ChromaUtf8File $Path }
+                catch { return $_ }
+                return $null
+            }
+            if ($null -eq $readRecord) { return }
+            $readCat = [string]$readRecord.CategoryInfo.Category
+            $readCat | Should -Be 'PermissionDenied'
+        }
+        finally {
+            & chmod u+w $blocked
+        }
+    }
+
+    It 'classifies corrupt settings, a missing theme, and unreadable files' {
+        $settingsBefore = [System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH)
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, '{', $script:Utf8)
+        $parseCaught = $null
+        try { Set-ChromaTheme -Slug ember -NoWindowTheme -Confirm:$false }
+        catch { $parseCaught = $_ }
+        $parseCaught | Should -Not -BeNullOrEmpty
+        [string]$parseCaught.CategoryInfo.Category | Should -Be 'InvalidData'
+        [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $settingsBefore, $script:Utf8)
+        $missingTheme = Join-Path $script:Lab 'missing-validate.tctheme.json'
+        if (Test-Path -LiteralPath $missingTheme) { Remove-Item -LiteralPath $missingTheme -Force }
+        $missingCaught = $null
+        try { Test-ChromaTheme -Path $missingTheme }
+        catch { $missingCaught = $_ }
+        $missingCaught | Should -Not -BeNullOrEmpty
+        [string]$missingCaught.CategoryInfo.Category | Should -Be 'ReadError'
+        $lockedTheme = Join-Path $script:Lab 'locked-validate.tctheme.json'
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'themes/ember/ember.tctheme.json') -Destination $lockedTheme -Force
+        $lockedState = Join-Path $script:Lab 'locked-state.json'
+        [System.IO.File]::WriteAllText($lockedState, '{"activeSlug":"ember"}' + "`n", $script:Utf8)
+        $savedState = $env:CHROMA_STATE_PATH
+        try {
+            if ($env:OS -eq 'Windows_NT') { return }
+            & chmod 000 $lockedTheme
+            & chmod 000 $lockedState
+            $themeCaught = $null
+            try { Test-ChromaTheme -Path $lockedTheme }
+            catch { $themeCaught = $_ }
+            if (-not $themeCaught) { return }
+            [string]$themeCaught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+            $env:CHROMA_STATE_PATH = $lockedState
+            $stateCaught = $null
+            try { Get-ChromaCurrentTheme }
+            catch { $stateCaught = $_ }
+            if (-not $stateCaught) { return }
+            [string]$stateCaught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+            $library = Join-Path $env:CHROMA_HOME 'themes'
+            if (-not (Test-Path -LiteralPath $library)) { New-Item -ItemType Directory -Path $library | Out-Null }
+            $slugDir = Join-Path $library 'ember'
+            if (Test-Path -LiteralPath $slugDir) { Remove-Item -LiteralPath $slugDir -Recurse -Force }
+            & chmod a-w $library
+            $importSource = Join-Path $script:Repo 'themes/ember/ember.tctheme.json'
+            $importCaught = $null
+            try { Import-ChromaTheme -Path $importSource -Confirm:$false }
+            catch { $importCaught = $_ }
+            & chmod u+w $library
+            $importCaught | Should -Not -BeNullOrEmpty
+            [string]$importCaught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+        }
+        finally {
+            if ($env:OS -ne 'Windows_NT') {
+                if (Test-Path -LiteralPath $lockedTheme) { & chmod 644 $lockedTheme }
+                if (Test-Path -LiteralPath $lockedState) { & chmod 644 $lockedState }
+                $library = Join-Path $env:CHROMA_HOME 'themes'
+                if (Test-Path -LiteralPath $library) { & chmod u+w $library }
+            }
+            if ($null -eq $savedState) { Remove-Item Env:CHROMA_STATE_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_STATE_PATH = $savedState }
+        }
+    }
+
+    It 'classifies folder reads, corrupt settings, and denied writes' {
+        $settingsBefore = [System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH)
+        $stateBefore = $env:CHROMA_STATE_PATH
+        try {
+            [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, '{ "profiles": tru }', $script:Utf8)
+            $literal = $null
+            try { Set-ChromaTheme -Slug ember -NoWindowTheme -Confirm:$false }
+            catch { $literal = $_ }
+            $literal | Should -Not -BeNullOrEmpty
+            [string]$literal.CategoryInfo.Category | Should -Be 'InvalidData'
+            $enc = New-Object System.Text.UnicodeEncoding $false, $true
+            [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $settingsBefore, $enc)
+            $utf16 = $null
+            try { Set-ChromaTheme -Slug ember -NoWindowTheme -Confirm:$false }
+            catch { $utf16 = $_ }
+            $utf16 | Should -Not -BeNullOrEmpty
+            [string]$utf16.CategoryInfo.Category | Should -Be 'InvalidData'
+            [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $settingsBefore, $script:Utf8)
+            $themeFolder = Join-Path $script:Lab 'theme-is-folder'
+            if (Test-Path -LiteralPath $themeFolder) { Remove-Item -LiteralPath $themeFolder -Recurse -Force }
+            New-Item -ItemType Directory -Path $themeFolder | Out-Null
+            $validateFolder = $null
+            try { Test-ChromaTheme -Path $themeFolder }
+            catch { $validateFolder = $_ }
+            $validateFolder | Should -Not -BeNullOrEmpty
+            [string]$validateFolder.CategoryInfo.Category | Should -Be 'ReadError'
+            $importFolder = $null
+            try { Import-ChromaTheme -Path $themeFolder -Confirm:$false }
+            catch { $importFolder = $_ }
+            $importFolder | Should -Not -BeNullOrEmpty
+            [string]$importFolder.CategoryInfo.Category | Should -Be 'ReadError'
+            if ($env:OS -eq 'Windows_NT') { return }
+            $lockedState = Join-Path $script:Lab 'apply-locked-state.json'
+            [System.IO.File]::WriteAllText($lockedState, '{"activeSlug":"ember"}' + "`n", $script:Utf8)
+            & chmod 000 $lockedState
+            $env:CHROMA_STATE_PATH = $lockedState
+            $applyState = $null
+            try { Set-ChromaTheme -Slug ember -NoWindowTheme -Confirm:$false }
+            catch { $applyState = $_ }
+            $applyState | Should -Not -BeNullOrEmpty
+            [string]$applyState.CategoryInfo.Category | Should -Be 'PermissionDenied'
+            $undoState = $null
+            try { Restore-ChromaTheme -Confirm:$false }
+            catch { $undoState = $_ }
+            $undoState | Should -Not -BeNullOrEmpty
+            [string]$undoState.CategoryInfo.Category | Should -Be 'PermissionDenied'
+            & chmod 644 $lockedState
+            [System.IO.File]::WriteAllText($lockedState, '{"activeSlug":""}' + "`n", $script:Utf8)
+            & chmod 444 $lockedState
+            $writeState = $null
+            try { Set-ChromaTheme -Slug ember -NoWindowTheme -Confirm:$false }
+            catch { $writeState = $_ }
+            $writeState | Should -Not -BeNullOrEmpty
+            [string]$writeState.CategoryInfo.Category | Should -Be 'PermissionDenied'
+            & chmod 644 $lockedState
+            $roHome = Join-Path $script:Lab 'ro-chroma-home'
+            if (Test-Path -LiteralPath $roHome) { Remove-Item -LiteralPath $roHome -Recurse -Force }
+            New-Item -ItemType Directory -Path $roHome | Out-Null
+            $roState = Join-Path $roHome 'state.json'
+            & chmod 555 $roHome
+            $env:CHROMA_STATE_PATH = $roState
+            $writeDir = $null
+            try { Set-ChromaTheme -Slug ember -NoWindowTheme -Confirm:$false }
+            catch { $writeDir = $_ }
+            & chmod 755 $roHome
+            $writeDir | Should -Not -BeNullOrEmpty
+            [string]$writeDir.CategoryInfo.Category | Should -Be 'PermissionDenied'
+            $modules = Join-Path $script:Lab 'ro-modules/WindowsPowerShell/Modules'
+            New-Item -ItemType Directory -Path $modules -Force | Out-Null
+            & chmod 555 $modules
+            $installDocs = Join-Path $script:Lab 'ro-modules'
+            $savedDocs = $env:CHROMA_DOCUMENTS
+            $env:CHROMA_DOCUMENTS = $installDocs
+            $installCaught = $null
+            try { Install-ChromaModule -SourceRoot (Join-Path $script:Repo 'Chroma') -Confirm:$false }
+            catch { $installCaught = $_ }
+            if ($null -ne $savedDocs) { $env:CHROMA_DOCUMENTS = $savedDocs }
+            else { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            & chmod 755 $modules
+            $installCaught | Should -Not -BeNullOrEmpty
+            [string]$installCaught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+            [string]$installCaught.Exception.Message | Should -Match "Could not write '.*' because access was denied\."
+            [string]$installCaught.Exception.Message | Should -Not -Match 'Access to the path'
+            $library = Join-Path $env:CHROMA_HOME 'themes'
+            if (-not (Test-Path -LiteralPath $library)) { New-Item -ItemType Directory -Path $library | Out-Null }
+            $importSource = Join-Path $script:Repo 'themes/ember/ember.tctheme.json'
+            Import-ChromaTheme -Path $importSource -Confirm:$false | Out-Null
+            $slugDir = Join-Path $library 'ember'
+            $themeFile = Join-Path $slugDir 'ember.tctheme.json'
+            & chmod 444 $themeFile
+            & chmod 555 $slugDir
+            $replaceWarnings = @()
+            $replaced = Import-ChromaTheme -Path $importSource -Force -Confirm:$false -WarningVariable replaceWarnings
+            $asideLeft = @(Get-ChildItem -LiteralPath $library -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.ember.aside-*' })
+            foreach ($asideDir in @($asideLeft)) { & chmod -R u+w $asideDir.FullName }
+            & chmod -R u+w $slugDir
+            [string]$replaced | Should -Match 'Imported ember'
+            (@($replaceWarnings) -join "`n") | Should -Match "couldn't delete the old copy"
+            (@($replaceWarnings) -join "`n") | Should -Not -Match 'No changes were written'
+            $LASTEXITCODE | Should -Be 0
+            Test-Path -LiteralPath $themeFile | Should -BeTrue
+        }
+        finally {
+            if ($env:OS -ne 'Windows_NT') {
+                $lockedState = Join-Path $script:Lab 'apply-locked-state.json'
+                if (Test-Path -LiteralPath $lockedState) { & chmod 644 $lockedState }
+                $roHome = Join-Path $script:Lab 'ro-chroma-home'
+                if (Test-Path -LiteralPath $roHome) { & chmod 755 $roHome }
+                $modules = Join-Path $script:Lab 'ro-modules/WindowsPowerShell/Modules'
+                if (Test-Path -LiteralPath $modules) { & chmod 755 $modules }
+                $slugDir = Join-Path (Join-Path $env:CHROMA_HOME 'themes') 'ember'
+                $themeRoot = Join-Path $env:CHROMA_HOME 'themes'
+                if (Test-Path -LiteralPath $themeRoot) {
+                    foreach ($asideDir in @(Get-ChildItem -LiteralPath $themeRoot -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.*.aside-*' -or $_.Name -like '.*.staging-*' })) {
+                        & chmod -R u+w $asideDir.FullName
+                    }
+                }
+                if (Test-Path -LiteralPath $slugDir) {
+                    & chmod -R u+w $slugDir
+                }
+            }
+            [System.IO.File]::WriteAllText($env:CHROMA_SETTINGS_PATH, $settingsBefore, $script:Utf8)
+            if ($null -eq $stateBefore) { Remove-Item Env:CHROMA_STATE_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_STATE_PATH = $stateBefore }
+        }
+    }
+
+    It 'keeps an imported theme when the library parent cannot be written' {
+        if ($env:OS -eq 'Windows_NT') { return }
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        if (-not (Test-Path -LiteralPath $library)) { New-Item -ItemType Directory -Path $library | Out-Null }
+        $importSource = Join-Path $script:Repo 'themes/ember/ember.tctheme.json'
+        Import-ChromaTheme -Path $importSource -Confirm:$false | Out-Null
+        $slugDir = Join-Path $library 'ember'
+        $themeFile = Join-Path $slugDir 'ember.tctheme.json'
+        $before = (Get-FileHash -LiteralPath $themeFile -Algorithm SHA256).Hash
+        & chmod 755 $slugDir
+        & chmod 555 $library
+        $caught = $null
+        try { Import-ChromaTheme -Path $importSource -Force -Confirm:$false }
+        catch { $caught = $_ }
+        & chmod 755 $library
+        $caught | Should -Not -BeNullOrEmpty
+        [string]$caught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+        [string]$caught.Exception.Message | Should -Match 'No changes were written\.'
+        Test-Path -LiteralPath $themeFile | Should -BeTrue
+        (Get-FileHash -LiteralPath $themeFile -Algorithm SHA256).Hash | Should -Be $before
+        $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
+        $applied.ok | Should -BeTrue
+    }
+
+    It 'imports the shipped harbor-night example as a number' {
+        $number = InModuleScope Chroma { ConvertTo-ChromaJsonText 0.2 }
+        $number | Should -Be '0.2'
+        $source = Join-Path $script:Repo 'examples/harbor-night.tctheme.json'
+        $imported = chroma import $source -Json | ConvertFrom-Json
+        $imported.ok | Should -BeTrue
+        $imported.code | Should -Be 0
+        $dest = Join-Path (Join-Path (Join-Path $env:CHROMA_HOME 'themes') 'harbor-night') 'harbor-night.tctheme.json'
+        $asset = Join-Path (Join-Path (Join-Path $env:CHROMA_HOME 'themes') 'harbor-night') (Join-Path 'assets' 'harbor-glow.png')
+        Test-Path -LiteralPath $asset | Should -BeTrue
+        $text = [System.IO.File]::ReadAllText($dest)
+        $text | Should -Match '"backgroundImageOpacity": 0\.2'
+        $text | Should -Not -Match '"backgroundImageOpacity": "0\.2"'
+        $validated = chroma validate $dest -Json | ConvertFrom-Json
+        $validated.ok | Should -BeTrue
+        $validated.valid | Should -BeTrue
+        $listed = chroma list -Json | ConvertFrom-Json
+        $harbor = @($listed.themes | Where-Object { [string]$_.slug -ceq 'harbor-night' -and [string]$_.source -ceq 'installed' })
+        @($harbor).Count | Should -Be 1
+        [string]$harbor[0].path | Should -Be $dest
+        $applied = chroma apply harbor-night -NoWindowTheme -Json | ConvertFrom-Json
+        $applied.ok | Should -BeTrue
+    }
+
+    It 'keeps the new theme when the old copy cannot be deleted' {
+        if ($env:OS -eq 'Windows_NT') { return }
+        $source = Join-Path $script:Repo 'examples/harbor-night.tctheme.json'
+        chroma import $source -Json | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $slugDir = Join-Path $library 'harbor-night'
+        $locked = Join-Path $slugDir 'locked'
+        New-Item -ItemType Directory -Path $locked | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $locked 'keep.txt'), 'keep')
+        & chmod 555 $locked
+        try {
+            $warnings = @()
+            $result = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json -WarningVariable warnings | ConvertFrom-Json
+            $result.ok | Should -BeTrue
+            $result.code | Should -Be 0
+            $LASTEXITCODE | Should -Be 0
+            $asset = Join-Path $slugDir (Join-Path 'assets' 'harbor-glow.png')
+            Test-Path -LiteralPath $asset | Should -BeTrue
+            $themeText = [System.IO.File]::ReadAllText((Join-Path $slugDir 'harbor-night.tctheme.json'))
+            $themeText | Should -Match '"backgroundImageOpacity": 0\.2'
+            $warningText = @($warnings) -join "`n"
+            $warningText | Should -Match "Imported harbor-night, but couldn't delete the old copy in '"
+            $warningText | Should -Match 'You can delete that folder\.'
+            $warningText | Should -Not -Match 'No changes were written'
+            $match = [regex]::Match($warningText, "couldn't delete the old copy in '([^']+)'")
+            $match.Success | Should -BeTrue
+            Test-Path -LiteralPath $match.Groups[1].Value | Should -BeTrue
+            $match.Groups[1].Value | Should -Match '\.harbor-night\.aside-'
+            (@($result.warnings) -join "`n") | Should -Be $warningText
+        }
+        finally {
+            if (Test-Path -LiteralPath $library) {
+                foreach ($asideDir in @(Get-ChildItem -LiteralPath $library -Force -Directory -ErrorAction SilentlyContinue)) {
+                    & chmod -R u+w $asideDir.FullName
+                }
+            }
+        }
+    }
+
+    It 'reports a failed swap when the old theme cannot be restored' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        chroma import $source -Json | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $slugDir = Join-Path $library 'moss'
+        $themeFile = Join-Path $slugDir 'moss.tctheme.json'
+        $before = (Get-FileHash -LiteralPath $themeFile -Algorithm SHA256).Hash
+        InModuleScope Chroma {
+            $script:ChromaSavedImportMove = ${function:Move-ChromaImportDirectory}
+            $script:ChromaImportMoveCount = 0
+            ${function:Move-ChromaImportDirectory} = {
+                param($Path, $Destination)
+                $script:ChromaImportMoveCount++
+                if ($script:ChromaImportMoveCount -eq 1) {
+                    [System.IO.Directory]::Move($Path, $Destination)
+                    return
+                }
+                throw (New-Object System.IO.IOException 'rename blocked')
+            }
+        }
+        $caught = $null
+        try { Import-ChromaTheme -Path $source -Force -Confirm:$false }
+        catch { $caught = $_ }
+        finally {
+            InModuleScope Chroma {
+                ${function:Move-ChromaImportDirectory} = $script:ChromaSavedImportMove
+                $script:ChromaImportMoveCount = 0
+            }
+        }
+        $caught | Should -Not -BeNullOrEmpty
+        [string]$caught.Exception.Message | Should -Match "Couldn't replace theme 'moss' or put the old copy back\."
+        [string]$caught.Exception.Message | Should -Not -Match '^chroma:'
+        [string]$caught.Exception.Message | Should -Match 'To get it back, rename that folder to ''moss''\.'
+        [string]$caught.Exception.Message | Should -Not -Match 'No changes were written'
+        $LASTEXITCODE | Should -Be 3
+        Test-Path -LiteralPath $slugDir | Should -BeFalse
+        $aside = @(Get-ChildItem -LiteralPath $library -Force -Directory | Where-Object { $_.Name -like '.moss.aside-*' })
+        @($aside).Count | Should -Be 1
+        $oldFile = Join-Path $aside[0].FullName 'moss.tctheme.json'
+        Test-Path -LiteralPath $oldFile | Should -BeTrue
+        (Get-FileHash -LiteralPath $oldFile -Algorithm SHA256).Hash | Should -Be $before
+        [string]$caught.Exception.Message | Should -Match ([regex]::Escape($aside[0].FullName))
+    }
+
+    It 'says access was denied for an import exception that does not say denied' {
+        $source = Join-Path $script:Repo 'themes/linen/linen.tctheme.json'
+        InModuleScope Chroma {
+            $script:ChromaSavedWriteUtf8 = ${function:Write-ChromaUtf8File}
+            ${function:Write-ChromaUtf8File} = {
+                throw (New-Object System.UnauthorizedAccessException 'blocked')
+            }
+        }
+        try {
+            $caught = $null
+            try { Import-ChromaTheme -Path $source -Confirm:$false }
+            catch { $caught = $_ }
+            $caught | Should -Not -BeNullOrEmpty
+            [string]$caught.Exception.Message | Should -Match 'access was denied'
+            [string]$caught.Exception.Message | Should -Match 'No changes were written'
+            [string]$caught.Exception.Message | Should -Not -Match 'blocked'
+            [string]$caught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+            $LASTEXITCODE | Should -Be 3
+        }
+        finally {
+            InModuleScope Chroma { ${function:Write-ChromaUtf8File} = $script:ChromaSavedWriteUtf8 }
+        }
+    }
+
+    It 'refuses an import stage path that already exists' {
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        if (-not (Test-Path -LiteralPath $library)) { New-Item -ItemType Directory -Path $library | Out-Null }
+        $occupied = Join-Path $library '.stage-occupied'
+        New-Item -ItemType Directory -Path $occupied | Out-Null
+        $caught = $null
+        try {
+            InModuleScope Chroma -Parameters @{ Path = $occupied } {
+                param($Path)
+                Assert-ChromaImportStageClear -Path $Path -Slug 'stage-occupied'
+            }
+        }
+        catch { $caught = $_ }
+        $caught | Should -Not -BeNullOrEmpty
+        [string]$caught.Exception.Message | Should -Match 'already exists'
+        [string]$caught.Exception.Message | Should -Match 'No changes were written'
+        [string]$caught.Exception.Message | Should -Match ([regex]::Escape($occupied))
+        [string]$caught.CategoryInfo.Category | Should -Be 'InvalidArgument'
+        # A dangling link has no target, and Exists would report it missing.
+        # GetAttributes still sees the link, so the stage stays refused.
+        $link = Join-Path $library '.stage-dangling'
+        $linked = $false
+        try {
+            New-Item -ItemType SymbolicLink -Path $link -Target (Join-Path $library 'missing-stage-target') -ErrorAction Stop | Out-Null
+            $probe = Get-Item -LiteralPath $link -Force
+            $linked = [bool]($probe.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not [string]::IsNullOrWhiteSpace([string]$probe.LinkType)
+        }
+        catch { $linked = $false }
+        if (-not $linked) { return }
+        $linkCaught = $null
+        try {
+            InModuleScope Chroma -Parameters @{ Path = $link } {
+                param($Path)
+                Assert-ChromaImportStageClear -Path $Path -Slug 'stage-dangling'
+            }
+        }
+        catch { $linkCaught = $_ }
+        $linkCaught | Should -Not -BeNullOrEmpty
+        [string]$linkCaught.Exception.Message | Should -Match 'already exists'
+        [string]$linkCaught.Exception.Message | Should -Match ([regex]::Escape($link))
+    }
+
+    It 'leaves a pre-existing import stage file byte for byte' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        if (-not [System.IO.Directory]::Exists($library)) { [System.IO.Directory]::CreateDirectory($library) | Out-Null }
+        $token = 'fixedstage'
+        $stage = Join-Path $library ('.moss.staging-' + $token)
+        $payload = [System.Text.Encoding]::UTF8.GetBytes('pre-existing stage')
+        [System.IO.File]::WriteAllBytes($stage, $payload)
+        $before = (Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash
+        InModuleScope Chroma -Parameters @{ Token = $token } {
+            param($Token)
+            $script:ChromaImportNameToken = $Token
+        }
+        try {
+            $caught = $null
+            try { Import-ChromaTheme -Path $source -Confirm:$false }
+            catch { $caught = $_ }
+            $caught | Should -Not -BeNullOrEmpty
+            [string]$caught.CategoryInfo.Category | Should -Be 'InvalidArgument'
+            [string]$caught.Exception.Message | Should -Match 'already exists'
+            [string]$caught.Exception.Message | Should -Match 'No changes were written'
+            [string]$caught.Exception.Message | Should -Not -Match '^chroma:'
+            [string]$caught.Exception.Message | Should -Match ([regex]::Escape($stage))
+            $LASTEXITCODE | Should -Be 3
+            [System.IO.File]::Exists($stage) | Should -BeTrue
+            (Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash | Should -Be $before
+            Test-Path -LiteralPath (Join-Path $library 'moss') | Should -BeFalse
+        }
+        finally {
+            InModuleScope Chroma { $script:ChromaImportNameToken = '' }
+        }
+    }
+
+    It 'leaves a pre-existing aside path byte for byte' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        Import-ChromaTheme -Path $source -Confirm:$false | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $themeFile = Join-Path (Join-Path $library 'moss') 'moss.tctheme.json'
+        $beforeTheme = (Get-FileHash -LiteralPath $themeFile -Algorithm SHA256).Hash
+        $token = 'fixedaside'
+        $aside = Join-Path $library ('.moss.aside-' + $token)
+        $stage = Join-Path $library ('.moss.staging-' + $token)
+        $payload = [System.Text.Encoding]::UTF8.GetBytes('pre-existing aside')
+        [System.IO.File]::WriteAllBytes($aside, $payload)
+        $beforeAside = (Get-FileHash -LiteralPath $aside -Algorithm SHA256).Hash
+        InModuleScope Chroma -Parameters @{ Token = $token } {
+            param($Token)
+            $script:ChromaImportNameToken = $Token
+        }
+        try {
+            $caught = $null
+            try { Import-ChromaTheme -Path $source -Force -Confirm:$false }
+            catch { $caught = $_ }
+            $caught | Should -Not -BeNullOrEmpty
+            $LASTEXITCODE | Should -Be 3
+            [string]$caught.Exception.Message | Should -Match 'No changes were written'
+            [string]$caught.Exception.Message | Should -Not -Match "Couldn't replace theme"
+            [string]$caught.Exception.Message | Should -Not -Match '^chroma:'
+            (Get-FileHash -LiteralPath $themeFile -Algorithm SHA256).Hash | Should -Be $beforeTheme
+            [System.IO.File]::Exists($aside) | Should -BeTrue
+            (Get-FileHash -LiteralPath $aside -Algorithm SHA256).Hash | Should -Be $beforeAside
+            [System.IO.Directory]::Exists($stage) | Should -BeFalse
+            $left = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                    [System.IO.Path]::GetFileName($_) -like '.moss.staging-*' -or [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+                })
+            @($left).Count | Should -Be 0
+        }
+        finally {
+            InModuleScope Chroma { $script:ChromaImportNameToken = '' }
+        }
+    }
+
+    function script:Assert-ChromaWildcardLibraryImport {
+        param(
+            [Parameter(Mandatory = $true)][string]$HomeName,
+            [Parameter(Mandatory = $true)][string[]]$Siblings,
+            [Parameter(Mandatory = $true)][string]$LocationName
+        )
+        foreach ($part in @($HomeName) + @($Siblings)) {
+            if ($env:OS -eq 'Windows_NT' -and ($part.Contains('*') -or $part.Contains('?'))) { return }
+        }
+        $savedHome = $env:CHROMA_HOME
+        $savedLocation = Get-Location
+        $base = Join-Path $script:Lab ('wild-' + $LocationName)
+        $elsewhere = Join-Path $script:Lab ('cwd-' + $LocationName)
+        try {
+            if ([System.IO.Directory]::Exists($base)) { [System.IO.Directory]::Delete($base, $true) }
+            $themeHome = Join-Path $base $HomeName
+            $library = Join-Path $themeHome 'themes'
+            [System.IO.Directory]::CreateDirectory($library) | Out-Null
+            foreach ($sibling in @($Siblings)) {
+                [System.IO.Directory]::CreateDirectory((Join-Path (Join-Path $base $sibling) 'themes')) | Out-Null
+            }
+            [System.IO.Directory]::CreateDirectory($elsewhere) | Out-Null
+            $env:CHROMA_HOME = $themeHome
+            Set-Location -LiteralPath $elsewhere
+            $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+            $imported = chroma import $source -Json | ConvertFrom-Json
+            $importError = ''
+            if ($null -ne $imported) {
+                $errorProp = $imported.PSObject.Properties['error']
+                if ($errorProp) { $importError = [string]$errorProp.Value }
+            }
+            $imported.ok | Should -BeTrue -Because $importError
+            $imported.code | Should -Be 0
+            $dest = [System.IO.Path]::Combine($library, 'moss', 'moss.tctheme.json')
+            [System.IO.File]::Exists($dest) | Should -BeTrue
+            $validated = chroma validate $dest -Json | ConvertFrom-Json
+            $validated.ok | Should -BeTrue
+            $validated.valid | Should -BeTrue
+            $listed = chroma list -Json | ConvertFrom-Json
+            $installed = @($listed.themes | Where-Object { [string]$_.slug -ceq 'moss' -and [string]$_.source -ceq 'installed' })
+            @($installed).Count | Should -Be 1
+            [System.IO.Path]::GetFullPath([string]$installed[0].path) | Should -Be ([System.IO.Path]::GetFullPath($dest))
+            $applied = chroma apply moss -NoWindowTheme -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            $forced = chroma import $source -Force -Json | ConvertFrom-Json
+            $forcedError = ''
+            if ($null -ne $forced) {
+                $forcedProp = $forced.PSObject.Properties['error']
+                if ($forcedProp) { $forcedError = [string]$forcedProp.Value }
+            }
+            $forced.ok | Should -BeTrue -Because $forcedError
+            $forced.code | Should -Be 0
+            [System.IO.File]::Exists($dest) | Should -BeTrue
+            $names = @([System.IO.Directory]::GetDirectories($library) | ForEach-Object { [System.IO.Path]::GetFileName($_) })
+            @($names).Count | Should -Be 1
+            [string]$names[0] | Should -Be 'moss'
+            foreach ($sibling in @($Siblings)) {
+                $siblingThemes = Join-Path (Join-Path $base $sibling) 'themes'
+                @([System.IO.Directory]::GetFileSystemEntries($siblingThemes)).Count | Should -Be 0
+            }
+        }
+        finally {
+            Set-Location -LiteralPath $savedLocation.Path
+            $env:CHROMA_HOME = $savedHome
+            if ([System.IO.Directory]::Exists($base)) { [System.IO.Directory]::Delete($base, $true) }
+            if ([System.IO.Directory]::Exists($elsewhere)) { [System.IO.Directory]::Delete($elsewhere, $true) }
+        }
+    }
+
+    It 'imports into a library path that contains a star' {
+        Assert-ChromaWildcardLibraryImport -HomeName 'st*r' -Siblings @('star') -LocationName 'star'
+    }
+
+    It 'imports into a library path that contains a question mark' {
+        Assert-ChromaWildcardLibraryImport -HomeName 'q?z' -Siblings @('quz') -LocationName 'question'
+    }
+
+    It 'imports into a library path that contains a character class' {
+        Assert-ChromaWildcardLibraryImport -HomeName '[ab]' -Siblings @('a', 'b') -LocationName 'class'
+    }
+
+    It 'imports into a library path named Sam [Work]' {
+        Assert-ChromaWildcardLibraryImport -HomeName 'Sam [Work]' -Siblings @('Sam W') -LocationName 'work'
+    }
+
+    It 'imports into a library path with an unmatched bracket' {
+        Assert-ChromaWildcardLibraryImport -HomeName 'Sam [Work' -Siblings @('Sam W') -LocationName 'unmatched'
+    }
+
+    It 'removes a directory link inside the old copy and leaves its target' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        Import-ChromaTheme -Path $source -Confirm:$false | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $slugDir = Join-Path $library 'moss'
+        $target = Join-Path $script:Lab 'import-link-target'
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        [System.IO.Directory]::CreateDirectory($target) | Out-Null
+        $marker = Join-Path $target 'keep.txt'
+        $payload = [System.Text.Encoding]::UTF8.GetBytes('junction-target')
+        [System.IO.File]::WriteAllBytes($marker, $payload)
+        $before = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+        $link = Join-Path $slugDir 'linked'
+        $linked = $false
+        try {
+            if ($env:OS -eq 'Windows_NT') {
+                New-Item -ItemType Junction -Path $link -Target $target -ErrorAction Stop | Out-Null
+            }
+            else {
+                New-Item -ItemType SymbolicLink -Path $link -Target $target -ErrorAction Stop | Out-Null
+            }
+            $probe = Get-Item -LiteralPath $link -Force
+            $linked = [bool]($probe.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+        }
+        catch { $linked = $false }
+        if (-not $linked) {
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+            return
+        }
+        try {
+            $forced = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json | ConvertFrom-Json
+            $forced.ok | Should -BeTrue
+            [System.IO.File]::Exists($marker) | Should -BeTrue
+            (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash | Should -Be $before
+            Test-Path -LiteralPath $link | Should -BeFalse
+            $aside = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                    [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+                })
+            @($aside).Count | Should -Be 0
+        }
+        finally {
+            if (Test-Path -LiteralPath $link) {
+                try { [System.IO.Directory]::Delete($link, $false) } catch { }
+            }
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        }
+    }
+
+    It 'replaces a dangling link at the theme folder' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        if (-not (Test-Path -LiteralPath $library)) { New-Item -ItemType Directory -Path $library | Out-Null }
+        $sentinel = Join-Path $env:CHROMA_HOME 'sentinel.txt'
+        [System.IO.File]::WriteAllText($sentinel, 'outside-the-library')
+        $before = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+        $missing = Join-Path $script:Lab 'missing-moss-target'
+        if (Test-Path -LiteralPath $missing) { Remove-Item -LiteralPath $missing -Recurse -Force }
+        $link = Join-Path $library 'moss'
+        if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link -Recurse -Force }
+        $linked = $false
+        try {
+            New-Item -ItemType SymbolicLink -Path $link -Target $missing -ErrorAction Stop | Out-Null
+            $probe = Get-Item -LiteralPath $link -Force
+            $linked = [bool]($probe.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or -not [string]::IsNullOrWhiteSpace([string]$probe.LinkType)
+        }
+        catch { $linked = $false }
+        if (-not $linked) {
+            Set-ItResult -Skipped -Because 'this shell cannot create a symlink'
+            return
+        }
+        try {
+            $forced = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json | ConvertFrom-Json
+            $forced.ok | Should -BeTrue
+            $installed = Join-Path $library 'moss'
+            $themeFile = Join-Path $installed 'moss.tctheme.json'
+            Test-Path -LiteralPath $themeFile | Should -BeTrue
+            $installedAttributes = [System.IO.File]::GetAttributes($installed)
+            ($installedAttributes -band [System.IO.FileAttributes]::ReparsePoint) | Should -Be 0
+            ($installedAttributes -band [System.IO.FileAttributes]::Directory) | Should -Not -Be 0
+            $aside = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                    [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+                })
+            @($aside).Count | Should -Be 0
+            Test-Path -LiteralPath $missing | Should -BeFalse
+            (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash | Should -Be $before
+        }
+        finally {
+            if (Test-Path -LiteralPath $missing) { Remove-Item -LiteralPath $missing -Recurse -Force }
+        }
+    }
+
+    It 'removes a cloud-tagged aside and the files inside it' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        Import-ChromaTheme -Path $source -Confirm:$false | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $slugDir = Join-Path $library 'moss'
+        $held = Join-Path $script:Lab 'cloud-aside-held'
+        if (Test-Path -LiteralPath $held) { Remove-Item -LiteralPath $held -Recurse -Force }
+        [System.IO.Directory]::CreateDirectory($held) | Out-Null
+        $inside = Join-Path $held 'inside.txt'
+        [System.IO.File]::WriteAllText($inside, 'cloud-body')
+        if (Test-Path -LiteralPath $slugDir) { Remove-Item -LiteralPath $slugDir -Recurse -Force }
+        $linked = $false
+        try {
+            if ($env:OS -eq 'Windows_NT') {
+                New-Item -ItemType Junction -Path $slugDir -Target $held -ErrorAction Stop | Out-Null
+            }
+            else {
+                New-Item -ItemType SymbolicLink -Path $slugDir -Target $held -ErrorAction Stop | Out-Null
+            }
+            $probe = Get-Item -LiteralPath $slugDir -Force
+            $linked = [bool]($probe.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+        }
+        catch { $linked = $false }
+        if (-not $linked) {
+            if (Test-Path -LiteralPath $held) { Remove-Item -LiteralPath $held -Recurse -Force }
+            return
+        }
+        InModuleScope Chroma {
+            $script:ChromaSavedReparseTag = ${function:Get-ChromaReparseTag}
+            ${function:Get-ChromaReparseTag} = {
+                param($Path)
+                return [uint32]'0x9000001A'
+            }
+        }
+        try {
+            $forced = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json | ConvertFrom-Json
+            $forced.ok | Should -BeTrue
+            [System.IO.File]::Exists($inside) | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $library 'moss/moss.tctheme.json') | Should -BeTrue
+            $aside = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                    [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+                })
+            @($aside).Count | Should -Be 0
+        }
+        finally {
+            InModuleScope Chroma { ${function:Get-ChromaReparseTag} = $script:ChromaSavedReparseTag }
+            if (Test-Path -LiteralPath $slugDir) {
+                $left = Get-Item -LiteralPath $slugDir -Force -ErrorAction SilentlyContinue
+                if ($left -and (($left.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                    try { [System.IO.Directory]::Delete($slugDir, $false) } catch { }
+                }
+            }
+            if (Test-Path -LiteralPath $held) { Remove-Item -LiteralPath $held -Recurse -Force }
+        }
+    }
+
+    It 'deletes a read-only file in the old copy and the stage' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        Import-ChromaTheme -Path $source -Confirm:$false | Out-Null
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        $oldFile = Join-Path (Join-Path $library 'moss') 'old-readonly.txt'
+        [System.IO.File]::WriteAllText($oldFile, 'old')
+        $oldAttrs = [System.IO.File]::GetAttributes($oldFile)
+        [System.IO.File]::SetAttributes($oldFile, ($oldAttrs -bor [System.IO.FileAttributes]::ReadOnly))
+        $stage = Join-Path $library '.moss.staging-readonly'
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+        [System.IO.Directory]::CreateDirectory($stage) | Out-Null
+        $stageFile = Join-Path $stage 'staged-readonly.txt'
+        [System.IO.File]::WriteAllText($stageFile, 'staged')
+        $stageAttrs = [System.IO.File]::GetAttributes($stageFile)
+        [System.IO.File]::SetAttributes($stageFile, ($stageAttrs -bor [System.IO.FileAttributes]::ReadOnly))
+        InModuleScope Chroma -Parameters @{ Stage = $stage } {
+            param($Stage)
+            Remove-ChromaImportDirectory -Path $Stage
+        }
+        [System.IO.Directory]::Exists($stage) | Should -BeFalse
+        [System.IO.File]::Exists($stageFile) | Should -BeFalse
+        $forced = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json | ConvertFrom-Json
+        $forced.ok | Should -BeTrue
+        [System.IO.File]::Exists($oldFile) | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $library 'moss/moss.tctheme.json') | Should -BeTrue
+        $aside = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+            })
+        @($aside).Count | Should -Be 0
+    }
+
+    It 'ignores a stale import staging folder' {
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        if (-not (Test-Path -LiteralPath $library)) { New-Item -ItemType Directory -Path $library | Out-Null }
+        $stale = Join-Path $library '.ghost.staging-stale'
+        if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Recurse -Force }
+        New-Item -ItemType Directory -Path $stale | Out-Null
+        $ghost = Join-Path $stale 'ghost.tctheme.json'
+        $emberText = [System.IO.File]::ReadAllText((Join-Path $script:Repo 'themes/ember/ember.tctheme.json'))
+        $ghostText = $emberText.Replace('"slug": "ember"', '"slug": "ghost"').Replace('"name": "Ember"', '"name": "Ghost"')
+        [System.IO.File]::WriteAllText($ghost, $ghostText, $script:Utf8)
+        $listed = chroma list -Json | ConvertFrom-Json
+        @($listed.themes | ForEach-Object { $_.slug }) | Should -Not -Contain 'ghost'
+        $importSource = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        $imported = Import-ChromaTheme -Path $importSource -Confirm:$false -Json | ConvertFrom-Json
+        $imported.ok | Should -BeTrue
+        $imported.slug | Should -Be 'moss'
+        Test-Path -LiteralPath (Join-Path $library 'moss/moss.tctheme.json') | Should -BeTrue
+    }
+
+    It 'names the source edition in a copied Gallery update line' {
+        $root = Join-Path $script:Lab 'copied-edition'
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $marker = Join-Path $root '.chroma-copied-from.json'
+        [System.IO.File]::WriteAllText($marker, '{"edition":"Desktop","kind":"psresourceget"}' + "`n", $utf8)
+        $line = InModuleScope Chroma -Parameters @{ Root = $root } {
+            param($Root)
+            $saved = $script:ChromaModuleRoot
+            try {
+                $script:ChromaModuleRoot = $Root
+                return (Get-ChromaInstallUpdateLine)
+            }
+            finally { $script:ChromaModuleRoot = $saved }
+        }
+        $line | Should -Be 'To update, open Windows PowerShell 5.1 and run Update-PSResource Chroma, then chroma install.'
+        [System.IO.File]::WriteAllText($marker, '{"edition":"Desktop","kind":"gallery"}' + "`n", $utf8)
+        $either = InModuleScope Chroma -Parameters @{ Root = $root } {
+            param($Root)
+            $saved = $script:ChromaModuleRoot
+            try {
+                $script:ChromaModuleRoot = $Root
+                return (Get-ChromaInstallUpdateLine)
+            }
+            finally { $script:ChromaModuleRoot = $saved }
+        }
+        $either | Should -Be 'To update, open Windows PowerShell 5.1 and run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module, then chroma install.'
+    }
+
+    It 'reports an unreadable library theme as access denied' {
+        if ($env:OS -eq 'Windows_NT') { return }
+        $empty = Join-Path $script:Lab 'empty-catalog'
+        if (Test-Path -LiteralPath $empty) { Remove-Item -LiteralPath $empty -Recurse -Force }
+        New-Item -ItemType Directory -Path $empty | Out-Null
+        $savedThemes = $env:CHROMA_THEMES_PATH
+        $savedExamples = $env:CHROMA_EXAMPLES_PATH
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        if (-not (Test-Path -LiteralPath $library)) { New-Item -ItemType Directory -Path $library | Out-Null }
+        $emberText = [System.IO.File]::ReadAllText((Join-Path $script:Repo 'themes/ember/ember.tctheme.json'))
+        $tide = Join-Path $script:Lab 'tide-copy.tctheme.json'
+        $kept = Join-Path $script:Lab 'kept-copy.tctheme.json'
+        [System.IO.File]::WriteAllText($tide, ($emberText.Replace('"slug": "ember"', '"slug": "tide-lock"').Replace('"name": "Ember"', '"name": "Tide Lock"')), $script:Utf8)
+        [System.IO.File]::WriteAllText($kept, ($emberText.Replace('"slug": "ember"', '"slug": "kept-theme"').Replace('"name": "Ember"', '"name": "Kept Theme"')), $script:Utf8)
+        try {
+            $env:CHROMA_THEMES_PATH = $empty
+            $env:CHROMA_EXAMPLES_PATH = $empty
+            Import-ChromaTheme -Path $tide -Confirm:$false | Out-Null
+            Import-ChromaTheme -Path $kept -Confirm:$false | Out-Null
+            $tideFile = Join-Path $library 'tide-lock/tide-lock.tctheme.json'
+            & chmod 000 $tideFile
+            $warnings = @()
+            $listed = chroma list -Json -WarningVariable warnings 3>$null | ConvertFrom-Json
+            @($listed.themes | ForEach-Object { $_.slug }) | Should -Contain 'kept-theme'
+            @($listed.themes | ForEach-Object { $_.slug }) | Should -Not -Contain 'tide-lock'
+            @($listed.warnings) | Should -Contain ("Skipped theme file '" + $tideFile + "' because access was denied.")
+            (@($warnings) -join "`n") | Should -Match ([regex]::Escape("Skipped theme file '" + $tideFile + "' because access was denied."))
+            $previewErr = $null
+            chroma preview tide-lock -ErrorAction SilentlyContinue -ErrorVariable previewErr | Out-Null
+            $LASTEXITCODE | Should -Be 3
+            @($previewErr | ForEach-Object { [string]$_ }) -join "`n" | Should -Match "Can't read theme 'tide-lock' because access was denied\."
+            [string]$previewErr[0].CategoryInfo.Category | Should -Be 'PermissionDenied'
+            $applyErr = $null
+            chroma apply tide-lock -NoWindowTheme -ErrorAction SilentlyContinue -ErrorVariable applyErr | Out-Null
+            $LASTEXITCODE | Should -Be 3
+            @($applyErr | ForEach-Object { [string]$_ }) -join "`n" | Should -Match "Can't read theme 'tide-lock' because access was denied\."
+            [string]$applyErr[0].CategoryInfo.Category | Should -Be 'PermissionDenied'
+            & chmod 644 $tideFile
+            $tideDir = Join-Path $library 'tide-lock'
+            & chmod 000 $tideDir
+            $folderWarnings = @()
+            $folderList = chroma list -Json -WarningVariable folderWarnings 3>$null | ConvertFrom-Json
+            @($folderList.themes | ForEach-Object { $_.slug }) | Should -Contain 'kept-theme'
+            @($folderList.warnings) | Should -Contain ("Skipped theme folder '" + $tideDir + "' because access was denied.")
+            (@($folderWarnings) -join "`n") | Should -Match ([regex]::Escape("Skipped theme folder '" + $tideDir + "' because access was denied."))
+            $folderErr = $null
+            chroma preview tide-lock -ErrorAction SilentlyContinue -ErrorVariable folderErr | Out-Null
+            $LASTEXITCODE | Should -Be 3
+            [string]$folderErr[0].CategoryInfo.Category | Should -Be 'PermissionDenied'
+            & chmod 755 $tideDir
+        }
+        finally {
+            $tideDir = Join-Path $library 'tide-lock'
+            if (Test-Path -LiteralPath $tideDir) { & chmod -R u+rwx $tideDir }
+            if ($null -eq $savedThemes) { Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_THEMES_PATH = $savedThemes }
+            if ($null -eq $savedExamples) { Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_EXAMPLES_PATH = $savedExamples }
+        }
+    }
+
+    It 'uses PermissionDenied when uninstall cannot write a module or state folder' {
+        if ($env:OS -eq 'Windows_NT') { return }
+        $docs = Join-Path $script:Lab 'uninstall-ro-docs'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        $modules = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+        New-Item -ItemType Directory -Path $modules -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $modules 'Chroma.psd1'), "@{ ModuleVersion = '1.0.0' }`n", $script:Utf8)
+        & chmod 555 (Split-Path -Parent $modules)
+        $savedDocs = $env:CHROMA_DOCUMENTS
+        $env:CHROMA_DOCUMENTS = $docs
+        $moduleCaught = $null
+        try { Uninstall-ChromaModule -Confirm:$false }
+        catch { $moduleCaught = $_ }
+        & chmod -R u+rwx $docs
+        if ($null -ne $savedDocs) { $env:CHROMA_DOCUMENTS = $savedDocs }
+        else { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+        $moduleCaught | Should -Not -BeNullOrEmpty
+        [string]$moduleCaught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+        $stateDir = Join-Path $script:Lab 'uninstall-ro-state'
+        if (Test-Path -LiteralPath $stateDir) { Remove-Item -LiteralPath $stateDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $stateDir | Out-Null
+        $stateFile = Join-Path $stateDir 'state.json'
+        [System.IO.File]::WriteAllText($stateFile, "{`n}`n", $script:Utf8)
+        $savedState = $env:CHROMA_STATE_PATH
+        $env:CHROMA_STATE_PATH = $stateFile
+        & chmod 555 $stateDir
+        $stateCaught = $null
+        try { Uninstall-ChromaModule -Confirm:$false }
+        catch { $stateCaught = $_ }
+        & chmod 755 $stateDir
+        if ($null -eq $savedState) { Remove-Item Env:CHROMA_STATE_PATH -ErrorAction SilentlyContinue }
+        else { $env:CHROMA_STATE_PATH = $savedState }
+        $stateCaught | Should -Not -BeNullOrEmpty
+        [string]$stateCaught.CategoryInfo.Category | Should -Be 'PermissionDenied'
+    }
+
+    It 'uses ReadError when settings.json is a folder' {
+        $settingsBefore = $env:CHROMA_SETTINGS_PATH
+        $folder = Join-Path $script:Lab 'settings-folder'
+        if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $env:CHROMA_SETTINGS_PATH = $folder
+        $applyCaught = $null
+        try { Set-ChromaTheme -Slug ember -NoWindowTheme -Confirm:$false }
+        catch { $applyCaught = $_ }
+        $env:CHROMA_SETTINGS_PATH = $settingsBefore
+        $applyCaught | Should -Not -BeNullOrEmpty
+        [string]$applyCaught.CategoryInfo.Category | Should -Be 'ReadError'
+        $statePath = Join-Path $script:Lab 'folder-state.json'
+        $state = '{"activeSlug":"ember","files":[{"path":"' + ($folder.Replace('\', '\\')) + '","kind":"settings"}]}'
+        [System.IO.File]::WriteAllText($statePath, $state, $script:Utf8)
+        $savedState = $env:CHROMA_STATE_PATH
+        $env:CHROMA_STATE_PATH = $statePath
+        $uninstallCaught = $null
+        try { Uninstall-ChromaModule -Confirm:$false }
+        catch { $uninstallCaught = $_ }
+        if ($null -eq $savedState) { Remove-Item Env:CHROMA_STATE_PATH -ErrorAction SilentlyContinue }
+        else { $env:CHROMA_STATE_PATH = $savedState }
+        $uninstallCaught | Should -Not -BeNullOrEmpty
+        [string]$uninstallCaught.CategoryInfo.Category | Should -Be 'ReadError'
     }
 
     It 'keeps earlier errors when restore and apply are called directly' {
@@ -2299,6 +3654,78 @@ Write-Output 'ok'
             $left = @(Get-ChildItem -LiteralPath $backupRoot -Recurse -File)
         }
         @($left).Count | Should -Be 0
+    }
+
+    It 'reports a backup copy failure as a file-access error' {
+        $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $profileBefore = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $backupRoot = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupRoot) { Remove-Item -LiteralPath $backupRoot -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupRoot | Out-Null
+        $account = ''
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $backupRoot /deny "${account}:(WD,AD)" | Out-Null
+        }
+        else {
+            & chmod a-w $backupRoot
+        }
+        try {
+            $failed = chroma apply moss -NoWindowTheme -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            [string]$failed.error | Should -Match 'Could not write'
+            [string]$failed.error | Should -Match 'access was denied'
+            [string]$failed.error | Should -Match 'No changes were written'
+            [string]$failed.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
+            $LASTEXITCODE | Should -Be 3
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $before
+            (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be $profileBefore
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                & icacls.exe $backupRoot /remove:d "${account}" | Out-Null
+            }
+            else {
+                & chmod u+w $backupRoot
+            }
+        }
+    }
+
+    It 'reports a backup copy failure during uninstall as a file-access error' {
+        $applied = chroma apply moss -NoWindowTheme -Json | ConvertFrom-Json
+        $applied.ok | Should -BeTrue
+        $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $profileBefore = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $backupRoot = Join-Path $env:CHROMA_HOME 'backups'
+        $account = ''
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $backupRoot /deny "${account}:(WD,AD)" | Out-Null
+        }
+        else {
+            & chmod a-w $backupRoot
+        }
+        try {
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            [string]$failed.error | Should -Match 'Could not write'
+            [string]$failed.error | Should -Match 'access was denied'
+            [string]$failed.error | Should -Match 'No changes were written'
+            [string]$failed.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
+            $LASTEXITCODE | Should -Be 3
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $before
+            (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be $profileBefore
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                & icacls.exe $backupRoot /remove:d "${account}" | Out-Null
+            }
+            else {
+                & chmod u+w $backupRoot
+            }
+        }
     }
 
     It 'picks up an added nested asset in the same session' {
@@ -2889,7 +4316,7 @@ Describe 'chroma current' {
         $savedThemes = $env:CHROMA_THEMES_PATH
         $savedExamples = $env:CHROMA_EXAMPLES_PATH
         $plain = "linen (its theme file couldn't be read)"
-        $warning = "Skipped theme file '" + $themePath + "' because it couldn't be read."
+        $warning = "Skipped theme file '" + $themePath + "' because it isn't saved as UTF-8 without a BOM."
         $cases = @(
             @{
                 Name   = 'bom'
@@ -2913,6 +4340,14 @@ Describe 'chroma current' {
                     [System.IO.File]::WriteAllBytes($themePath, [byte[]]@(0x7B, 0xC3, 0x28, 0x7D))
                 }
                 Detail = 'not valid UTF-8'
+            },
+            @{
+                Name   = 'utf16-nobom'
+                Write  = {
+                    $utf16 = New-Object System.Text.UnicodeEncoding $false, $false
+                    [System.IO.File]::WriteAllBytes($themePath, $utf16.GetBytes($body))
+                }
+                Detail = 'UTF-8 without a BOM'
             }
         )
         try {
@@ -5067,7 +6502,7 @@ Describe 'user module install' {
 
     AfterAll {
         if ($null -ne $script:SavedModulePath) { $env:PSModulePath = $script:SavedModulePath }
-        Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue
+        if ($script:LabDocuments) { $env:CHROMA_DOCUMENTS = $script:LabDocuments }
         Remove-Item Env:CHROMA_INSTALL_FAULT -ErrorAction SilentlyContinue
         if ($script:InstallDocs -and (Test-Path -LiteralPath $script:InstallDocs)) {
             Remove-Item -LiteralPath $script:InstallDocs -Recurse -Force
@@ -5347,7 +6782,15 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
 $expectedSummary = 'Installed for ' + $writtenEdition + '. ' + $runningEdition + ' already has version 1.0.0 (running copy).'
 if ($blob.IndexOf($expectedSummary) -lt 0) { throw "missing install summary: $blob" }
 if ($blob -match 'Windows PowerShell 5.1 and PowerShell 7') { throw "summary named an edition that was not written: $blob" }
-if ($blob -notmatch 'git pull in your Terminus-Chroma folder') { throw "missing update line: $blob" }
+$markerPath = Join-Path (Split-Path -Parent $Manifest) '.chroma-copied-from.json'
+$markerKind = ''
+if (Test-Path -LiteralPath $markerPath) {
+    $markerKind = [string](Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json).kind
+}
+if ($markerKind -eq 'git') {
+    if ($blob -notmatch 'git pull in your Terminus-Chroma folder') { throw "missing update line: $blob" }
+}
+elseif ($blob -notmatch 'the same way you got this copy') { throw "missing same-way line: $blob" }
 if (-not (Test-Path -LiteralPath $theme)) { throw 'themes were removed from the running install' }
 exit 0
 '@ | Set-Content -LiteralPath $runner -Encoding utf8
@@ -5458,7 +6901,13 @@ exit 0
         $compared.Skipped | Should -Be $compared.Running
         $installedPath | Should -Not -Be $skippedPath
         $result.next | Should -Be 'Open a new tab, then run chroma list to pick a theme.'
-        $result.update | Should -Match 'git pull in your Terminus-Chroma folder'
+        $runningMarker = Get-Content -LiteralPath (Join-Path $versionDir '.chroma-copied-from.json') -Raw | ConvertFrom-Json
+        if ([string]$runningMarker.kind -eq 'git') {
+            $result.update | Should -Match 'git pull in your Terminus-Chroma folder'
+        }
+        else {
+            $result.update | Should -Match 'the same way you got this copy'
+        }
         Test-Path -LiteralPath $ember | Should -BeTrue
         (Get-FileHash -LiteralPath $ember -Algorithm SHA256).Hash | Should -Be $before
         @($result.installed).Count | Should -Be 1
@@ -5644,7 +7093,7 @@ exit 0
         $removed.ok | Should -BeTrue
         $removed.undone | Should -BeFalse
         @($removed.uninstalled).Count | Should -Be 2
-        (@($removed.messages) -join "`n") | Should -Be 'Chroma and its theme are gone. Your terminal is back to how it was.'
+        (@($removed.messages) -join "`n") | Should -Be "Chroma is uninstalled. Your terminal was already back to how it was, so its settings weren't changed."
         (Get-ChromaInstalledManifest $script:DesktopModules) | Should -BeNullOrEmpty
         Read-ChromaLabText $env:CHROMA_PROFILE_CORE | Should -Be $profileBefore
     }
@@ -5693,7 +7142,7 @@ exit 0
         $result.ok | Should -BeTrue
         $blob = @($result.messages) -join "`n"
         $blob | Should -Match 'This session still has Chroma loaded in memory\.'
-        $blob.TrimEnd() | Should -Match 'Chroma and its theme are gone\. Your terminal is back to how it was\.$'
+        $blob.TrimEnd() | Should -Match "Chroma is uninstalled\. Your terminal was already back to how it was, so its settings weren't changed\.$"
         Test-Path -LiteralPath $repoManifest | Should -BeTrue
     }
 
@@ -5778,20 +7227,25 @@ exit 0
         $undo = chroma undo -Json -WarningVariable undoWarnings | ConvertFrom-Json
         $undo.ok | Should -BeFalse
         $undo.code | Should -Be 3
-        $undo.error | Should -Match 'could not be parsed'
+        $undo.error | Should -Match "couldn't read it as JSON"
+        $undo.error | Should -Not -Match 'could not be parsed'
+        $undo.error | Should -Not -Match 'installed module was left in place'
         $undo.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
-        @($undoWarnings | Where-Object { "$_" -eq 'Left settings.json could not be parsed unchanged' }).Count | Should -Be 1
+        @($undo.warnings) | Should -Contain "Left settings.json unchanged because Chroma couldn't read it as JSON."
+        @($undoWarnings | Where-Object { "$_" -eq "Left settings.json unchanged because Chroma couldn't read it as JSON." }).Count | Should -Be 1
         $mixed = @(chroma uninstall -Json 3>&1)
         $uninstallWarnings = @($mixed | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
         $failed = (@($mixed | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] }) -join "`n") | ConvertFrom-Json
         $failed.ok | Should -BeFalse
         $failed.code | Should -Be 3
         $LASTEXITCODE | Should -Be 3
-        $failed.error | Should -Match 'could not be parsed'
+        $failed.error | Should -Match "couldn't read it as JSON"
+        $failed.error | Should -Not -Match 'could not be parsed'
         $failed.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
         $failed.error | Should -Match 'left in place'
+        @($failed.warnings) | Should -Contain "Left settings.json unchanged because Chroma couldn't read it as JSON."
         Assert-ChromaUninstallHasNoFinishLine $failed.error
-        @($uninstallWarnings | Where-Object { "$_" -eq 'Left settings.json could not be parsed unchanged' }).Count | Should -Be 1
+        @($uninstallWarnings | Where-Object { "$_" -eq "Left settings.json unchanged because Chroma couldn't read it as JSON." }).Count | Should -Be 1
         (@($uninstallWarnings) -join "`n") | Should -Not -Match 'Run chroma install first'
         [System.IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH) | Should -Be $bad
         [System.IO.File]::ReadAllText($env:CHROMA_STATE_PATH) | Should -Be $stateBefore
@@ -5920,7 +7374,7 @@ exit 0
         $kept.removedThemes | Should -BeFalse
         $kept.themesPath | Should -Be $library
         $lines = @($kept.messages)
-        $lines[$lines.Count - 2] | Should -Be 'Chroma and its theme are gone. Your terminal is back to how it was.'
+        $lines[$lines.Count - 2] | Should -Be "Chroma is uninstalled. Your terminal was already back to how it was, so its settings weren't changed."
         $lines[$lines.Count - 1] | Should -Be ('Your 2 imported themes are still in ' + $library + '. Reinstall anytime to use them, or run chroma uninstall -RemoveThemes to delete them too.')
         Test-Path -LiteralPath (Join-Path $library (Join-Path 'colors-only' 'colors-only.tctheme.json')) | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $library (Join-Path 'kept-two' 'kept-two.tctheme.json')) | Should -BeTrue
@@ -5949,7 +7403,7 @@ exit 0
         $removed.ok | Should -BeTrue
         $removed.keptThemes | Should -Be 0
         $removed.removedThemes | Should -BeTrue
-        (@($removed.messages) -join "`n") | Should -Be 'Chroma and its theme are gone. Your terminal is back to how it was.'
+        (@($removed.messages) -join "`n") | Should -Be "Chroma is uninstalled. Your terminal was already back to how it was, so its settings weren't changed."
         Test-Path -LiteralPath $library | Should -BeFalse
         Test-Path -LiteralPath $env:CHROMA_STATE_PATH | Should -BeFalse
     }
@@ -6697,7 +8151,7 @@ exit 0
         $cleaned.ok | Should -BeTrue
         $earlier = "A complete copy from an earlier uninstall is still at $stuck. Delete it, or rename it to $stuckVersion to use it again."
         $messages = @($cleaned.messages)
-        $goneAt = [array]::IndexOf($messages, 'Chroma and its theme are gone. Your terminal is back to how it was.')
+        $goneAt = [array]::IndexOf($messages, "Chroma is uninstalled. Your terminal was already back to how it was, so its settings weren't changed.")
         $earlierAt = [array]::IndexOf($messages, $earlier)
         $goneAt | Should -BeGreaterOrEqual 0
         $earlierAt | Should -BeGreaterThan $goneAt
@@ -6841,6 +8295,1053 @@ exit 0
         $import = "Import-Module -Name '" + $manifest.Replace("'", "''") + "' -Force; if (-not (Get-Command chroma -ErrorAction SilentlyContinue)) { exit 1 }; exit 0"
         & $script:InstallShell -NoProfile -Command $import
         $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'picks the update line from PSGetModuleInfo.xml' {
+        $fixture = Join-Path $script:Repo (Join-Path 'tests' (Join-Path 'fixtures' 'psgetmoduleinfo'))
+        $root = Join-Path $script:Lab 'update-hint'
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $lines = InModuleScope Chroma -Parameters @{ Root = $root; Fixture = $fixture } {
+            param($Root, $Fixture)
+            $saved = $script:ChromaModuleRoot
+            $found = New-Object System.Collections.Generic.List[string]
+            try {
+                $script:ChromaModuleRoot = $Root
+                $found.Add((Get-ChromaInstallUpdateLine))
+                Copy-Item -LiteralPath (Join-Path $Fixture 'psresourceget.xml') -Destination (Join-Path $Root 'PSGetModuleInfo.xml') -Force
+                $found.Add((Get-ChromaInstallUpdateLine))
+                Copy-Item -LiteralPath (Join-Path $Fixture 'powershellget2.xml') -Destination (Join-Path $Root 'PSGetModuleInfo.xml') -Force
+                $found.Add((Get-ChromaInstallUpdateLine))
+                $utf8 = New-Object System.Text.UTF8Encoding $false
+                [System.IO.File]::WriteAllText((Join-Path $Root 'PSGetModuleInfo.xml'), '<Objs><S>PowerShellGet 1.0.0.1</S></Objs>', $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                $big = Join-Path $Root 'PSGetModuleInfo.xml'
+                $payload = 'PSResourceGet ' + ('x' * 70000)
+                [System.IO.File]::WriteAllText($big, $payload, $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                $prefix = 'PSResourceGet.UtilClasses '
+                $exact = $prefix + ('y' * (65536 - $prefix.Length))
+                if ($exact.Length -ne 65536) { throw 'boundary length was not 65536' }
+                [System.IO.File]::WriteAllText($big, $exact, $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                $over = New-Object 'byte[]' 65537
+                for ($i = 0; $i -lt $prefix.Length; $i++) { $over[$i] = [byte][char]$prefix[$i] }
+                [System.IO.File]::WriteAllBytes($big, $over)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                Remove-Item -LiteralPath $big -Force
+                New-Item -ItemType Directory -Path $big | Out-Null
+                $found.Add((Get-ChromaInstallUpdateLine))
+                Remove-Item -LiteralPath $big -Recurse -Force
+                New-Item -ItemType Directory -Path (Join-Path $Root '.git') | Out-Null
+                $found.Add((Get-ChromaInstallUpdateLine))
+                $parentGit = Join-Path (Split-Path -Parent $Root) '.git'
+                $madeParent = $false
+                if (-not (Test-Path -LiteralPath $parentGit)) {
+                    New-Item -ItemType Directory -Path $parentGit | Out-Null
+                    $madeParent = $true
+                }
+                $found.Add((Get-ChromaInstallUpdateLine))
+                if ($madeParent) { Remove-Item -LiteralPath $parentGit -Recurse -Force }
+                $mini = Join-Path $Root 'mini-repo'
+                New-Item -ItemType Directory -Path (Join-Path $mini '.git') -Force | Out-Null
+                New-Item -ItemType Directory -Path (Join-Path $mini 'Chroma') -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $mini 'install.ps1'), "# install`n", $utf8)
+                $script:ChromaModuleRoot = Join-Path $mini 'Chroma'
+                $found.Add((Get-ChromaInstallUpdateLine))
+            }
+            finally {
+                $script:ChromaModuleRoot = $saved
+            }
+            return @($found.ToArray())
+        }
+        $lines[0] | Should -Be 'To update, get the latest Chroma the same way you got this copy, then run chroma install.'
+        $lines[1] | Should -Be 'To update, run Update-PSResource Chroma.'
+        $lines[2] | Should -Be 'To update, run Update-Module Chroma.'
+        $lines[3] | Should -Be 'To update, run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module.'
+        $lines[4] | Should -Be 'To update, run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module.'
+        $lines[5] | Should -Be 'To update, run Update-PSResource Chroma.'
+        $lines[6] | Should -Be 'To update, run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module.'
+        $lines[7] | Should -Be 'To update, run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module.'
+        $lines[8] | Should -Be 'To update, get the latest Chroma the same way you got this copy, then run chroma install.'
+        $lines[9] | Should -Be 'To update, get the latest Chroma the same way you got this copy, then run chroma install.'
+        $lines[10] | Should -Be 'To update, run git pull in your Terminus-Chroma folder, then .\install.ps1'
+    }
+
+    It 'does not read a linked or special PSGetModuleInfo.xml' {
+        $root = Join-Path $script:Lab 'update-hint-link'
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $small = Join-Path $root 'small.xml'
+        $large = Join-Path $root 'large.xml'
+        [System.IO.File]::WriteAllText($small, '<Objs>PSResourceGet</Objs>', $utf8)
+        [System.IO.File]::WriteAllText($large, ('PSResourceGet ' + ('x' * 70000)), $utf8)
+        $either = 'To update, run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module.'
+        $linked = InModuleScope Chroma -Parameters @{ Root = $root; Small = $small; Large = $large } {
+            param($Root, $Small, $Large)
+            $saved = $script:ChromaModuleRoot
+            $result = New-Object System.Collections.Generic.List[string]
+            $script:ChromaModuleRoot = $Root
+            try {
+                $smallLink = Join-Path $Root 'PSGetModuleInfo.xml'
+                try {
+                    New-Item -ItemType SymbolicLink -Path $smallLink -Target $Small -ErrorAction Stop | Out-Null
+                }
+                catch {
+                    return @('skip')
+                }
+                $result.Add((Get-ChromaInstallUpdateLine))
+                Remove-Item -LiteralPath $smallLink -Force
+                New-Item -ItemType SymbolicLink -Path $smallLink -Target $Large -ErrorAction Stop | Out-Null
+                $result.Add((Get-ChromaInstallUpdateLine))
+                Remove-Item -LiteralPath $smallLink -Force
+            }
+            finally {
+                $script:ChromaModuleRoot = $saved
+            }
+            return @($result.ToArray())
+        }
+        if ($linked.Count -eq 1 -and $linked[0] -eq 'skip') {
+            Set-ItResult -Skipped -Because 'this shell cannot create a symlink'
+            return
+        }
+        $linked[0] | Should -Be $either
+        $linked[1] | Should -Be $either
+        if ($env:OS -eq 'Windows_NT') { return }
+        $fifo = Join-Path $root 'PSGetModuleInfo.xml'
+        & mkfifo $fifo
+        $timed = InModuleScope Chroma -Parameters @{ Root = $root } {
+            param($Root)
+            $saved = $script:ChromaModuleRoot
+            $script:ChromaModuleRoot = $Root
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                $line = Get-ChromaInstallUpdateLine
+            }
+            finally {
+                $script:ChromaModuleRoot = $saved
+                $sw.Stop()
+            }
+            return @($line, [string]$sw.ElapsedMilliseconds)
+        }
+        $timed[0] | Should -Be $either
+        [int]$timed[1] | Should -BeLessThan 2000
+    }
+
+    It 'keeps settings backups unless -RemoveBackups is set' {
+        chroma install -Json | Out-Null
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        $backups = @(Get-ChildItem -LiteralPath $backupDir -File)
+        $backups.Count | Should -BeGreaterThan 0
+        $planned = chroma uninstall -RemoveBackups -WhatIf -Json | ConvertFrom-Json
+        $planned.whatIf | Should -BeTrue
+        $planText = @($planned.plan) -join "`n"
+        foreach ($backup in $backups) {
+            $planText | Should -Match ([regex]::Escape($backup.FullName))
+        }
+        @(Get-ChildItem -LiteralPath $backupDir -File).Count | Should -Be $backups.Count
+        $kept = chroma uninstall -Json | ConvertFrom-Json
+        $kept.ok | Should -BeTrue
+        (@($kept.messages) -join "`n") | Should -Match ([regex]::Escape("Kept Chroma's backups of settings.json and your PowerShell profiles in '" + $backupDir + "'. Delete that folder if you don't need them."))
+        @(Get-ChildItem -LiteralPath $backupDir -File).Count | Should -BeGreaterThan 0
+        chroma install -Json | Out-Null
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $again = @(Get-ChildItem -LiteralPath $backupDir -File)
+        $again.Count | Should -BeGreaterThan 0
+        $removed = chroma uninstall -RemoveBackups -Json | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        (@($removed.messages) -join "`n") | Should -Not -Match 'Kept Chroma''s backups'
+        (@($removed.messages) -join "`n") | Should -Match 'Deleted \d+ backups?\.'
+        $removed.removedBackups.count | Should -BeGreaterThan 0
+        @($removed.removedBackups.paths).Count | Should -Be $removed.removedBackups.count
+        @(Get-ChildItem -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue).Count | Should -BeGreaterThan 0
+        (@($removed.messages) -join "`n") | Should -Match "Kept the \d+ backups? this uninstall just made, in '"
+    }
+
+    It 'leaves non-backup files in place when -RemoveBackups is set' {
+        chroma install -Json | Out-Null
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        $stray = Join-Path $backupDir 'notes.txt'
+        [System.IO.File]::WriteAllText($stray, 'keep', $script:Utf8)
+        $planned = chroma uninstall -RemoveBackups -WhatIf -Json | ConvertFrom-Json
+        $planText = @($planned.plan) -join "`n"
+        $planText | Should -Not -Match 'notes\.txt'
+        $planText | Should -Match 'Delete backup'
+        $removed = chroma uninstall -RemoveBackups -Json | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        (@($removed.messages) -join "`n") | Should -Match 'Deleted \d+ backups?\.'
+        (@($removed.messages) -join "`n") | Should -Not -Match 'Kept Chroma''s backups'
+        Test-Path -LiteralPath $stray | Should -BeTrue
+        $left = @(Get-ChildItem -LiteralPath $backupDir -Force -File)
+        $left.Count | Should -BeGreaterThan 1
+        @($left | ForEach-Object { $_.Name }) | Should -Contain 'notes.txt'
+        (@($removed.messages) -join "`n") | Should -Match "Kept the \d+ backups? this uninstall just made, in '"
+    }
+
+    It 'prints only the empty count line when -RemoveBackups has nothing to delete' {
+        $removed = chroma uninstall -RemoveBackups -Json | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        @($removed.messages) | Should -Contain 'There were no backups to delete.'
+        (@($removed.messages) -join "`n") | Should -Not -Match 'Kept Chroma''s backups'
+        $removed.removedBackups.count | Should -Be 0
+        @($removed.removedBackups.paths).Count | Should -Be 0
+    }
+
+    It 'does not follow a linked backups folder when -RemoveBackups is set' {
+        chroma install -Json | Out-Null
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        $target = Join-Path $script:Lab 'backup-target'
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        Move-Item -LiteralPath $backupDir -Destination $target
+        try {
+            New-Item -ItemType SymbolicLink -Path $backupDir -Target $target -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Set-ItResult -Skipped -Because 'this shell cannot create a symlink'
+            return
+        }
+        $marker = Join-Path $target 'leave-me.txt'
+        [System.IO.File]::WriteAllText($marker, 'keep', $script:Utf8)
+        $before = @{}
+        foreach ($file in @(Get-ChildItem -LiteralPath $target -Force -File)) {
+            $before[$file.Name] = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($file.FullName))
+        }
+        $line = "Didn't delete the backups in '" + $backupDir + "', because that folder is a link to another location."
+        $plannedText = @(chroma uninstall -RemoveBackups -WhatIf)
+        $LASTEXITCODE | Should -Be 0
+        (@($plannedText) -join "`n") | Should -Match ([regex]::Escape($line))
+        (@($plannedText) -join "`n") | Should -Not -Match 'Delete backup'
+        $planned = chroma uninstall -RemoveBackups -WhatIf -Json | ConvertFrom-Json
+        $planned.whatIf | Should -BeTrue
+        $planned.code | Should -Be 0
+        (@($planned.plan) -join "`n") | Should -Not -Match 'Delete backup'
+        @($planned.warnings | ForEach-Object { [string]$_ }) | Should -Contain $line
+        $removed = chroma uninstall -RemoveBackups -Json | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        $removed.code | Should -Be 0
+        @($removed.warnings | ForEach-Object { [string]$_ }) | Should -Contain $line
+        @($removed.messages | ForEach-Object { [string]$_ }) | Should -Contain $line
+        (@($removed.messages) -join "`n") | Should -Not -Match 'Deleted '
+        (@($removed.messages) -join "`n") | Should -Not -Match 'chroma:'
+        foreach ($name in @($before.Keys)) {
+            $path = Join-Path $target $name
+            Test-Path -LiteralPath $path | Should -BeTrue
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($path)) | Should -Be $before[$name]
+        }
+    }
+
+    It 'keeps a linked backups folder on a plain uninstall' {
+        chroma install -Json | Out-Null
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        $target = Join-Path $script:Lab 'plain-backup-target'
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        Move-Item -LiteralPath $backupDir -Destination $target
+        try {
+            New-Item -ItemType SymbolicLink -Path $backupDir -Target $target -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Set-ItResult -Skipped -Because 'this shell cannot create a symlink'
+            return
+        }
+        $line = "Kept Chroma's backups of settings.json and your PowerShell profiles in '" + $backupDir + "', which is a link to another location."
+        $kept = chroma uninstall -Json | ConvertFrom-Json
+        $kept.ok | Should -BeTrue
+        @($kept.messages | ForEach-Object { [string]$_ }) | Should -Contain $line
+        Test-Path -LiteralPath (Join-Path $target 'leave-me.txt') | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $target -Force -File).Count | Should -BeGreaterThan 0
+    }
+
+    It 'names the Chroma home when that directory is the link' {
+        $real = Join-Path $script:Lab 'real-chroma-home'
+        $linked = Join-Path $script:Lab 'linked-chroma-home'
+        if (Test-Path -LiteralPath $real) { Remove-Item -LiteralPath $real -Recurse -Force }
+        New-Item -ItemType Directory -Path (Join-Path $real 'backups') -Force | Out-Null
+        $backup = Join-Path $real 'backups/20240101T000000000Z-keep.json'
+        [System.IO.File]::WriteAllText($backup, 'keep', $script:Utf8)
+        try {
+            New-Item -ItemType SymbolicLink -Path $linked -Target $real -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Set-ItResult -Skipped -Because 'this shell cannot create a symlink'
+            return
+        }
+        $savedHome = $env:CHROMA_HOME
+        try {
+            $env:CHROMA_HOME = $linked
+            $backups = Join-Path $linked 'backups'
+            $line = "Didn't delete the backups in '" + $backups + "', because '" + $linked + "' is a link to another location."
+            $removed = chroma uninstall -RemoveBackups -Json | ConvertFrom-Json
+            $removed.ok | Should -BeTrue
+            @($removed.warnings | ForEach-Object { [string]$_ }) | Should -Contain $line
+            @($removed.messages | ForEach-Object { [string]$_ }) | Should -Contain $line
+            Test-Path -LiteralPath $backup | Should -BeTrue
+        }
+        finally {
+            $env:CHROMA_HOME = $savedHome
+        }
+    }
+
+    It 'reads a hard-linked PSGetModuleInfo.xml as a regular file' {
+        $root = Join-Path $script:Lab 'hardlink-xml'
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $real = Join-Path $root 'source.xml'
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($real, '<Objs>PSResourceGet.UtilClasses</Objs>', $utf8)
+        $link = Join-Path $root 'PSGetModuleInfo.xml'
+        try {
+            New-Item -ItemType HardLink -Path $link -Target $real -ErrorAction Stop | Out-Null
+        }
+        catch {
+            Set-ItResult -Skipped -Because 'this shell cannot create a hard link'
+            return
+        }
+        $line = InModuleScope Chroma -Parameters @{ Root = $root } {
+            param($Root)
+            $saved = $script:ChromaModuleRoot
+            try {
+                $script:ChromaModuleRoot = $Root
+                $item = Get-Item -LiteralPath (Join-Path $Root 'PSGetModuleInfo.xml') -Force
+                if (Test-ChromaItemIsLink $item) { return 'linked' }
+                return (Get-ChromaInstallUpdateLine)
+            }
+            finally { $script:ChromaModuleRoot = $saved }
+        }
+        $line | Should -Be 'To update, run Update-PSResource Chroma.'
+    }
+
+    It 'reads a cloud reparse tag and refuses other reparse tags' {
+        $root = Join-Path $script:Lab 'reparse-tag'
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText((Join-Path $root 'PSGetModuleInfo.xml'), '<Objs>PSResourceGet.UtilClasses</Objs>', $utf8)
+        $file = Join-Path $root 'PSGetModuleInfo.xml'
+        $read = 'To update, run Update-PSResource Chroma.'
+        # A refused reparse point is not opened. The file is still present, so
+        # the hint is the two-tool line, the same as a symlink or a FIFO.
+        $either = 'To update, run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module.'
+        foreach ($case in @(
+                @{ Tag = [uint32]'0x9000001A'; Link = $false; Line = $read },
+                @{ Tag = [uint32]'0x9000101A'; Link = $false; Line = $read },
+                @{ Tag = [uint32]'0x9000F01A'; Link = $false; Line = $read },
+                @{ Tag = [uint32]'0xA000000C'; Link = $true; Line = $either },
+                @{ Tag = [uint32]'0xA0000003'; Link = $true; Line = $either },
+                @{ Tag = [uint32]'0x80000017'; Link = $true; Line = $either }
+            )) {
+            $seen = InModuleScope Chroma -Parameters @{ Root = $root; File = $file; Tag = [int64]$case.Tag } {
+                param($Root, $File, $Tag)
+                $saved = $script:ChromaModuleRoot
+                $script:ChromaReparseCase = [uint32]$Tag
+                Mock Get-ChromaReparseTag { return [uint32]$script:ChromaReparseCase }
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    $item = Get-Item -LiteralPath $File -Force
+                    return [pscustomobject]@{
+                        Link = [bool](Test-ChromaItemIsLink $item)
+                        Line = [string](Get-ChromaInstallUpdateLine)
+                    }
+                }
+                finally { $script:ChromaModuleRoot = $saved }
+            }
+            $seen.Link | Should -Be $case.Link
+            $seen.Line | Should -Be $case.Line
+        }
+    }
+
+    It 'does not copy Gallery metadata into the other edition' {
+        $source = Join-Path $script:Lab 'gallery-source'
+        if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Recurse -Force }
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination $source -Recurse
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $info = Join-Path $source 'PSGetModuleInfo.xml'
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/psresourceget.xml') -Destination $info
+        $scriptInfos = Join-Path $source 'InstalledScriptInfos'
+        New-Item -ItemType Directory -Path $scriptInfos | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $scriptInfos 'Chroma.xml'), '<script/>', $utf8)
+        $docs = Join-Path $script:Lab 'gallery-copy-docs'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        New-Item -ItemType Directory -Path $docs | Out-Null
+        $saved = $env:CHROMA_DOCUMENTS
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            Install-ChromaModule -SourceRoot $source -Json | Out-Null
+            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+            Test-Path -LiteralPath (Join-Path $desktop 'PSGetModuleInfo.xml') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $desktop 'InstalledScriptInfos') | Should -BeFalse
+            $markerPath = Join-Path $desktop '.chroma-copied-from.json'
+            Test-Path -LiteralPath $markerPath | Should -BeTrue
+            $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+            $marker.kind | Should -Be 'psresourceget'
+            $hint = InModuleScope Chroma -Parameters @{ Root = $desktop } {
+                param($Root)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    return (Get-ChromaInstallUpdateLine)
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            $hint | Should -Be 'To update, open PowerShell 7 and run Update-PSResource Chroma, then chroma install.'
+            $sourceHint = InModuleScope Chroma -Parameters @{ Root = $source } {
+                param($Root)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    return (Get-ChromaInstallUpdateLine)
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            $sourceHint | Should -Be 'To update, run Update-PSResource Chroma.'
+        }
+        finally {
+            if ($null -eq $saved) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $saved }
+        }
+    }
+
+    It 'keeps a running PSResourceGet copy on the Update-PSResource line' {
+        $running = Join-Path $script:Lab 'switch-psr-running'
+        $docs = Join-Path $script:Lab 'switch-psr-docs'
+        if (Test-Path -LiteralPath $running) { Remove-Item -LiteralPath $running -Recurse -Force }
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination $running -Recurse
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/psresourceget.xml') -Destination (Join-Path $running 'PSGetModuleInfo.xml')
+        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $core) -Force | Out-Null
+        Copy-Item -LiteralPath $running -Destination $core -Recurse
+        $saved = $env:CHROMA_DOCUMENTS
+        try {
+            $result = InModuleScope Chroma -Parameters @{ Root = $core; Docs = $docs; Content = $script:Repo } {
+                param($Root, $Docs, $Content)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    $env:CHROMA_DOCUMENTS = $Docs
+                    return (Install-ChromaModule -SourceRoot $Root -ContentRoot $Content -Json | ConvertFrom-Json)
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            $result.ok | Should -BeTrue
+            $blob = @($result.messages) -join "`n"
+            $blob | Should -Match 'PowerShell 7 already has version 1\.0\.0 \(running copy\)\.'
+            $blob | Should -Match 'To update, run Update-PSResource Chroma\.'
+            $blob | Should -Not -Match 'Left PowerShell 7'
+            $result.update | Should -Be 'To update, run Update-PSResource Chroma.'
+            $result.PSObject.Properties.Name | Should -Not -Contain 'warnings'
+            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+            $marker = Get-Content -LiteralPath (Join-Path $desktop '.chroma-copied-from.json') -Raw | ConvertFrom-Json
+            $marker.kind | Should -Be 'psresourceget'
+            $copyLine = InModuleScope Chroma -Parameters @{ Root = $desktop } {
+                param($Root)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    return (Get-ChromaInstallUpdateLine)
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            $copyLine | Should -Be 'To update, open PowerShell 7 and run Update-PSResource Chroma, then chroma install.'
+        }
+        finally {
+            if ($null -eq $saved) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $saved }
+        }
+    }
+
+    It 'keeps a running PowerShellGet copy on the Update-Module line' {
+        $running = Join-Path $script:Lab 'switch-psget2-running'
+        $docs = Join-Path $script:Lab 'switch-psget2-docs'
+        if (Test-Path -LiteralPath $running) { Remove-Item -LiteralPath $running -Recurse -Force }
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination $running -Recurse
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/powershellget2.xml') -Destination (Join-Path $running 'PSGetModuleInfo.xml')
+        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $core) -Force | Out-Null
+        Copy-Item -LiteralPath $running -Destination $core -Recurse
+        $saved = $env:CHROMA_DOCUMENTS
+        try {
+            $result = InModuleScope Chroma -Parameters @{ Root = $core; Docs = $docs; Content = $script:Repo } {
+                param($Root, $Docs, $Content)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    $env:CHROMA_DOCUMENTS = $Docs
+                    return (Install-ChromaModule -SourceRoot $Root -ContentRoot $Content -Json | ConvertFrom-Json)
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            $result.ok | Should -BeTrue
+            $blob = @($result.messages) -join "`n"
+            $blob | Should -Match 'PowerShell 7 already has version 1\.0\.0 \(running copy\)\.'
+            $blob | Should -Match 'To update, run Update-Module Chroma\.'
+            $blob | Should -Not -Match 'Left '
+            $result.update | Should -Be 'To update, run Update-Module Chroma.'
+            $result.PSObject.Properties.Name | Should -Not -Contain 'warnings'
+            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+            $marker = Get-Content -LiteralPath (Join-Path $desktop '.chroma-copied-from.json') -Raw | ConvertFrom-Json
+            $marker.kind | Should -Be 'powershellget'
+            $copyLine = InModuleScope Chroma -Parameters @{ Root = $desktop } {
+                param($Root)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    return (Get-ChromaInstallUpdateLine)
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            $copyLine | Should -Be 'To update, open PowerShell 7 and run Update-Module Chroma, then chroma install.'
+        }
+        finally {
+            if ($null -eq $saved) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $saved }
+        }
+    }
+
+    It 'does not write a version beside another Gallery version' {
+        $source = Join-Path $script:Lab 'gallery-sibling-source'
+        $docs = Join-Path $script:Lab 'gallery-sibling-docs'
+        if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Recurse -Force }
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination $source -Recurse
+        $manifest = Join-Path $source 'Chroma.psd1'
+        $manifestText = [System.IO.File]::ReadAllText($manifest)
+        $manifestText = $manifestText.Replace("ModuleVersion     = '1.0.0'", "ModuleVersion     = '1.0.1'")
+        [System.IO.File]::WriteAllText($manifest, $manifestText, $script:Utf8)
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/psresourceget.xml') -Destination (Join-Path $source 'PSGetModuleInfo.xml')
+        $older = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+        New-Item -ItemType Directory -Path $older -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $older 'sentinel.txt'), 'ps7-gallery-1.0.0', $script:Utf8)
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/psresourceget.xml') -Destination (Join-Path $older 'PSGetModuleInfo.xml')
+        $before = (Get-FileHash -LiteralPath (Join-Path $older 'sentinel.txt') -Algorithm SHA256).Hash
+        $saved = $env:CHROMA_DOCUMENTS
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            $result = Install-ChromaModule -SourceRoot $source -Json | ConvertFrom-Json
+            $result.ok | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $docs 'PowerShell/Modules/Chroma/1.0.1') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $older 'sentinel.txt') | Should -BeTrue
+            (Get-FileHash -LiteralPath (Join-Path $older 'sentinel.txt') -Algorithm SHA256).Hash | Should -Be $before
+            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.1'
+            Test-Path -LiteralPath (Join-Path $desktop 'Chroma.psd1') | Should -BeTrue
+            $marker = Get-Content -LiteralPath (Join-Path $desktop '.chroma-copied-from.json') -Raw | ConvertFrom-Json
+            $marker.kind | Should -Be 'psresourceget'
+            $left = "Left PowerShell 7's copy of Chroma as it is, because it was installed from the PowerShell Gallery. To update it, open PowerShell 7 and run Update-PSResource Chroma."
+            @($result.messages) | Should -Contain $left
+            @($result.warnings) | Should -Contain $left
+        }
+        finally {
+            if ($null -eq $saved) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $saved }
+        }
+    }
+
+    It 'leaves a Gallery edition folder byte-identical' {
+        function Get-ChromaTreeHash {
+            param([string]$Folder)
+            if (-not (Test-Path -LiteralPath $Folder)) { return '' }
+            $rows = New-Object System.Collections.Generic.List[string]
+            foreach ($file in @(Get-ChildItem -LiteralPath $Folder -Recurse -Force -File | Sort-Object FullName)) {
+                $rows.Add($file.FullName.Substring($Folder.Length) + ':' + (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
+            }
+            return ([string]::Join("`n", $rows.ToArray()))
+        }
+        $source = Join-Path $script:Lab 'gallery-skip-source'
+        if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Recurse -Force }
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination $source -Recurse
+        $docs = Join-Path $script:Lab 'gallery-skip-docs'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+        $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+        New-Item -ItemType Directory -Path $core -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $core 'sentinel.txt'), 'ps7-gallery', $utf8)
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/psresourceget.xml') -Destination (Join-Path $core 'PSGetModuleInfo.xml')
+        $before = Get-ChromaTreeHash $core
+        $saved = $env:CHROMA_DOCUMENTS
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            $planned = Install-ChromaModule -SourceRoot $source -Json -WhatIf | ConvertFrom-Json
+            $planned.whatIf | Should -BeTrue
+            (Get-ChromaTreeHash $core) | Should -Be $before
+            Test-Path -LiteralPath (Join-Path $desktop 'Chroma.psd1') | Should -BeFalse
+            $result = Install-ChromaModule -SourceRoot $source -Json | ConvertFrom-Json
+            $result.ok | Should -BeTrue
+            $result.code | Should -Be 0
+            $LASTEXITCODE | Should -Be 0
+            (Get-ChromaTreeHash $core) | Should -Be $before
+            Test-Path -LiteralPath (Join-Path $desktop 'Chroma.psd1') | Should -BeTrue
+            $left = "Left PowerShell 7's copy of Chroma as it is, because it was installed from the PowerShell Gallery. To update it, open PowerShell 7 and run Update-PSResource Chroma."
+            @($result.messages) | Should -Contain $left
+            @($result.warnings) | Should -Contain $left
+            @($result.installed) | Should -Not -Contain $core
+        }
+        finally {
+            if ($null -eq $saved) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $saved }
+        }
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        New-Item -ItemType Directory -Path $desktop -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $desktop 'sentinel.txt'), 'ps51-gallery', $utf8)
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/powershellget2.xml') -Destination (Join-Path $desktop 'PSGetModuleInfo.xml')
+        $beforeDesktop = Get-ChromaTreeHash $desktop
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            $reverse = Install-ChromaModule -SourceRoot $source -Json | ConvertFrom-Json
+            $reverse.ok | Should -BeTrue
+            (Get-ChromaTreeHash $desktop) | Should -Be $beforeDesktop
+            Test-Path -LiteralPath (Join-Path $core 'Chroma.psd1') | Should -BeTrue
+            $left51 = "Left Windows PowerShell 5.1's copy of Chroma as it is, because it was installed from the PowerShell Gallery. To update it, open Windows PowerShell 5.1 and run Update-Module Chroma."
+            @($reverse.messages) | Should -Contain $left51
+            @($reverse.warnings) | Should -Contain $left51
+        }
+        finally {
+            if ($null -eq $saved) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $saved }
+        }
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        $unknown = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+        New-Item -ItemType Directory -Path $unknown -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $unknown 'PSGetModuleInfo.xml'), '<Objs><S>not a gallery type</S></Objs>', $utf8)
+        [System.IO.File]::WriteAllText((Join-Path $unknown 'sentinel.txt'), 'replace-me', $utf8)
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            $updated = Install-ChromaModule -SourceRoot $source -Json | ConvertFrom-Json
+            $updated.ok | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $unknown 'sentinel.txt') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $unknown 'Chroma.psd1') | Should -BeTrue
+            (@($updated.messages) -join "`n") | Should -Not -Match 'Left PowerShell 7'
+        }
+        finally {
+            if ($null -eq $saved) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $saved }
+        }
+        $either = InModuleScope Chroma { Get-ChromaGalleryUpdateCommand -Kind 'unknown' }
+        $either | Should -Be 'Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module'
+    }
+
+    It 'writes a git marker for a checkout and the same-way line otherwise' {
+        $repo = Join-Path $script:Lab 'git-source'
+        if (Test-Path -LiteralPath $repo) { Remove-Item -LiteralPath $repo -Recurse -Force }
+        New-Item -ItemType Directory -Path (Join-Path $repo '.git') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $repo 'install.ps1'), "# install`n", (New-Object System.Text.UTF8Encoding $false))
+        Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination (Join-Path $repo 'Chroma') -Recurse
+        $docs = Join-Path $script:Lab 'git-docs'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        New-Item -ItemType Directory -Path $docs | Out-Null
+        $saved = $env:CHROMA_DOCUMENTS
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            Install-ChromaModule -SourceRoot (Join-Path $repo 'Chroma') -ContentRoot $script:Repo -Json | Out-Null
+            foreach ($edition in @('WindowsPowerShell', 'PowerShell')) {
+                $markerPath = Join-Path $docs ($edition + '/Modules/Chroma/1.0.0/.chroma-copied-from.json')
+                Test-Path -LiteralPath $markerPath | Should -BeTrue
+                $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+                $marker.kind | Should -Be 'git'
+                [string]$marker.source | Should -Be $repo
+            }
+            $installed = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+            $hint = InModuleScope Chroma -Parameters @{ Root = $installed } {
+                param($Root)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    return (Get-ChromaInstallUpdateLine)
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            $hint | Should -Be 'To update, run git pull in your Terminus-Chroma folder, then .\install.ps1'
+            $sentinel = Join-Path $installed 'sentinel.txt'
+            [System.IO.File]::WriteAllText($sentinel, 'keep', $script:Utf8)
+            $utf8 = New-Object System.Text.UTF8Encoding $false
+            $escapedRepo = ($repo -replace '\\', '\\') -replace '"', '\"'
+            [System.IO.File]::WriteAllText((Join-Path $installed '.chroma-copied-from.json'), ('{"edition":"Core","kind":"git","source":"' + $escapedRepo + '","stale":true}' + "`n"), $utf8)
+            InModuleScope Chroma -Parameters @{ Root = $installed; Docs = $docs; Content = $script:Repo } {
+                param($Root, $Docs, $Content)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    $env:CHROMA_DOCUMENTS = $Docs
+                    Install-ChromaModule -SourceRoot $Root -ContentRoot $Content -Json | Out-Null
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            Test-Path -LiteralPath $sentinel | Should -BeTrue
+            $current = Get-Content -LiteralPath (Join-Path $installed '.chroma-copied-from.json') -Raw | ConvertFrom-Json
+            $current.kind | Should -Be 'git'
+            [string]$current.source | Should -Be $repo
+            $current.PSObject.Properties.Name | Should -Not -Contain 'stale'
+            $loose = Join-Path $script:Lab 'loose-copy'
+            if (Test-Path -LiteralPath $loose) { Remove-Item -LiteralPath $loose -Recurse -Force }
+            Copy-Item -LiteralPath (Join-Path $repo 'Chroma') -Destination $loose -Recurse
+            $looseDocs = Join-Path $script:Lab 'loose-docs'
+            if (Test-Path -LiteralPath $looseDocs) { Remove-Item -LiteralPath $looseDocs -Recurse -Force }
+            New-Item -ItemType Directory -Path $looseDocs | Out-Null
+            $env:CHROMA_DOCUMENTS = $looseDocs
+            Install-ChromaModule -SourceRoot $loose -ContentRoot $script:Repo -Json | Out-Null
+            $looseMarker = Get-Content -LiteralPath (Join-Path $looseDocs 'PowerShell/Modules/Chroma/1.0.0/.chroma-copied-from.json') -Raw | ConvertFrom-Json
+            $looseMarker.kind | Should -Be 'other'
+            $same = InModuleScope Chroma -Parameters @{ Root = (Join-Path $looseDocs 'PowerShell/Modules/Chroma/1.0.0') } {
+                param($Root)
+                $savedRoot = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    return (Get-ChromaInstallUpdateLine)
+                }
+                finally { $script:ChromaModuleRoot = $savedRoot }
+            }
+            $same | Should -Be 'To update, get the latest Chroma the same way you got this copy, then run chroma install.'
+        }
+        finally {
+            if ($null -eq $saved) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $saved }
+        }
+    }
+
+    It 'reads a copied-from marker only as capped plain JSON' {
+        $root = Join-Path $script:Lab 'copied-from'
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $either = 'To update, open PowerShell 7 and run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module, then chroma install.'
+        $sameWay = 'To update, get the latest Chroma the same way you got this copy, then run chroma install.'
+        $moduleHint = 'To update, open PowerShell 7 and run Update-Module Chroma, then chroma install.'
+        $lines = InModuleScope Chroma -Parameters @{ Root = $root } {
+            param($Root)
+            $saved = $script:ChromaModuleRoot
+            $found = New-Object System.Collections.Generic.List[string]
+            $utf8 = New-Object System.Text.UTF8Encoding $false
+            $marker = Join-Path $Root '.chroma-copied-from.json'
+            try {
+                $script:ChromaModuleRoot = $Root
+                [System.IO.File]::WriteAllText($marker, '{"edition":"Core","kind":"powershellget"}' + "`n", $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                [System.IO.File]::WriteAllText($marker, '{"edition":"Desktop","kind":"git"}' + "`n", $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                [System.IO.File]::WriteAllText($marker, '{"edition":"Core","kind":"nuget"}' + "`n", $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                [System.IO.File]::WriteAllText($marker, '{', $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                $big = '{"edition":"Core","kind":"psresourceget","pad":"' + ('z' * 5000) + '"}'
+                [System.IO.File]::WriteAllText($marker, $big, $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                [System.IO.File]::WriteAllText($marker, '{"edition":"Core","kind":"gallery"}' + "`n", $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                [System.IO.File]::WriteAllText($marker, '{"edition":"Core","kind":"other"}' + "`n", $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+                [System.IO.File]::WriteAllText($marker, '{"edition":"Core","kind":["git"]}' + "`n", $utf8)
+                $found.Add((Get-ChromaInstallUpdateLine))
+            }
+            finally { $script:ChromaModuleRoot = $saved }
+            return @($found.ToArray())
+        }
+        $lines[0] | Should -Be $moduleHint
+        $lines[1] | Should -Be 'To update, run git pull in your Terminus-Chroma folder, then .\install.ps1'
+        $lines[2] | Should -Be $sameWay
+        $lines[3] | Should -Be $sameWay
+        $lines[4] | Should -Be $sameWay
+        $lines[5] | Should -Be $either
+        $lines[6] | Should -Be $sameWay
+        $lines[7] | Should -Be $sameWay
+        $target = Join-Path $root 'real-marker.json'
+        [System.IO.File]::WriteAllText($target, '{"edition":"Core","kind":"psresourceget"}' + "`n", $utf8)
+        $link = Join-Path $root '.chroma-copied-from.json'
+        if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link -Force }
+        $linked = $false
+        try {
+            New-Item -ItemType SymbolicLink -Path $link -Target $target -ErrorAction Stop | Out-Null
+            $linked = $true
+        }
+        catch { $linked = $false }
+        if ($linked) {
+            $linkedLine = InModuleScope Chroma -Parameters @{ Root = $root } {
+                param($Root)
+                $saved = $script:ChromaModuleRoot
+                try {
+                    $script:ChromaModuleRoot = $Root
+                    return (Get-ChromaInstallUpdateLine)
+                }
+                finally { $script:ChromaModuleRoot = $saved }
+            }
+            $linkedLine | Should -Be $sameWay
+        }
+    }
+
+    It 'asks once per backup and keeps the file that was declined' {
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupDir | Out-Null
+        $one = Join-Path $backupDir '20240101T000000000Z-one.json'
+        $two = Join-Path $backupDir '20240101T000000001Z-two.json'
+        [System.IO.File]::WriteAllText($one, 'one', $script:Utf8)
+        [System.IO.File]::WriteAllText($two, 'two', $script:Utf8)
+        $runner = Join-Path $script:Lab 'confirm-backups.ps1'
+        $runnerText = @'
+param([string]$Module, [string]$ChromaHome, [string]$Documents, [string]$State, [string]$Settings, [string]$Desktop, [string]$Core)
+$ErrorActionPreference = "Stop"
+Import-Module $Module -Force
+$env:CHROMA_HOME = $ChromaHome
+$env:CHROMA_DOCUMENTS = $Documents
+$env:CHROMA_STATE_PATH = $State
+$env:CHROMA_SETTINGS_PATH = $Settings
+$env:CHROMA_PROFILE_DESKTOP = $Desktop
+$env:CHROMA_PROFILE_CORE = $Core
+$env:CHROMA_EDITION = "Core"
+chroma uninstall -RemoveBackups -Confirm
+exit $LASTEXITCODE
+'@
+        [System.IO.File]::WriteAllText($runner, $runnerText, $script:Utf8)
+        $manifest = Join-Path $script:Repo 'Chroma/Chroma.psd1'
+        $output = 'Y' + "`n" + 'N' + "`n" + 'Y' + "`n" | & pwsh -NoProfile -File $runner $manifest $env:CHROMA_HOME $env:CHROMA_DOCUMENTS $env:CHROMA_STATE_PATH $env:CHROMA_SETTINGS_PATH $env:CHROMA_PROFILE_DESKTOP $env:CHROMA_PROFILE_CORE 2>&1
+        $text = @($output | ForEach-Object { [string]$_ }) -join "`n"
+        $text | Should -Match 'Deleted 1 backup\.'
+        $text | Should -Match 'Kept 1 backup in '''
+        $text | Should -Not -Match 'Remove File'
+        ($text -replace '\s+', ' ') | Should -Match "Chroma is uninstalled\. Your terminal was already back to how it was, so its settings weren't changed\."
+        $left = @(Get-ChildItem -LiteralPath $backupDir -Force -File -ErrorAction SilentlyContinue)
+        $left.Count | Should -Be 1
+    }
+
+    It 'keeps every backup when each one is declined' {
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupDir | Out-Null
+        $one = Join-Path $backupDir '20240101T000000000Z-one.json'
+        [System.IO.File]::WriteAllText($one, 'one', $script:Utf8)
+        $runner = Join-Path $script:Lab 'confirm-decline-all.ps1'
+        $jsonOut = Join-Path $script:Lab 'confirm-decline-all.json'
+        $runnerText = @'
+param([string]$Module, [string]$ChromaHome, [string]$Documents, [string]$State, [string]$Settings, [string]$Desktop, [string]$Core, [string]$JsonOut)
+$ErrorActionPreference = "Stop"
+Import-Module $Module -Force
+$env:CHROMA_HOME = $ChromaHome
+$env:CHROMA_DOCUMENTS = $Documents
+$env:CHROMA_STATE_PATH = $State
+$env:CHROMA_SETTINGS_PATH = $Settings
+$env:CHROMA_PROFILE_DESKTOP = $Desktop
+$env:CHROMA_PROFILE_CORE = $Core
+$env:CHROMA_EDITION = "Core"
+chroma uninstall -RemoveBackups -Confirm -Json | Set-Content -LiteralPath $JsonOut
+exit $LASTEXITCODE
+'@
+        [System.IO.File]::WriteAllText($runner, $runnerText, $script:Utf8)
+        $manifest = Join-Path $script:Repo 'Chroma/Chroma.psd1'
+        $output = 'Y' + "`n" + 'N' + "`n" | & pwsh -NoProfile -File $runner $manifest $env:CHROMA_HOME $env:CHROMA_DOCUMENTS $env:CHROMA_STATE_PATH $env:CHROMA_SETTINGS_PATH $env:CHROMA_PROFILE_DESKTOP $env:CHROMA_PROFILE_CORE $jsonOut 2>&1
+        $text = @($output | ForEach-Object { [string]$_ }) -join "`n"
+        $LASTEXITCODE | Should -Be 0
+        $text | Should -Not -Match 'NullReference'
+        $doc = Get-Content -LiteralPath $jsonOut -Raw | ConvertFrom-Json
+        @($doc.messages) | Should -Contain ("Kept 1 backup in '" + $backupDir + "'.")
+        (@($doc.messages) -join "`n") | Should -Not -Match 'There were no backups to delete'
+        (@($doc.messages) -join "`n") | Should -Not -Match 'Deleted '
+        $doc.removedBackups.count | Should -Be 0
+        Test-Path -LiteralPath $one | Should -BeTrue
+    }
+
+    It 'prints Deleted 1 backup and removedBackups for a single file' {
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupDir | Out-Null
+        $one = Join-Path $backupDir '20240101T000000000Z-only.json'
+        [System.IO.File]::WriteAllText($one, 'only', $script:Utf8)
+        $removed = chroma uninstall -RemoveBackups -Json | ConvertFrom-Json
+        $removed.ok | Should -BeTrue
+        @($removed.messages) | Should -Contain 'Deleted 1 backup.'
+        (@($removed.messages) -join "`n") | Should -Not -Match 'There were no backups to delete'
+        $removed.removedBackups.count | Should -Be 1
+        @($removed.removedBackups.paths) | Should -Be @($one)
+        Test-Path -LiteralPath $backupDir | Should -BeFalse
+    }
+
+    It 'changes nothing when the uninstall prompt is declined' {
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupDir | Out-Null
+        $one = Join-Path $backupDir '20240101T000000000Z-stay.json'
+        [System.IO.File]::WriteAllText($one, 'stay', $script:Utf8)
+        $runner = Join-Path $script:Lab 'confirm-decline-uninstall.ps1'
+        $runnerText = @'
+param([string]$Module, [string]$ChromaHome, [string]$Documents, [string]$State, [string]$Settings, [string]$Desktop, [string]$Core)
+$ErrorActionPreference = "Stop"
+Import-Module $Module -Force
+$env:CHROMA_HOME = $ChromaHome
+$env:CHROMA_DOCUMENTS = $Documents
+$env:CHROMA_STATE_PATH = $State
+$env:CHROMA_SETTINGS_PATH = $Settings
+$env:CHROMA_PROFILE_DESKTOP = $Desktop
+$env:CHROMA_PROFILE_CORE = $Core
+$env:CHROMA_EDITION = "Core"
+chroma uninstall -RemoveBackups -Confirm
+exit $LASTEXITCODE
+'@
+        [System.IO.File]::WriteAllText($runner, $runnerText, $script:Utf8)
+        $manifest = Join-Path $script:Repo 'Chroma/Chroma.psd1'
+        $output = 'N' + "`n" | & pwsh -NoProfile -File $runner $manifest $env:CHROMA_HOME $env:CHROMA_DOCUMENTS $env:CHROMA_STATE_PATH $env:CHROMA_SETTINGS_PATH $env:CHROMA_PROFILE_DESKTOP $env:CHROMA_PROFILE_CORE 2>&1
+        $text = @($output | ForEach-Object { [string]$_ }) -join "`n"
+        $LASTEXITCODE | Should -Be 0
+        $text | Should -Match "Didn't uninstall Chroma\. Nothing was changed\."
+        $text | Should -Not -Match 'Chroma and its theme are gone'
+        $text | Should -Not -Match 'Deleted '
+        Test-Path -LiteralPath $one | Should -BeTrue
+    }
+
+    It 'lets uninstall go ahead and the backup prompt see end of input' {
+        # The child is pwsh. The pwsh jobs cover stdin end-of-input, and
+        # un-skipping this test on Desktop is tracked post-Gallery.
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            Set-ItResult -Skipped -Because 'child is pwsh; pwsh CI covers stdin EOF and Desktop un-skip is tracked post-Gallery'
+            return
+        }
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupDir | Out-Null
+        $one = Join-Path $backupDir '20240101T000000000Z-stay.json'
+        [System.IO.File]::WriteAllText($one, 'stay', $script:Utf8)
+        $runner = Join-Path $script:Lab 'confirm-empty.ps1'
+        $runnerText = @'
+param([string]$Module, [string]$ChromaHome, [string]$Documents, [string]$State, [string]$Settings, [string]$Desktop, [string]$Core)
+$ErrorActionPreference = "Stop"
+Import-Module $Module -Force
+$env:CHROMA_HOME = $ChromaHome
+$env:CHROMA_DOCUMENTS = $Documents
+$env:CHROMA_STATE_PATH = $State
+$env:CHROMA_SETTINGS_PATH = $Settings
+$env:CHROMA_PROFILE_DESKTOP = $Desktop
+$env:CHROMA_PROFILE_CORE = $Core
+$env:CHROMA_EDITION = "Core"
+chroma uninstall -RemoveBackups -Confirm
+exit $LASTEXITCODE
+'@
+        [System.IO.File]::WriteAllText($runner, $runnerText, $script:Utf8)
+        $manifest = Join-Path $script:Repo 'Chroma/Chroma.psd1'
+        # A 5.1 parent piping '' into pwsh closes stdin before the first
+        # prompt. Write one blank line, then close, so the uninstall prompt
+        # takes its default and the backup prompt sees end of input.
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = (Get-Command pwsh).Source
+        $start.Arguments = "-NoProfile -File `"$runner`" `"$manifest`" `"$env:CHROMA_HOME`" `"$env:CHROMA_DOCUMENTS`" `"$env:CHROMA_STATE_PATH`" `"$env:CHROMA_SETTINGS_PATH`" `"$env:CHROMA_PROFILE_DESKTOP`" `"$env:CHROMA_PROFILE_CORE`""
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.UseShellExecute = $false
+        $proc = [System.Diagnostics.Process]::Start($start)
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        # .NET Framework's StandardInput StreamWriter writes a UTF-8 BOM
+        # before the first line. Write the blank line as raw bytes instead.
+        $stdin = $proc.StandardInput.BaseStream
+        $stdin.Write([byte[]](13, 10), 0, 2)
+        $stdin.Flush()
+        $stdin.Close()
+        if (-not $proc.WaitForExit(60000)) {
+            try { $proc.Kill() } catch { }
+            throw 'uninstall prompt did not exit within 60 seconds'
+        }
+        $stdout = $stdoutTask.Result
+        $stderr = $stderrTask.Result
+        $text = $stdout + "`n" + $stderr
+        $proc.ExitCode | Should -Be 0
+        $text | Should -Not -Match 'NullReference'
+        $text | Should -Not -Match 'Chroma and its theme are gone'
+        ($text -replace '\s+', ' ') | Should -Match "Chroma is uninstalled\. Your terminal was already back to how it was, so its settings weren't changed\."
+        $text | Should -Match 'Kept 1 backup in '''
+        Test-Path -LiteralPath $one | Should -BeTrue
+    }
+
+    It 'declines the uninstall when the top prompt runs out of input' {
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupDir | Out-Null
+        $one = Join-Path $backupDir '20240101T000000000Z-stay.json'
+        [System.IO.File]::WriteAllText($one, 'stay', $script:Utf8)
+        $runner = Join-Path $script:Lab 'confirm-closed.ps1'
+        $runnerText = @'
+param([string]$Module, [string]$ChromaHome, [string]$Documents, [string]$State, [string]$Settings, [string]$Desktop, [string]$Core)
+$ErrorActionPreference = "Stop"
+Import-Module $Module -Force
+$env:CHROMA_HOME = $ChromaHome
+$env:CHROMA_DOCUMENTS = $Documents
+$env:CHROMA_STATE_PATH = $State
+$env:CHROMA_SETTINGS_PATH = $Settings
+$env:CHROMA_PROFILE_DESKTOP = $Desktop
+$env:CHROMA_PROFILE_CORE = $Core
+$env:CHROMA_EDITION = "Core"
+chroma uninstall -RemoveBackups -Confirm
+exit $LASTEXITCODE
+'@
+        [System.IO.File]::WriteAllText($runner, $runnerText, $script:Utf8)
+        $manifest = Join-Path $script:Repo 'Chroma/Chroma.psd1'
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = (Get-Command pwsh).Source
+        $start.Arguments = "-NoProfile -File `"$runner`" `"$manifest`" `"$env:CHROMA_HOME`" `"$env:CHROMA_DOCUMENTS`" `"$env:CHROMA_STATE_PATH`" `"$env:CHROMA_SETTINGS_PATH`" `"$env:CHROMA_PROFILE_DESKTOP`" `"$env:CHROMA_PROFILE_CORE`""
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.UseShellExecute = $false
+        $proc = [System.Diagnostics.Process]::Start($start)
+        $proc.StandardInput.Close()
+        $stdout = $proc.StandardOutput.ReadToEnd()
+        $stderr = $proc.StandardError.ReadToEnd()
+        $proc.WaitForExit()
+        $text = $stdout + "`n" + $stderr
+        $proc.ExitCode | Should -Be 0
+        $text | Should -Not -Match 'NullReference'
+        ($text -replace '\s+', ' ') | Should -Match "Didn't uninstall Chroma\. Nothing was changed\."
+        $text | Should -Not -Match 'Deleted '
+        Test-Path -LiteralPath $one | Should -BeTrue
+    }
+
+    It 'declines the remaining backups when input ends after uninstall is approved' {
+        $backupDir = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupDir | Out-Null
+        $one = Join-Path $backupDir '20240101T000000000Z-one.json'
+        $two = Join-Path $backupDir '20240101T000000001Z-two.json'
+        [System.IO.File]::WriteAllText($one, 'one', $script:Utf8)
+        [System.IO.File]::WriteAllText($two, 'two', $script:Utf8)
+        $runner = Join-Path $script:Lab 'confirm-eof-rest.ps1'
+        $runnerText = @'
+param([string]$Module, [string]$ChromaHome, [string]$Documents, [string]$State, [string]$Settings, [string]$Desktop, [string]$Core)
+$ErrorActionPreference = "Stop"
+Import-Module $Module -Force
+$env:CHROMA_HOME = $ChromaHome
+$env:CHROMA_DOCUMENTS = $Documents
+$env:CHROMA_STATE_PATH = $State
+$env:CHROMA_SETTINGS_PATH = $Settings
+$env:CHROMA_PROFILE_DESKTOP = $Desktop
+$env:CHROMA_PROFILE_CORE = $Core
+$env:CHROMA_EDITION = "Core"
+chroma uninstall -RemoveBackups -Confirm
+exit $LASTEXITCODE
+'@
+        [System.IO.File]::WriteAllText($runner, $runnerText, $script:Utf8)
+        $manifest = Join-Path $script:Repo 'Chroma/Chroma.psd1'
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = (Get-Command pwsh).Source
+        $start.Arguments = "-NoProfile -File `"$runner`" `"$manifest`" `"$env:CHROMA_HOME`" `"$env:CHROMA_DOCUMENTS`" `"$env:CHROMA_STATE_PATH`" `"$env:CHROMA_SETTINGS_PATH`" `"$env:CHROMA_PROFILE_DESKTOP`" `"$env:CHROMA_PROFILE_CORE`""
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.UseShellExecute = $false
+        $proc = [System.Diagnostics.Process]::Start($start)
+        $proc.StandardInput.Write("Y`nY")
+        $proc.StandardInput.Close()
+        $stdout = $proc.StandardOutput.ReadToEnd()
+        $stderr = $proc.StandardError.ReadToEnd()
+        $proc.WaitForExit()
+        $text = $stdout + "`n" + $stderr
+        $proc.ExitCode | Should -Be 0
+        $text | Should -Not -Match 'NullReference'
+        $text | Should -Match 'Deleted 1 backup\.'
+        $text | Should -Match 'Kept 1 backup in '''
+        $text | Should -Not -Match 'end of input'
+        ($text -replace '\s+', ' ') | Should -Match "Chroma is uninstalled\. Your terminal was already back to how it was, so its settings weren't changed\."
+        @(Get-ChildItem -LiteralPath $backupDir -Force -File).Count | Should -Be 1
     }
 }
 
@@ -9993,6 +12494,337 @@ exit $global:LASTEXITCODE
                     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
                 }
             }
+        }
+    }
+}
+
+Describe 'gallery readiness' {
+    BeforeEach {
+        Reset-ChromaLab
+        $env:CHROMA_DOCUMENTS = $script:LabDocuments
+    }
+
+    It 'prints the empty catalog line and exits 0' {
+        $themes = Join-Path $script:Lab 'empty-themes'
+        $examples = Join-Path $script:Lab 'empty-examples-list'
+        New-Item -ItemType Directory -Path $themes -Force | Out-Null
+        New-Item -ItemType Directory -Path $examples -Force | Out-Null
+        $savedThemes = $env:CHROMA_THEMES_PATH
+        $savedExamples = $env:CHROMA_EXAMPLES_PATH
+        try {
+            $env:CHROMA_THEMES_PATH = $themes
+            $env:CHROMA_EXAMPLES_PATH = $examples
+            InModuleScope Chroma {
+                $script:ChromaThemeRecordCacheKey = $null
+                $script:ChromaThemeRecordCache = $null
+                $script:ChromaCatalogCommandResult = $null
+            }
+            $expected = "No themes found in '$themes'. Reinstall Chroma to get the bundled themes back."
+            $lines = @(chroma list)
+            $LASTEXITCODE | Should -Be 0
+            @($lines | ForEach-Object { [string]$_ } | Where-Object { $_ -ceq $expected }).Count | Should -Be 1
+            $doc = chroma list -Json | ConvertFrom-Json
+            $LASTEXITCODE | Should -Be 0
+            @($doc.themes).Count | Should -Be 0
+            @($doc.warnings | ForEach-Object { [string]$_ }) | Should -Be @($expected)
+        }
+        finally {
+            if ($null -eq $savedThemes) { Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_THEMES_PATH = $savedThemes }
+            if ($null -eq $savedExamples) { Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_EXAMPLES_PATH = $savedExamples }
+        }
+    }
+
+    It 'treats a PowerShellGet release note that mentions PSResourceGet as PowerShellGet' {
+        $root = Join-Path $script:Lab 'psget-note'
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+        New-Item -ItemType Directory -Path $root | Out-Null
+        $fixture = Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/powershellget2.xml'
+        $text = [System.IO.File]::ReadAllText($fixture)
+        $text = $text.Replace('</Objs>', '<S N="ReleaseNotes">Update with PSResourceGet or PowerShellGet.</S></Objs>')
+        $text | Should -Match 'PSResourceGet'
+        $text | Should -Match 'PSRepositoryItemInfo'
+        [System.IO.File]::WriteAllText((Join-Path $root 'PSGetModuleInfo.xml'), $text, $script:Utf8)
+        $bare = Join-Path $script:Lab 'psget-bare'
+        New-Item -ItemType Directory -Path $bare | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $bare 'PSGetModuleInfo.xml'), '<Objs><S>PSResourceGet</S></Objs>', $script:Utf8)
+        $lines = InModuleScope Chroma -Parameters @{ Noted = $root; Bare = $bare } {
+            param($Noted, $Bare)
+            $saved = $script:ChromaModuleRoot
+            $found = New-Object System.Collections.Generic.List[string]
+            try {
+                $script:ChromaModuleRoot = $Noted
+                $found.Add((Get-ChromaInstallUpdateLine))
+                $script:ChromaModuleRoot = $Bare
+                $found.Add((Get-ChromaInstallUpdateLine))
+            }
+            finally { $script:ChromaModuleRoot = $saved }
+            return @($found.ToArray())
+        }
+        $lines[0] | Should -Be 'To update, run Update-Module Chroma.'
+        $lines[1] | Should -Be 'To update, run Update-PSResource Chroma, or Update-Module Chroma if you installed it with Install-Module.'
+    }
+
+    It 'shows the Windows PowerShell 5.1 prompt hint once' {
+        $docs = Join-Path $script:Lab 'hint-documents'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        New-Item -ItemType Directory -Path $docs | Out-Null
+        $saved = $env:CHROMA_DOCUMENTS
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            $hint = "Windows PowerShell 5.1 tabs won't get this theme's prompt colors until you run chroma install."
+            $first = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
+            $first.ok | Should -BeTrue
+            $LASTEXITCODE | Should -Be 0
+            @($first.warnings | ForEach-Object { [string]$_ }) | Should -Contain $hint
+            $state = Get-Content -LiteralPath $env:CHROMA_STATE_PATH -Raw | ConvertFrom-Json
+            $state.desktopPromptHintShown | Should -BeTrue
+            $second = chroma apply moss -NoWindowTheme -Json | ConvertFrom-Json
+            $second.ok | Should -BeTrue
+            @($second.warnings | ForEach-Object { [string]$_ } | Where-Object { $_ -ceq $hint }).Count | Should -Be 0
+        }
+        finally {
+            $env:CHROMA_DOCUMENTS = $saved
+        }
+    }
+
+    It 'stays quiet about Windows PowerShell 5.1 when that edition is already current' {
+        $docs = Join-Path $script:Lab 'hint-desktop-edition'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        New-Item -ItemType Directory -Path $docs | Out-Null
+        $savedDocs = $env:CHROMA_DOCUMENTS
+        $savedEdition = $env:CHROMA_EDITION
+        $hint = "Windows PowerShell 5.1 tabs won't get this theme's prompt colors until you run chroma install."
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            $env:CHROMA_EDITION = 'Desktop'
+            $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            @($applied.warnings | ForEach-Object { [string]$_ } | Where-Object { $_ -ceq $hint }).Count | Should -Be 0
+        }
+        finally {
+            if ($null -eq $savedDocs) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $savedDocs }
+            if ($null -eq $savedEdition) { Remove-Item Env:CHROMA_EDITION -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_EDITION = $savedEdition }
+        }
+    }
+
+    It 'stays quiet about Windows PowerShell 5.1 when an AllUsers copy exists' {
+        $docs = Join-Path $script:Lab 'hint-allusers-docs'
+        $program = Join-Path $script:Lab 'hint-program-files'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        if (Test-Path -LiteralPath $program) { Remove-Item -LiteralPath $program -Recurse -Force }
+        New-Item -ItemType Directory -Path $docs | Out-Null
+        $module = Join-Path $program 'WindowsPowerShell/Modules/Chroma/1.0.0'
+        New-Item -ItemType Directory -Path $module -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $module 'Chroma.psd1'), "@{ ModuleVersion = '1.0.0' }`n", $script:Utf8)
+        $savedDocs = $env:CHROMA_DOCUMENTS
+        $savedProgram = $env:ProgramFiles
+        $hint = "Windows PowerShell 5.1 tabs won't get this theme's prompt colors until you run chroma install."
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            $env:ProgramFiles = $program
+            $applied = chroma apply ember -NoWindowTheme -Json | ConvertFrom-Json
+            $applied.ok | Should -BeTrue
+            @($applied.warnings | ForEach-Object { [string]$_ } | Where-Object { $_ -ceq $hint }).Count | Should -Be 0
+        }
+        finally {
+            if ($null -eq $savedDocs) { Remove-Item Env:CHROMA_DOCUMENTS -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_DOCUMENTS = $savedDocs }
+            if ($null -eq $savedProgram) { Remove-Item Env:ProgramFiles -ErrorAction SilentlyContinue }
+            else { $env:ProgramFiles = $savedProgram }
+        }
+    }
+
+    It 'names different installed Chroma versions only on chroma current -Verbose' {
+        $docs = Join-Path $script:Lab 'version-documents'
+        if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
+        $desktop = Join-Path $docs (Join-Path 'WindowsPowerShell' (Join-Path 'Modules' (Join-Path 'Chroma' '1.0.0')))
+        $core = Join-Path $docs (Join-Path 'PowerShell' (Join-Path 'Modules' (Join-Path 'Chroma' '1.2.0')))
+        New-Item -ItemType Directory -Path $desktop -Force | Out-Null
+        New-Item -ItemType Directory -Path $core -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $desktop 'Chroma.psd1'), "@{ ModuleVersion = '1.0.0' }`n", $script:Utf8)
+        [System.IO.File]::WriteAllText((Join-Path $core 'Chroma.psd1'), "@{ ModuleVersion = '1.2.0' }`n", $script:Utf8)
+        $saved = $env:CHROMA_DOCUMENTS
+        $note = 'Windows PowerShell 5.1 has Chroma 1.0.0 and PowerShell 7 has Chroma 1.2.0. To match them, run chroma install from PowerShell 7.'
+        try {
+            $env:CHROMA_DOCUMENTS = $docs
+            $plain = @(chroma current)
+            @($plain | ForEach-Object { [string]$_ } | Where-Object { $_ -ceq $note }).Count | Should -Be 0
+            $verbose = New-Object System.Collections.Generic.List[string]
+            $lines = @(chroma current -Verbose 4>&1 | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.VerboseRecord]) { $verbose.Add([string]$_.Message); return }
+                    $_
+                })
+            @($lines | ForEach-Object { [string]$_ } | Where-Object { $_ -ceq $note }).Count | Should -Be 0
+            @($verbose | Where-Object { $_ -ceq $note }).Count | Should -Be 1
+            $doc = chroma current -Json | ConvertFrom-Json
+            @($doc.warnings | ForEach-Object { [string]$_ }) | Should -Contain $note
+            $LASTEXITCODE | Should -Be 0
+            $sameDocs = Join-Path $script:Lab 'version-same'
+            $sameDesktop = Join-Path $sameDocs 'WindowsPowerShell/Modules/Chroma/1.0'
+            $sameCore = Join-Path $sameDocs 'PowerShell/Modules/Chroma/1.0.0'
+            New-Item -ItemType Directory -Path $sameDesktop -Force | Out-Null
+            New-Item -ItemType Directory -Path $sameCore -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $sameDesktop 'Chroma.psd1'), "@{ ModuleVersion = '1.0' }`n", $script:Utf8)
+            [System.IO.File]::WriteAllText((Join-Path $sameCore 'Chroma.psd1'), "@{ ModuleVersion = '1.0.0' }`n", $script:Utf8)
+            $env:CHROMA_DOCUMENTS = $sameDocs
+            $sameVerbose = New-Object System.Collections.Generic.List[string]
+            $null = @(chroma current -Verbose 4>&1 | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.VerboseRecord]) { $sameVerbose.Add([string]$_.Message) }
+                })
+            @($sameVerbose | Where-Object { $_ -match 'Windows PowerShell 5.1 has Chroma' }).Count | Should -Be 0
+            $sameDoc = chroma current -Json | ConvertFrom-Json
+            @($sameDoc.warnings | ForEach-Object { [string]$_ } | Where-Object { $_ -match 'Windows PowerShell 5.1 has Chroma' }).Count | Should -Be 0
+            $LASTEXITCODE | Should -Be 0
+        }
+        finally {
+            $env:CHROMA_DOCUMENTS = $saved
+        }
+    }
+
+    It 'deletes a profile Chroma created only when that write is still intact' {
+        Remove-Item -LiteralPath $env:CHROMA_PROFILE_DESKTOP -Force
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $state = Get-Content -LiteralPath $env:CHROMA_STATE_PATH -Raw | ConvertFrom-Json
+        $created = @($state.files | Where-Object { $_.kind -eq 'profile' -and $_.path -eq $env:CHROMA_PROFILE_DESKTOP })
+        $created.Count | Should -Be 1
+        $created[0].created | Should -BeTrue
+        [int64]$created[0].size | Should -Be (Get-Item -LiteralPath $env:CHROMA_PROFILE_DESKTOP).Length
+        chroma undo -Json | Out-Null
+        Test-Path -LiteralPath $env:CHROMA_PROFILE_DESKTOP | Should -BeFalse
+
+        Remove-Item -LiteralPath $env:CHROMA_PROFILE_DESKTOP -Force -ErrorAction SilentlyContinue
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $item = Get-Item -LiteralPath $env:CHROMA_PROFILE_DESKTOP
+        $item.LastWriteTimeUtc = $item.LastWriteTimeUtc.AddMinutes(5)
+        chroma undo -Json | Out-Null
+        Test-Path -LiteralPath $env:CHROMA_PROFILE_DESKTOP | Should -BeTrue
+        (Read-ChromaLabText $env:CHROMA_PROFILE_DESKTOP) | Should -Not -Match 'chroma:active'
+
+        Remove-Item -LiteralPath $env:CHROMA_PROFILE_DESKTOP -Force
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        $raw = Get-Content -LiteralPath $env:CHROMA_STATE_PATH -Raw
+        $raw = $raw.Replace('"created": true', '"created": false')
+        [System.IO.File]::WriteAllText($env:CHROMA_STATE_PATH, $raw, $script:Utf8)
+        chroma undo -Json | Out-Null
+        Test-Path -LiteralPath $env:CHROMA_PROFILE_DESKTOP | Should -BeTrue
+
+        Remove-Item -LiteralPath $env:CHROMA_PROFILE_DESKTOP -Force
+        chroma apply ember -NoWindowTheme -Json | Out-Null
+        chroma apply moss -NoWindowTheme -Json | Out-Null
+        $switched = Get-Content -LiteralPath $env:CHROMA_STATE_PATH -Raw | ConvertFrom-Json
+        $still = @($switched.files | Where-Object { $_.kind -eq 'profile' -and $_.path -eq $env:CHROMA_PROFILE_DESKTOP })
+        $still.Count | Should -Be 1
+        $still[0].created | Should -BeTrue
+        chroma undo -Json | Out-Null
+        Test-Path -LiteralPath $env:CHROMA_PROFILE_DESKTOP | Should -BeFalse
+    }
+
+    It 'skips a BOM, UTF-16, and invalid UTF-8 as files that could not be read' {
+        $themes = Join-Path $script:Lab 'encoding-themes'
+        $examples = Join-Path $script:Lab 'encoding-examples'
+        if (Test-Path -LiteralPath $themes) { Remove-Item -LiteralPath $themes -Recurse -Force }
+        New-Item -ItemType Directory -Path $examples -Force | Out-Null
+        $body = [System.IO.File]::ReadAllText((Join-Path $script:Repo 'themes/moss/moss.tctheme.json'))
+        $cases = @(
+            @{ Name = 'bom'; Write = {
+                    param($Path, $Text)
+                    $payload = [byte[]](0xEF, 0xBB, 0xBF) + [System.Text.Encoding]::UTF8.GetBytes($Text)
+                    [System.IO.File]::WriteAllBytes($Path, $payload)
+                } },
+            @{ Name = 'utf16bom'; Write = {
+                    param($Path, $Text)
+                    [System.IO.File]::WriteAllText($Path, $Text, [System.Text.Encoding]::Unicode)
+                } },
+            @{ Name = 'utf16'; Write = {
+                    param($Path, $Text)
+                    $encoding = New-Object System.Text.UnicodeEncoding $false, $false
+                    [System.IO.File]::WriteAllBytes($Path, $encoding.GetBytes($Text))
+                } },
+            @{ Name = 'badutf8'; Write = {
+                    param($Path, $Text)
+                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text.Replace('"Moss"', '"Mo__"'))
+                    $index = [System.Text.Encoding]::UTF8.GetString($bytes).IndexOf('Mo__') + 2
+                    $bytes[$index] = 0xC3
+                    $bytes[$index + 1] = 0x28
+                    [System.IO.File]::WriteAllBytes($Path, $bytes)
+                } }
+        )
+        $savedThemes = $env:CHROMA_THEMES_PATH
+        $savedExamples = $env:CHROMA_EXAMPLES_PATH
+        try {
+            $env:CHROMA_THEMES_PATH = $themes
+            $env:CHROMA_EXAMPLES_PATH = $examples
+            foreach ($case in $cases) {
+                if (Test-Path -LiteralPath $themes) { Remove-Item -LiteralPath $themes -Recurse -Force }
+                $slug = [string]$case.Name
+                $dir = Join-Path $themes $slug
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                $themePath = Join-Path $dir ($slug + '.tctheme.json')
+                $rewritten = $body.Replace('"slug": "moss"', '"slug": "' + $slug + '"')
+                & $case.Write $themePath $rewritten
+                InModuleScope Chroma {
+                    $script:ChromaThemeRecordCacheKey = $null
+                    $script:ChromaThemeRecordCache = $null
+                    $script:ChromaCatalogCommandResult = $null
+                    $script:ChromaUnreadableThemeFiles = New-Object System.Collections.Generic.List[object]
+                }
+                $expected = "Skipped theme file '$themePath' because it isn't saved as UTF-8 without a BOM."
+                $printed = @()
+                $listed = chroma list -Json -WarningVariable printed | ConvertFrom-Json
+                $LASTEXITCODE | Should -Be 0
+                @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
+                (@($printed) -join "`n") | Should -Not -Match 'isn''t a valid theme'
+                @($listed.warnings | ForEach-Object { [string]$_ }) | Should -Contain $expected
+            }
+        }
+        finally {
+            if ($null -eq $savedThemes) { Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_THEMES_PATH = $savedThemes }
+            if ($null -eq $savedExamples) { Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_EXAMPLES_PATH = $savedExamples }
+        }
+    }
+
+    It 'skips UTF-16 without a BOM as a file that could not be read' {
+        $themes = Join-Path $script:Lab 'utf16-themes'
+        $examples = Join-Path $script:Lab 'utf16-examples'
+        $dir = Join-Path $themes 'ember'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        New-Item -ItemType Directory -Path $examples -Force | Out-Null
+        $themePath = Join-Path $dir 'ember.tctheme.json'
+        $body = Get-Content -LiteralPath (Join-Path $script:Repo 'themes/ember/ember.tctheme.json') -Raw
+        $utf16 = New-Object System.Text.UnicodeEncoding $false, $false
+        [System.IO.File]::WriteAllBytes($themePath, $utf16.GetBytes($body))
+        $mossDir = Join-Path $themes 'moss'
+        New-Item -ItemType Directory -Path $mossDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $script:Repo (Join-Path 'themes' (Join-Path 'moss' 'moss.tctheme.json'))) -Destination (Join-Path $mossDir 'moss.tctheme.json')
+        $savedThemes = $env:CHROMA_THEMES_PATH
+        $savedExamples = $env:CHROMA_EXAMPLES_PATH
+        try {
+            $env:CHROMA_THEMES_PATH = $themes
+            $env:CHROMA_EXAMPLES_PATH = $examples
+            InModuleScope Chroma {
+                $script:ChromaThemeRecordCacheKey = $null
+                $script:ChromaThemeRecordCache = $null
+                $script:ChromaCatalogCommandResult = $null
+            }
+            $expected = "Skipped theme file '${themePath}' because it isn't saved as UTF-8 without a BOM."
+            $printed = @()
+            $listed = chroma list -Json -WarningVariable printed | ConvertFrom-Json
+            $LASTEXITCODE | Should -Be 0
+            @($printed | ForEach-Object { [string]$_ } | Where-Object { $_ -like 'Skipped theme file*' }) | Should -Be @($expected)
+            (@($printed) -join "`n") | Should -Not -Match 'isn''t a valid theme'
+            @($listed.warnings | ForEach-Object { [string]$_ }) | Should -Be @($expected)
+        }
+        finally {
+            if ($null -eq $savedThemes) { Remove-Item Env:CHROMA_THEMES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_THEMES_PATH = $savedThemes }
+            if ($null -eq $savedExamples) { Remove-Item Env:CHROMA_EXAMPLES_PATH -ErrorAction SilentlyContinue }
+            else { $env:CHROMA_EXAMPLES_PATH = $savedExamples }
         }
     }
 }

@@ -77,7 +77,7 @@ Unknown top-level keys fail. A theme that only recolors the terminal can omit `a
 | `author` | yes | Shown in lists. 1–80 characters. Not written to Windows Terminal. |
 | `version` | yes | The theme author's semver. Independent of `schemaVersion`. |
 | `description` | yes | One short sentence, at most 280 characters. |
-| `tone` | yes | `light` or `dark`. Grouping only. |
+| `tone` | yes | `light` or `dark`. `chroma list` groups themes by this. On Windows Terminal 1.16 or newer, apply writes it as `window.applicationTheme`, which picks white tab text for `dark` and black tab text for `light`. `-NoWindowTheme` skips that. |
 | `accentColor` | no | Gallery-card color. Same hex rules as scheme colors. Not written to the scheme. |
 | `tags` | no | One to eight unique tags. Omit the property when empty. |
 
@@ -212,7 +212,7 @@ The theme file has no window-theme field. On apply, when Windows Terminal is 1.1
 | `tab.unfocusedBackground` | the same 8% mix as `tabRow.background`. This is the color of the other, inactive tabs |
 | `tabRow.background` | background mixed 8% toward foreground, as `#RRGGBB` |
 | `tabRow.unfocusedBackground` | background mixed 3% toward foreground, as `#RRGGBB`. This is the tab row while the window is unfocused |
-| `window.applicationTheme` | `metadata.tone` (`light` or `dark`) |
+| `window.applicationTheme` | `metadata.tone`. `dark` picks white tab text and `light` picks black tab text. `-NoWindowTheme` skips this |
 | `window.useMica` | `false` |
 
 Each channel is `(from * (100 - percent) + toward * percent + 50) / 100`, using integer division. Ember background `#1A1311` and foreground `#F1E3D3` mix to `#2B2421` at 8% (tab row and inactive tabs) and `#201917` at 3% (tab row of an unfocused window).
