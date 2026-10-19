@@ -360,20 +360,28 @@ function Remove-ChromaImportDirectory {
     [System.IO.Directory]::Delete($Path, $false)
 }
 
+function Test-ChromaPathOccupied {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    # Get-Item -LiteralPath and Test-Path -LiteralPath on Windows PowerShell
+    # 5.1 still treat [ ] in a parent directory as wildcards, and Get-Item can
+    # return nothing without throwing. GetAttributes does not glob. A missing
+    # path throws FileNotFound or DirectoryNotFound and is clear. Success, a
+    # dangling link, and any other exception count as occupied.
+    try {
+        $null = [System.IO.File]::GetAttributes($Path)
+        return $true
+    }
+    catch [System.IO.FileNotFoundException] { return $false }
+    catch [System.IO.DirectoryNotFoundException] { return $false }
+    catch { return $true }
+}
+
 function Assert-ChromaImportStageClear {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][string]$Slug
     )
-    # -Force would hide a directory that is already there. A dangling link
-    # fails Test-Path, so Get-Item -Force is what counts as existing.
-    $occupied = $false
-    try {
-        $null = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
-        $occupied = $true
-    }
-    catch { $occupied = $false }
-    if ($occupied) {
+    if (Test-ChromaPathOccupied $Path) {
         $message = "Couldn't import '" + $Slug + "' because '" + $Path + "' already exists. No changes were written."
         $occupiedEx = New-Object System.ArgumentException $message, 'path'
         Stop-Chroma 3 $message -Exception $occupiedEx
@@ -417,7 +425,7 @@ function Import-ChromaTheme {
     $library = [System.IO.Path]::GetFullPath($library)
     $destDir = [System.IO.Path]::Combine($library, $slug)
     $destFile = [System.IO.Path]::Combine($destDir, ($slug + '.tctheme.json'))
-    $exists = Test-Path -LiteralPath $destDir
+    $exists = Test-ChromaPathOccupied $destDir
     if ($exists -and -not $Force) {
         Write-ChromaFailure -Code 1 -Message "Theme '$slug' is already installed. Use -Force to replace it." -Json:$Json
         return
@@ -466,7 +474,7 @@ function Import-ChromaTheme {
             $null = [System.IO.Directory]::CreateDirectory($library)
         }
         Assert-ChromaImportStageClear -Path $stage -Slug $slug
-        if ($exists -and (Test-Path -LiteralPath $destFile)) { $backup = Backup-ChromaFile $destFile }
+        if ($exists -and (Test-ChromaPathOccupied $destFile)) { $backup = Backup-ChromaFile $destFile }
         # New-Item -Path treats *, ?, and [ as wildcards, so a library path
         # like "Sam [Work]" would create the stage beside the library.
         $null = [System.IO.Directory]::CreateDirectory($stage)
@@ -476,27 +484,35 @@ function Import-ChromaTheme {
         $stageFile = [System.IO.Path]::Combine($stage, ($slug + '.tctheme.json'))
         Write-ChromaUtf8File -Path $stageFile -Text $themeText -Bom $false
         $sourceAssets = Join-Path (Split-Path -Parent $full) 'assets'
-        if (Test-Path -LiteralPath $sourceAssets) {
+        # Exists is false for a dangling link and for a file named assets.
+        # Occupied would be true, and GetFiles would then throw.
+        if ([System.IO.Directory]::Exists($sourceAssets)) {
             $destAssets = [System.IO.Path]::Combine($stage, 'assets')
             $null = [System.IO.Directory]::CreateDirectory($destAssets)
             $seen = @{}
-            foreach ($file in @(Get-ChildItem -LiteralPath $sourceAssets -File -ErrorAction Stop)) {
-                $name = $file.BaseName + $file.Extension.ToLowerInvariant()
+            # Get-ChildItem -LiteralPath and Copy-Item -Destination still glob
+            # [ ] in a parent path on Windows PowerShell 5.1. Get-ChildItem
+            # -File also skips Hidden and System files. GetFiles does not.
+            $skipAttributes = [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
+            foreach ($assetPath in @([System.IO.Directory]::GetFiles($sourceAssets))) {
+                $assetAttributes = [System.IO.File]::GetAttributes($assetPath)
+                if (($assetAttributes -band $skipAttributes) -ne 0) { continue }
+                $name = [System.IO.Path]::GetFileNameWithoutExtension($assetPath) + [System.IO.Path]::GetExtension($assetPath).ToLowerInvariant()
                 if ($seen.ContainsKey($name)) {
                     Stop-Chroma 2 "Asset names collide after normalizing extensions: $name"
                 }
                 $seen[$name] = $true
-                Copy-Item -LiteralPath $file.FullName -Destination ([System.IO.Path]::Combine($destAssets, $name)) -ErrorAction Stop
+                [System.IO.File]::Copy($assetPath, ([System.IO.Path]::Combine($destAssets, $name)), $false)
             }
         }
-        if ($exists -and (Test-Path -LiteralPath $destDir)) {
+        if ($exists -and (Test-ChromaPathOccupied $destDir)) {
             Move-ChromaImportDirectory -Path $destDir -Destination $aside
             $displaced = $true
             $createdAside = $true
         }
         Move-ChromaImportDirectory -Path $stage -Destination $destDir
         $swapped = $true
-        if ($createdAside -and (Test-Path -LiteralPath $aside)) {
+        if ($createdAside -and (Test-ChromaPathOccupied $aside)) {
             Remove-ChromaImportDirectory -Path $aside
         }
     }
@@ -509,7 +525,7 @@ function Import-ChromaTheme {
             $cleanupWarning = "Imported " + $slug + ", but couldn't delete the old copy in '" + $aside + "'. You can delete that folder."
         }
         else {
-            if ($displaced -and -not (Test-Path -LiteralPath $destDir) -and (Test-Path -LiteralPath $aside)) {
+            if ($displaced -and -not (Test-ChromaPathOccupied $destDir) -and (Test-ChromaPathOccupied $aside)) {
                 try {
                     Move-ChromaImportDirectory -Path $aside -Destination $destDir
                     $restored = $true
@@ -522,7 +538,7 @@ function Import-ChromaTheme {
             elseif (-not $displaced) { $restored = $true }
             # Only a folder this run created may be removed. A refused
             # pre-existing stage or aside path stays byte for byte.
-            if ($createdStage -and (Test-Path -LiteralPath $stage)) {
+            if ($createdStage -and (Test-ChromaPathOccupied $stage)) {
                 try { Remove-ChromaImportDirectory -Path $stage }
                 catch { }
             }

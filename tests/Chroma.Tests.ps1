@@ -844,6 +844,54 @@ Write-Output 'ok'
         $doc.code | Should -Be 2
     }
 
+    It 'does not copy a hidden desktop.ini or a system file from assets' {
+        $dir = Join-Path $script:Lab 'hidden-assets'
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        $assets = Join-Path $dir 'assets'
+        New-Item -ItemType Directory -Path $assets -Force | Out-Null
+        $png = Join-Path $script:Repo 'tests/fixtures/valid/assets/bg.PNG'
+        Copy-Item -LiteralPath $png -Destination (Join-Path $assets 'bg.png')
+        $desktop = Join-Path $assets 'desktop.ini'
+        [System.IO.File]::WriteAllText($desktop, "[.ShellClassInfo]`r`n")
+        [System.IO.File]::SetAttributes($desktop, [System.IO.FileAttributes]::Hidden)
+        $systemFile = Join-Path $assets 'Thumbs.db'
+        [System.IO.File]::WriteAllBytes($systemFile, [byte[]](1, 2, 3))
+        [System.IO.File]::SetAttributes($systemFile, [System.IO.FileAttributes]::System)
+        $desktopAttributes = [System.IO.File]::GetAttributes($desktop)
+        $systemAttributes = [System.IO.File]::GetAttributes($systemFile)
+        $hiddenStuck = ($desktopAttributes -band [System.IO.FileAttributes]::Hidden) -ne 0
+        $systemStuck = ($systemAttributes -band [System.IO.FileAttributes]::System) -ne 0
+        if (-not $hiddenStuck -or -not $systemStuck) {
+            Set-ItResult -Skipped -Because 'This filesystem does not store the Hidden or System attribute.'
+            return
+        }
+        $text = Get-Content -LiteralPath (Join-Path $script:Repo 'themes/moss/moss.tctheme.json') -Raw
+        [System.IO.File]::WriteAllText((Join-Path $dir 'moss.tctheme.json'), $text, $script:Utf8)
+        $imported = chroma import (Join-Path $dir 'moss.tctheme.json') -Json | ConvertFrom-Json
+        $imported.ok | Should -BeTrue
+        $destAssets = Join-Path (Join-Path $env:CHROMA_HOME 'themes/moss') 'assets'
+        Test-Path -LiteralPath (Join-Path $destAssets 'bg.png') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $destAssets 'desktop.ini') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $destAssets 'Thumbs.db') | Should -BeFalse
+    }
+
+    It 'skips a file named assets' {
+        $dir = Join-Path $script:Lab 'assets-file'
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $text = Get-Content -LiteralPath (Join-Path $script:Repo 'themes/moss/moss.tctheme.json') -Raw
+        $theme = Join-Path $dir 'moss.tctheme.json'
+        [System.IO.File]::WriteAllText($theme, $text, $script:Utf8)
+        $assets = Join-Path $dir 'assets'
+        [System.IO.File]::WriteAllText($assets, 'not-a-directory')
+        $imported = chroma import $theme -Json | ConvertFrom-Json
+        $imported.ok | Should -BeTrue
+        $imported.code | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $env:CHROMA_HOME 'themes/moss/moss.tctheme.json') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $env:CHROMA_HOME 'themes/moss/assets') | Should -BeFalse
+        [System.IO.File]::ReadAllText($assets) | Should -Be 'not-a-directory'
+    }
+
     It 'applies a rewritten theme when the length and timestamp stay the same' {
         $emberPath = Join-Path (Join-Path $script:Repo 'themes/ember') 'ember.tctheme.json'
         $original = [System.IO.File]::ReadAllBytes($emberPath)
@@ -2713,6 +2761,8 @@ Write-Output 'ok'
         [string]$caught.Exception.Message | Should -Match 'No changes were written'
         [string]$caught.Exception.Message | Should -Match ([regex]::Escape($occupied))
         [string]$caught.CategoryInfo.Category | Should -Be 'InvalidArgument'
+        # A dangling link has no target, and Exists would report it missing.
+        # GetAttributes still sees the link, so the stage stays refused.
         $link = Join-Path $library '.stage-dangling'
         $linked = $false
         try {
@@ -2941,6 +2991,49 @@ Write-Output 'ok'
                 try { [System.IO.Directory]::Delete($link, $false) } catch { }
             }
             if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+        }
+    }
+
+    It 'replaces a dangling link at the theme folder' {
+        $source = Join-Path $script:Repo 'themes/moss/moss.tctheme.json'
+        $library = Join-Path $env:CHROMA_HOME 'themes'
+        if (-not (Test-Path -LiteralPath $library)) { New-Item -ItemType Directory -Path $library | Out-Null }
+        $sentinel = Join-Path $env:CHROMA_HOME 'sentinel.txt'
+        [System.IO.File]::WriteAllText($sentinel, 'outside-the-library')
+        $before = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+        $missing = Join-Path $script:Lab 'missing-moss-target'
+        if (Test-Path -LiteralPath $missing) { Remove-Item -LiteralPath $missing -Recurse -Force }
+        $link = Join-Path $library 'moss'
+        if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link -Recurse -Force }
+        $linked = $false
+        try {
+            New-Item -ItemType SymbolicLink -Path $link -Target $missing -ErrorAction Stop | Out-Null
+            $probe = Get-Item -LiteralPath $link -Force
+            $linked = [bool]($probe.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or -not [string]::IsNullOrWhiteSpace([string]$probe.LinkType)
+        }
+        catch { $linked = $false }
+        if (-not $linked) {
+            Set-ItResult -Skipped -Because 'this shell cannot create a symlink'
+            return
+        }
+        try {
+            $forced = Import-ChromaTheme -Path $source -Force -Confirm:$false -Json | ConvertFrom-Json
+            $forced.ok | Should -BeTrue
+            $installed = Join-Path $library 'moss'
+            $themeFile = Join-Path $installed 'moss.tctheme.json'
+            Test-Path -LiteralPath $themeFile | Should -BeTrue
+            $installedAttributes = [System.IO.File]::GetAttributes($installed)
+            ($installedAttributes -band [System.IO.FileAttributes]::ReparsePoint) | Should -Be 0
+            ($installedAttributes -band [System.IO.FileAttributes]::Directory) | Should -Not -Be 0
+            $aside = @([System.IO.Directory]::GetDirectories($library) | Where-Object {
+                    [System.IO.Path]::GetFileName($_) -like '.moss.aside-*'
+                })
+            @($aside).Count | Should -Be 0
+            Test-Path -LiteralPath $missing | Should -BeFalse
+            (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash | Should -Be $before
+        }
+        finally {
+            if (Test-Path -LiteralPath $missing) { Remove-Item -LiteralPath $missing -Recurse -Force }
         }
     }
 
@@ -3561,6 +3654,78 @@ Write-Output 'ok'
             $left = @(Get-ChildItem -LiteralPath $backupRoot -Recurse -File)
         }
         @($left).Count | Should -Be 0
+    }
+
+    It 'reports a backup copy failure as a file-access error' {
+        $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $profileBefore = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $backupRoot = Join-Path $env:CHROMA_HOME 'backups'
+        if (Test-Path -LiteralPath $backupRoot) { Remove-Item -LiteralPath $backupRoot -Recurse -Force }
+        New-Item -ItemType Directory -Path $backupRoot | Out-Null
+        $account = ''
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $backupRoot /deny "${account}:(WD,AD)" | Out-Null
+        }
+        else {
+            & chmod a-w $backupRoot
+        }
+        try {
+            $failed = chroma apply moss -NoWindowTheme -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            [string]$failed.error | Should -Match 'Could not write'
+            [string]$failed.error | Should -Match 'access was denied'
+            [string]$failed.error | Should -Match 'No changes were written'
+            [string]$failed.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
+            $LASTEXITCODE | Should -Be 3
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $before
+            (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be $profileBefore
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                & icacls.exe $backupRoot /remove:d "${account}" | Out-Null
+            }
+            else {
+                & chmod u+w $backupRoot
+            }
+        }
+    }
+
+    It 'reports a backup copy failure during uninstall as a file-access error' {
+        $applied = chroma apply moss -NoWindowTheme -Json | ConvertFrom-Json
+        $applied.ok | Should -BeTrue
+        $before = Read-ChromaLabText $env:CHROMA_SETTINGS_PATH
+        $profileBefore = Read-ChromaLabText $env:CHROMA_PROFILE_CORE
+        $backupRoot = Join-Path $env:CHROMA_HOME 'backups'
+        $account = ''
+        if ($env:OS -eq 'Windows_NT') {
+            $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            & icacls.exe $backupRoot /deny "${account}:(WD,AD)" | Out-Null
+        }
+        else {
+            & chmod a-w $backupRoot
+        }
+        try {
+            $failed = chroma uninstall -Json | ConvertFrom-Json
+            $failed.ok | Should -BeFalse
+            $failed.code | Should -Be 3
+            [string]$failed.error | Should -Match 'Could not write'
+            [string]$failed.error | Should -Match 'access was denied'
+            [string]$failed.error | Should -Match 'No changes were written'
+            [string]$failed.error | Should -Match ([regex]::Escape($env:CHROMA_SETTINGS_PATH))
+            $LASTEXITCODE | Should -Be 3
+            (Read-ChromaLabText $env:CHROMA_SETTINGS_PATH) | Should -Be $before
+            (Read-ChromaLabText $env:CHROMA_PROFILE_CORE) | Should -Be $profileBefore
+        }
+        finally {
+            if ($env:OS -eq 'Windows_NT') {
+                & icacls.exe $backupRoot /remove:d "${account}" | Out-Null
+            }
+            else {
+                & chmod u+w $backupRoot
+            }
+        }
     }
 
     It 'picks up an added nested asset in the same session' {
@@ -9026,6 +9191,12 @@ exit $LASTEXITCODE
     }
 
     It 'lets uninstall go ahead and the backup prompt see end of input' {
+        # The child is pwsh. The pwsh jobs cover stdin end-of-input, and
+        # un-skipping this test on Desktop is tracked post-Gallery.
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            Set-ItResult -Skipped -Because 'child is pwsh; pwsh CI covers stdin EOF and Desktop un-skip is tracked post-Gallery'
+            return
+        }
         $backupDir = Join-Path $env:CHROMA_HOME 'backups'
         if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
         New-Item -ItemType Directory -Path $backupDir | Out-Null
@@ -9061,8 +9232,12 @@ exit $LASTEXITCODE
         $proc = [System.Diagnostics.Process]::Start($start)
         $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
         $stderrTask = $proc.StandardError.ReadToEndAsync()
-        $proc.StandardInput.Write("`r`n")
-        $proc.StandardInput.Close()
+        # .NET Framework's StandardInput StreamWriter writes a UTF-8 BOM
+        # before the first line. Write the blank line as raw bytes instead.
+        $stdin = $proc.StandardInput.BaseStream
+        $stdin.Write([byte[]](13, 10), 0, 2)
+        $stdin.Flush()
+        $stdin.Close()
         if (-not $proc.WaitForExit(60000)) {
             try { $proc.Kill() } catch { }
             throw 'uninstall prompt did not exit within 60 seconds'

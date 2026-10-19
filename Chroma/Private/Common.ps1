@@ -1220,9 +1220,21 @@ public static class ChromaNativePath {
     catch { return $null }
 }
 
+function Resolve-ChromaProviderPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    # File APIs use the process directory. Validate uses the caller location,
+    # which Set-Location updates and the process directory does not. These
+    # helpers are not cmdlets, so ExecutionContext is the same Path API.
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
 function Resolve-ChromaFileTarget {
     param([Parameter(Mandatory = $true)][string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return $Path }
+    # A caller may pass a PowerShell-relative path. .NET would resolve that
+    # against the process directory.
+    $Path = Resolve-ChromaProviderPath $Path
+    # Test-Path -LiteralPath globs [ ] in a parent path on Windows PowerShell 5.1.
+    if (-not ([System.IO.File]::Exists($Path) -or [System.IO.Directory]::Exists($Path))) { return $Path }
     $seen = @{}
     $current = $Path
     for ($hop = 0; $hop -lt 32; $hop++) {
@@ -1279,21 +1291,22 @@ function Write-ChromaUtf8File {
         [bool]$Bom = $false
     )
     # Replace on a symlink swaps the link for a regular file. Write the target instead.
+    # Resolve-ChromaFileTarget also turns a PowerShell-relative path into a full path.
     $Path = Resolve-ChromaFileTarget $Path
     $dir = Split-Path -Parent $Path
     if (-not $dir) { $dir = (Get-Location).Path }
-    if (-not (Test-Path -LiteralPath $dir)) {
+    if (-not [System.IO.Directory]::Exists($dir)) {
         try {
-            New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null
+            $null = [System.IO.Directory]::CreateDirectory($dir)
         }
         catch {
             Set-ChromaExceptionOp -Exception $_.Exception -Op 'write'
             Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $_.Exception) -Exception $_.Exception
         }
     }
-    if (Test-Path -LiteralPath $Path) {
-        $existing = Get-Item -LiteralPath $Path -Force
-        if ($existing.IsReadOnly) {
+    if ([System.IO.File]::Exists($Path)) {
+        $existingAttributes = [System.IO.File]::GetAttributes($Path)
+        if (($existingAttributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
             $denied = New-Object System.UnauthorizedAccessException 'Access to the path is denied.'
             Set-ChromaExceptionOp -Exception $denied -Op 'write'
             Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $denied) -Exception $denied
@@ -1311,7 +1324,7 @@ function Write-ChromaUtf8File {
     $enc = New-Object System.Text.UTF8Encoding $Bom
     try {
         [System.IO.File]::WriteAllText($temp, $Text, $enc)
-        if (Test-Path -LiteralPath $Path) {
+        if ([System.IO.File]::Exists($Path)) {
             # NullString passes a real null. An empty backup path makes Replace throw.
             [System.IO.File]::Replace($temp, $Path, [NullString]::Value)
         }
@@ -1320,8 +1333,8 @@ function Write-ChromaUtf8File {
         }
     }
     catch {
-        if (Test-Path -LiteralPath $temp) {
-            Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+        if ([System.IO.File]::Exists($temp)) {
+            try { [System.IO.File]::Delete($temp) } catch { }
         }
         $already = $_.Exception
         if ($already -and $already.Data -and $already.Data.Contains('ChromaExitCode')) { throw }
@@ -1332,20 +1345,29 @@ function Write-ChromaUtf8File {
 
 function Backup-ChromaFile {
     param([Parameter(Mandatory = $true)][string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    $root = Join-Path (Get-ChromaHome) 'backups'
-    if (-not (Test-Path -LiteralPath $root)) {
-        New-Item -ItemType Directory -Path $root -Force -Confirm:$false | Out-Null
-    }
+    # CHROMA_HOME, a settings path, and a profile path may all be relative.
+    $Path = Resolve-ChromaProviderPath $Path
+    if (-not [System.IO.File]::Exists($Path)) { return $null }
+    $root = Resolve-ChromaProviderPath (Join-Path (Get-ChromaHome) 'backups')
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
     $name = [System.IO.Path]::GetFileName($Path)
     $dest = Join-Path $root ($stamp + '-' + $name)
     $i = 0
-    while (Test-Path -LiteralPath $dest) {
+    while ([System.IO.File]::Exists($dest)) {
         $i++
         $dest = Join-Path $root ($stamp + '-' + $i + '-' + $name)
     }
-    Copy-Item -LiteralPath $Path -Destination $dest -Confirm:$false
+    try {
+        if (-not [System.IO.Directory]::Exists($root)) {
+            $null = [System.IO.Directory]::CreateDirectory($root)
+        }
+        # File.Copy throws. Copy-Item did not, unless ErrorAction was Stop.
+        [System.IO.File]::Copy($Path, $dest, $false)
+    }
+    catch {
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'backup'
+        Stop-Chroma 3 (Get-ChromaFileAccessMessage -Action 'write' -Path $Path -Exception $_.Exception) -Exception $_.Exception
+    }
     return $dest
 }
 
