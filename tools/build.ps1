@@ -120,6 +120,7 @@ $moduleFiles = @(
     'Private/StrictJson.ps1',
     'Private/Terminal.ps1',
     'Private/Validate.ps1',
+    'Private/Usability.ps1',
     'Private/WindowTheme.ps1',
     'Public/Commands.ps1'
 )

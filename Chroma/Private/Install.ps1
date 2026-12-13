@@ -1,4 +1,4 @@
-$script:ChromaInstallNext = 'Open a new tab, then run chroma list to pick a theme.'
+$script:ChromaInstallNext = 'Open a new tab, then run chroma to pick a palette.'
 $script:ChromaInstallUpdate = 'To update, run git pull in your Terminus-Chroma folder, then .\install.ps1'
 $script:ChromaUpdatePsResource = 'To update, run Update-PSResource Chroma.'
 $script:ChromaUpdateModule = 'To update, run Update-Module Chroma.'

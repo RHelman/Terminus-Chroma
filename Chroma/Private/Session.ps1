@@ -1,6 +1,3 @@
-$script:ChromaPromptState = $null
-$script:ChromaSavedPrompt = $null
-$script:ChromaPromptCaptured = $false
 $script:ChromaInteractiveOverride = $null
 
 function Test-ChromaInteractiveHost {
@@ -38,138 +35,6 @@ function Update-ChromaSessionColors {
         return
     }
     Set-ChromaPsReadLineColors $Document -Quiet
-}
-
-function Get-ChromaExitCodeVariable {
-    # Ignore, not SilentlyContinue: a missing variable must not land in $Error.
-    return (Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore)
-}
-
-function Get-ChromaGitBranch {
-    # A fresh session has no LASTEXITCODE. Strict mode throws if it is read.
-    # Copy the value now. The PSVariable object tracks later writes from git.
-    $saved = Get-ChromaExitCodeVariable
-    $existed = $null -ne $saved
-    $savedValue = $null
-    if ($existed) { $savedValue = $saved.Value }
-    $savedKeep = [bool]$script:ChromaKeepExitCode
-    try {
-        $git = Get-Command git -ErrorAction SilentlyContinue
-        if (-not $git) { return $null }
-        $inside = & git rev-parse --is-inside-work-tree 2>$null
-        $code = Get-ChromaExitCodeVariable
-        if (-not $code -or $code.Value -ne 0) { return $null }
-        if (([string]$inside).Trim() -cne 'true') { return $null }
-        $branch = & git rev-parse --abbrev-ref HEAD 2>$null
-        $code = Get-ChromaExitCodeVariable
-        if (-not $code -or $code.Value -ne 0) { return $null }
-        $branch = ([string]$branch).Trim()
-        if (-not $branch -or $branch -ceq 'HEAD') { return $null }
-        return $branch
-    }
-    catch {
-        return $null
-    }
-    finally {
-        $script:ChromaKeepExitCode = $savedKeep
-        if ($existed) {
-            $global:LASTEXITCODE = $savedValue
-        }
-        elseif (Get-ChromaExitCodeVariable) {
-            Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
-        }
-    }
-}
-
-function Get-ChromaFallbackPrompt {
-    # Plain text, no color. Avoid $nestedPromptLevel; it is unset in some hosts
-    # and strict mode would throw, which is what turns the prompt into bare PS>.
-    $location = ''
-    try {
-        $location = [string]$executionContext.SessionState.Path.CurrentLocation
-    }
-    catch {
-        $location = ''
-    }
-    return ('PS ' + $location + '> ')
-}
-
-function Get-ChromaThemedPromptText {
-    $state = $script:ChromaPromptState
-    if ($null -eq $state) { return '> ' }
-    $path = (Get-Location).Path
-    $fg = [string]$state.Fg
-    $reset = [string]$state.Reset
-    # The path and the chevron are both drawn in the theme foreground.
-    # The space before ">" stays next to the character so the visible prompt
-    # is still " > " with no escape between those three characters.
-    if ($state.Preset -ceq 'twoLine') {
-        return ($fg + $path + "`n> " + $reset)
-    }
-    if ($state.Preset -ceq 'pathAndBranch') {
-        $branch = Get-ChromaGitBranch
-        if ($branch) {
-            return ($fg + $path + ' ' + [string]$state.Branch + $branch + $reset + $fg + ' > ' + $reset)
-        }
-        return ($fg + $path + ' > ' + $reset)
-    }
-    return ($fg + $path + ' > ' + $reset)
-}
-
-function Invoke-ChromaPrompt {
-    <#
-    .SYNOPSIS
-        Returns the themed prompt for the current location.
-    .DESCRIPTION
-        Import-ChromaSession points the prompt function at Invoke-ChromaPrompt.
-        The text uses the applied theme's foreground, and pathAndBranch adds the git branch when git can read it.
-        If building that text throws, the function returns an uncolored PS location prompt instead.
-    #>
-    try {
-        return (Get-ChromaThemedPromptText)
-    }
-    catch {
-        return (Get-ChromaFallbackPrompt)
-    }
-}
-
-function Set-ChromaPromptFromDocument {
-    param($Document)
-    $colors = Get-ChromaDictValue $Document 'colors'
-    $foreground = [string](Get-ChromaDictValue $colors 'foreground')
-    $branchHex = Get-ChromaDictValue $colors 'cyan'
-    if (-not $branchHex) { $branchHex = $foreground }
-    $preset = 'classic'
-    $prompt = Get-ChromaDictValue $Document 'prompt'
-    $layout = Get-ChromaDictValue $prompt 'layout'
-    $chosen = Get-ChromaDictValue $layout 'preset'
-    if ($chosen) { $preset = [string]$chosen }
-    $script:ChromaPromptState = @{
-        Preset = $preset
-        Fg     = (Format-ChromaPaletteColor -Palette $colors -Hex $foreground)
-        Branch = (Format-ChromaPaletteColor -Palette $colors -Hex ([string]$branchHex))
-        Reset  = ([string][char]27 + '[0m')
-    }
-    if (-not $script:ChromaPromptCaptured) {
-        $command = Get-Command prompt -ErrorAction SilentlyContinue
-        if ($command -and $command.ScriptBlock) {
-            $script:ChromaSavedPrompt = $command.ScriptBlock
-        }
-        $script:ChromaPromptCaptured = $true
-    }
-    Set-Item -Path 'function:global:prompt' -Value ([scriptblock]::Create('Invoke-ChromaPrompt'))
-}
-
-function Reset-ChromaPrompt {
-    if ($script:ChromaSavedPrompt) {
-        Set-Item -Path 'function:global:prompt' -Value $script:ChromaSavedPrompt
-    }
-    else {
-        Set-Item -Path 'function:global:prompt' -Value ([scriptblock]::Create('"PS $($executionContext.SessionState.Path.CurrentLocation)$(''>'' * ($nestedPromptLevel + 1)) "'))
-    }
-    $script:ChromaPromptState = $null
-    $script:ChromaSavedPrompt = $null
-    $script:ChromaPromptCaptured = $false
 }
 
 function Get-ChromaPsReadLineModule {
@@ -243,9 +108,13 @@ function Get-ChromaPsReadLineAppliedColors {
     )
     $prompt = Get-ChromaDictValue $Document 'prompt'
     $ps = Get-ChromaDictValue $prompt 'psReadLine'
-    $colors = Get-ChromaDictValue $ps 'colors'
-    if (-not $colors -or $colors.Count -eq 0) { return $null }
     $palette = Get-ChromaDictValue $Document 'colors'
+    # A palette alone is enough. Optional v1 token colors override these defaults.
+    $colors = New-Object System.Collections.Specialized.OrderedDictionary
+    $overrides = Get-ChromaDictValue $ps 'colors'
+    foreach ($key in (Get-ChromaPsReadLineColorMap).Keys) {
+        $colors[$key] = Get-ChromaPreviewTokenHex -TokenColors $overrides -Palette $palette -Token $key
+    }
     $map = New-Object System.Collections.Specialized.OrderedDictionary
     $skipped = New-Object System.Collections.Generic.List[string]
     foreach ($key in @(Get-ChromaDictKeys $colors)) {
@@ -276,10 +145,6 @@ function Set-ChromaPsReadLineColors {
         $Document,
         [switch]$Quiet
     )
-    $prompt = Get-ChromaDictValue $Document 'prompt'
-    $ps = Get-ChromaDictValue $prompt 'psReadLine'
-    $colors = Get-ChromaDictValue $ps 'colors'
-    if (-not $colors -or $colors.Count -eq 0) { return }
     $module = Get-ChromaPsReadLineModule
     if (-not $module -or $module.Version -lt $script:ChromaPsReadLineMinimum) {
         Write-ChromaHostMessage -Warning -Message 'PSReadLine 2.0.0 or newer is required for #RRGGBB colors. Token colors were not changed.'
@@ -305,12 +170,19 @@ function Set-ChromaPsReadLineColors {
 }
 
 function Restore-ChromaPsReadLineColors {
-    param($Snapshot)
+    param($Snapshot, $Applied)
     if (-not $Snapshot) { return }
     $module = Get-ChromaPsReadLineModule
     if (-not $module -or $module.Version -lt $script:ChromaPsReadLineMinimum) { return }
     $map = @{}
+    $current = Get-ChromaPsReadLineSnapshot
     foreach ($key in @(Get-ChromaDictKeys $Snapshot)) {
+        # Respect colors the user changed after apply. Old state without an
+        # applied snapshot retains the historical restore behavior.
+        if ($Applied) {
+            $last = Get-ChromaDictValue $Applied $key
+            if ($null -eq $last -or (Get-ChromaDictValue $current $key) -cne $last) { continue }
+        }
         $map[$key] = [string]$Snapshot[$key]
     }
     if ($map.Count -eq 0) { return }
@@ -324,8 +196,8 @@ function Restore-ChromaPsReadLineColors {
 
 function Set-ChromaSessionFromDocument {
     param($Document, $State)
-    Set-ChromaPromptFromDocument $Document
-    Set-ChromaPsReadLineColors $Document
+    # Optional prediction-color upgrades belong in doctor, not every palette change.
+    Set-ChromaPsReadLineColors $Document -Quiet
     try {
         $null = Invoke-ChromaPsStyleApply -Document $Document -State $State -Apply
     }

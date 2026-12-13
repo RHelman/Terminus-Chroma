@@ -125,6 +125,8 @@ function Get-ChromaPreviewTokenHex {
     if ($direct) { return [string]$direct }
     $slots = @('foreground')
     switch ($Token) {
+        'ContinuationPrompt' { $slots = @('brightBlack', 'foreground') }
+        'Emphasis' { $slots = @('brightYellow', 'yellow') }
         'Command' { $slots = @('blue', 'brightBlue') }
         'Parameter' { $slots = @('cyan', 'brightCyan') }
         'String' { $slots = @('green', 'brightGreen') }
@@ -619,23 +621,8 @@ function Get-ChromaPreviewLines {
     $promptRow = New-Object System.Collections.Generic.List[psobject]
     Add-ChromaTextSegment $promptRow 'PS ' $foreground ''
     Add-ChromaTextSegment $promptRow $location $foreground ''
-    if ($Record.Preset -ceq 'pathAndBranch') {
-        Add-ChromaTextSegment $promptRow ' [' $foreground ''
-        Add-ChromaTextSegment $promptRow 'main' $cyan ''
-        Add-ChromaTextSegment $promptRow '] ' $foreground ''
-        Add-ChromaTextSegment $promptRow '>' $foreground ''
-        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background $foreground -Plain:$Plain -Width $width
-    }
-    elseif ($Record.Preset -ceq 'twoLine') {
-        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background $foreground -Plain:$Plain -Width $width
-        $chevron = New-Object System.Collections.Generic.List[psobject]
-        Add-ChromaTextSegment $chevron '>' $foreground ''
-        Add-ChromaPreviewRow $lines $chevron.ToArray() $background $foreground -Plain:$Plain -Width $width
-    }
-    else {
-        Add-ChromaTextSegment $promptRow ' >' $foreground ''
-        Add-ChromaPreviewRow $lines $promptRow.ToArray() $background $foreground -Plain:$Plain -Width $width
-    }
+    Add-ChromaTextSegment $promptRow ' >' $foreground ''
+    Add-ChromaPreviewRow $lines $promptRow.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $command = New-Object System.Collections.Generic.List[psobject]
     $commandHex = Get-ChromaPreviewTokenHex -TokenColors $tokenColors -Palette $colors -Token 'Command'
@@ -677,21 +664,6 @@ function Get-ChromaPreviewLines {
     $commentHex = Get-ChromaPreviewTokenHex -TokenColors $tokenColors -Palette $colors -Token 'Comment'
     Add-ChromaTextSegment $comment '# cached theme' $commentHex ''
     Add-ChromaPreviewRow $lines $comment.ToArray() $background $foreground -Plain:$Plain -Width $width
-
-    $gitHead = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $gitHead 'Changes to be committed:' $foreground ''
-    Add-ChromaPreviewRow $lines $gitHead.ToArray() $background $foreground -Plain:$Plain -Width $width
-    $staged = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $staged '  new file:   ' $foreground ''
-    Add-ChromaTextSegment $staged 'src/Ready.ps1' $green ''
-    Add-ChromaPreviewRow $lines $staged.ToArray() $background $foreground -Plain:$Plain -Width $width
-    $dirtyHead = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $dirtyHead 'Changes not staged for commit:' $foreground ''
-    Add-ChromaPreviewRow $lines $dirtyHead.ToArray() $background $foreground -Plain:$Plain -Width $width
-    $unstaged = New-Object System.Collections.Generic.List[psobject]
-    Add-ChromaTextSegment $unstaged '  modified:   ' $foreground ''
-    Add-ChromaTextSegment $unstaged 'src/Theme.ps1' $red ''
-    Add-ChromaPreviewRow $lines $unstaged.ToArray() $background $foreground -Plain:$Plain -Width $width
 
     $mode = New-Object System.Collections.Generic.List[psobject]
     Add-ChromaTextSegment $mode 'd----  ' $brightBlack ''

@@ -24,6 +24,17 @@ function Get-ChromaProfileKind {
     if ($source -ceq 'Windows.Terminal.PowershellCore') { return 'core' }
     if ($guid -eq '574e775e-4f2a-5b96-ac1e-a2962a402336') { return 'core' }
     if ($guid -eq '61c54bbd-c2c6-5271-96e7-009a87ff44bf') { return 'desktop' }
+    # Inspect the executable without evaluating any part of the command line.
+    $commandline = Get-ChromaJsonPropertyString $Node 'commandline'
+    $executable = [regex]::Match([string]$commandline, '^\s*(?:&\s*)?(?:"([^"]+)"|''([^'']+)''|([^\s]+))')
+    if ($executable.Success) {
+        $token = $executable.Groups[1].Value
+        if (-not $token) { $token = $executable.Groups[2].Value }
+        if (-not $token) { $token = $executable.Groups[3].Value }
+        $leaf = ($token -split '[\\/]')[-1]
+        if ($leaf -eq 'pwsh' -or $leaf -eq 'pwsh.exe') { return 'core' }
+        if ($leaf -eq 'powershell' -or $leaf -eq 'powershell.exe') { return 'desktop' }
+    }
     if ($name -ceq 'Windows PowerShell') { return 'desktop' }
     return $null
 }
@@ -858,17 +869,6 @@ function New-ChromaSettingsPlan {
     # New root keys share one insert. Two inserts at the same closing brace overlap.
     $rootPairs = @()
     $images = @()
-    $backgroundValue = $null
-    $appearance = Get-ChromaDictValue $Record.Document 'appearance'
-    $imageRel = Get-ChromaDictValue $appearance 'backgroundImage'
-    if ($imageRel) {
-        $imagePlan = Get-ChromaBackgroundPlan -SettingsPath $SettingsPath -Slug $Record.Slug -Relative ([string]$imageRel) -ThemeDirectory $Record.Directory
-        $images += $imagePlan
-        $backgroundValue = $imagePlan.Reference
-        if ($backgroundValue -match '^(?i:https?://|ms-appx:)') {
-            Stop-Chroma 3 'Refusing to write a remote background image.'
-        }
-    }
     if (-not $schemesProp) {
         $createdSchemesProperty = $true
         $rootIndent = Get-ChromaLineIndent $Text ([int]$doc.Root.Start)
@@ -905,104 +905,7 @@ function New-ChromaSettingsPlan {
     $windowThemeSource = $null
     $createdThemesProperty = $false
     $versionCache = Get-ChromaCacheEntries $VersionCache
-    if ($NoWindowTheme) {
-        $windowThemeReason = 'Skipped the window theme because -NoWindowTheme was specified.'
-    }
-    else {
-        $detected = $null
-        try {
-            $resolved = Resolve-ChromaWindowsTerminalVersion -Cache $versionCache -SettingsPath $SettingsPath
-            $detected = $resolved.Result
-            $versionCache = Get-ChromaCacheEntries $resolved.Cache
-        }
-        catch {
-            $detected = $null
-        }
-        if ($detected -and $detected.Version) { $windowThemeVersion = $detected.Version.ToString() }
-        if ($detected -and $detected.Source) { $windowThemeSource = [string]$detected.Source }
-        if ($null -eq $detected -or $detected.Status -ne 'supported') {
-            $windowThemeWarn = $true
-            if ($detected -and $detected.Detail) { $windowThemeReason = [string]$detected.Detail }
-            else { $windowThemeReason = $script:ChromaWindowThemeUnknown }
-        }
-        else {
-            $metadata = Get-ChromaDictValue $Record.Document 'metadata'
-            $tone = [string](Get-ChromaDictValue $metadata 'tone')
-            if ($tone -ne 'light' -and $tone -ne 'dark') {
-                $windowThemeWarn = $true
-                $windowThemeReason = "Skipped the window theme because metadata.tone '$tone' is not light or dark."
-            }
-            else {
-                $blocker = Get-ChromaWindowThemeBlocker -Root $doc.Root -ThemeName $schemeName -OwnedNames $OwnedWindowThemes
-                if ($blocker) {
-                    $windowThemeWarn = $true
-                    $windowThemeReason = $blocker
-                }
-                else {
-                    $background = [string](Get-ChromaDictValue $colors 'background')
-                    $foreground = [string](Get-ChromaDictValue $colors 'foreground')
-                    $tabRowBackground = Get-ChromaMixedHex -Background $background -Foreground $foreground -Percent 8
-                    # Inactive tabs use the same 8% mix as the tab row. The dimmer 3% mix is only
-                    # the tab row while the window itself is unfocused.
-                    $tabUnfocusedBackground = $tabRowBackground
-                    $tabRowUnfocusedBackground = Get-ChromaMixedHex -Background $background -Foreground $foreground -Percent 3
-                    $themesProp = Find-ChromaJsonProperty $doc.Root 'themes'
-                    $existingTheme = $null
-                    if ($themesProp) {
-                        foreach ($element in @($themesProp.Value.Elements)) {
-                            if ($element.Kind -ne 'Object') { continue }
-                            if ((Get-ChromaJsonPropertyString $element 'name') -ceq $schemeName) { $existingTheme = $element }
-                        }
-                    }
-                    $themeJson = ConvertTo-ChromaJsonString $schemeName
-                    $themeKey = Find-ChromaJsonProperty $doc.Root 'theme'
-                    # Record the global theme key before the themes-array element so undo
-                    # removes that last root property first, then the themes element.
-                    $themePair = $null
-                    if (-not $themeKey) {
-                        $themePair = [pscustomobject]@{ Name = 'theme'; Json = $themeJson }
-                        $entries.Add((New-ChromaEntry -Type 'settingsProperty' -Property 'theme' -PriorText $null -WrittenText $themeJson))
-                    }
-                    else {
-                        $priorKey = Get-ChromaJsonSlice $Text ([int]$themeKey.Value.Start) ([int]$themeKey.Value.End)
-                        $edits += [pscustomobject]@{ Start = [int]$themeKey.Value.Start; End = [int]$themeKey.Value.End; Text = $themeJson }
-                        $entries.Add((New-ChromaEntry -Type 'settingsProperty' -Property 'theme' -PriorText $priorKey -WrittenText $themeJson))
-                    }
-                    $themeIndent = $unit
-                    if (-not $themesProp) {
-                        $createdThemesProperty = $true
-                        $rootIndent = Get-ChromaLineIndent $Text ([int]$doc.Root.Start)
-                        $propIndent = $rootIndent + $unit
-                        if (@($doc.Root.Properties).Count -gt 0) {
-                            $propIndent = Get-ChromaLineIndent $Text ([int]@($doc.Root.Properties)[0].NameStart)
-                            if (-not $propIndent) { $propIndent = $unit }
-                        }
-                        $themeIndent = $propIndent + $unit
-                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
-                        $arrayJson = '[' + $newline + $themeIndent + $themeText + $newline + $propIndent + ']'
-                        $rootPairs += [pscustomobject]@{ Name = 'themes'; Json = $arrayJson }
-                        $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $null -WrittenText $themeText))
-                    }
-                    elseif (-not $existingTheme) {
-                        $themeIndent = Get-ChromaArrayElementIndent -Text $Text -ArrayNode $themesProp.Value -IndentUnit $unit
-                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
-                        $edits += @(Get-ChromaArrayInsertEdits -Text $Text -ArrayNode $themesProp.Value -ElementJson $themeText -IndentUnit $unit -Newline $newline)
-                        $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $null -WrittenText $themeText))
-                    }
-                    else {
-                        $themeIndent = Get-ChromaLineIndent $Text ([int]$existingTheme.Start)
-                        if (-not $themeIndent) { $themeIndent = $unit }
-                        $themeText = Format-ChromaWindowThemeText -ThemeName $schemeName -TabRowBackground $tabRowBackground -TabUnfocusedBackground $tabUnfocusedBackground -TabRowUnfocusedBackground $tabRowUnfocusedBackground -ApplicationTheme $tone -Indent $themeIndent -Unit $unit -Newline $newline
-                        $priorTheme = Get-ChromaJsonSlice $Text ([int]$existingTheme.Start) ([int]$existingTheme.End)
-                        $edits += [pscustomobject]@{ Start = [int]$existingTheme.Start; End = [int]$existingTheme.End; Text = $themeText }
-                        $entries.Add((New-ChromaEntry -Type 'windowTheme' -Name $schemeName -PriorText $priorTheme -WrittenText $themeText))
-                    }
-                    if ($themePair) { $rootPairs += $themePair }
-                    $windowThemeWritten = $true
-                }
-            }
-        }
-    }
+    # Palettes never change global window styling. Legacy undo remains supported.
     $insertedCommentComma = $false
     if ($rootPairs.Count -gt 0) {
         $rootProps = @($doc.Root.Properties)
@@ -1023,8 +926,7 @@ function New-ChromaSettingsPlan {
     $wantCore = (-not $CurrentOnly) -or ($edition -eq 'Core')
     $list = Get-ChromaProfileListNode $doc.Root
     $matched = 0
-    # PowerShell profiles get the full theme. Other profiles, when opted in,
-    # get colorScheme only. profiles.defaults is never a list entry.
+    # All selected profiles receive only colorScheme. profiles.defaults is never a list entry.
     $handledStarts = @{}
     $sharedGuidCounts = @{}
     if ($list) {
@@ -1061,33 +963,6 @@ function New-ChromaSettingsPlan {
             $profileIndex++
             $pairs = New-Object System.Collections.Generic.List[psobject]
             $pairs.Add([pscustomobject]@{ Name = 'colorScheme'; Json = (ConvertTo-ChromaJsonString $schemeName) })
-            $font = Get-ChromaDictValue $appearance 'font'
-            $fontPairs = @()
-            if ($font) {
-                foreach ($sub in @('face', 'size', 'weight')) {
-                    if ($font.Contains($sub)) {
-                        $fontPairs += [pscustomobject]@{ Name = $sub; Json = (ConvertTo-ChromaSettingLiteral $font[$sub]) }
-                    }
-                }
-            }
-            foreach ($key in @('opacity', 'useAcrylic', 'backgroundImageStretchMode', 'backgroundImageOpacity', 'backgroundImageAlignment', 'cursorShape', 'cursorHeight', 'padding', 'intenseTextStyle')) {
-                if ($appearance -and $appearance.Contains($key)) {
-                    $pairs.Add([pscustomobject]@{ Name = $key; Json = (ConvertTo-ChromaSettingLiteral $appearance[$key]) })
-                }
-            }
-            if ($backgroundValue) {
-                $pairs.Add([pscustomobject]@{ Name = 'backgroundImage'; Json = (ConvertTo-ChromaJsonString $backgroundValue) })
-            }
-            $fontProp = Find-ChromaJsonProperty $profile 'font'
-            if ($fontPairs.Count -gt 0 -and $fontProp -and $fontProp.Value.Kind -eq 'Object') {
-                $edits += @(Add-ChromaValueEdits -Text $Text -ObjectNode $fontProp.Value -Pairs $fontPairs -IndentUnit $unit -Newline $newline -Entries $entries -Identity $identity -PropertyPrefix 'font')
-            }
-            elseif ($fontPairs.Count -gt 0) {
-                $bits = @()
-                foreach ($pair in $fontPairs) { $bits += ((ConvertTo-ChromaJsonString $pair.Name) + ': ' + $pair.Json) }
-                $fontJson = '{' + ($bits -join ', ') + '}'
-                $pairs.Add([pscustomobject]@{ Name = 'font'; Json = $fontJson })
-            }
             $edits += @(Add-ChromaValueEdits -Text $Text -ObjectNode $profile -Pairs @($pairs) -IndentUnit $unit -Newline $newline -Entries $entries -Identity $identity -PropertyPrefix '')
         }
     }
@@ -1100,9 +975,7 @@ function New-ChromaSettingsPlan {
     $extraWritten = New-Object System.Collections.Generic.List[string]
     foreach ($extra in @($selection.Write)) {
         if ($null -eq $extra) { continue }
-        # colorScheme only. Font, acrylic, background image, and cursor shape
-        # stay on the PowerShell profiles. The scheme itself carries the 16
-        # colors, background, foreground, and cursor color.
+        # The scheme carries the palette, background, foreground, and cursor color.
         $extraShared = $false
         if ($extra.PSObject.Properties['SharedGuid']) { $extraShared = [bool]$extra.SharedGuid }
         $extraIdentity = [pscustomobject]@{

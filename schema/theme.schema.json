@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
   "title": "Chroma theme",
-  "description": "One Chroma theme per file. File extension: .tctheme.json. schemaVersion 1.0. A theme is declarative data for Windows Terminal and a fixed PowerShell prompt template. It cannot carry script, URLs to executable config, or unknown keys. schemaVersion selects the rules. $schema is an optional editor hint.",
+  "description": "One Chroma theme per file. File extension: .tctheme.json. schemaVersion 1.0. A palette is declarative color data for Windows Terminal and PowerShell output. Legacy appearance and prompt-layout fields remain valid but are ignored when applying. It cannot carry script, URLs to executable config, or unknown keys. schemaVersion selects the rules. $schema is an optional editor hint.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "metadata", "colors"],

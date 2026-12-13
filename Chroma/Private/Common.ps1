@@ -1228,6 +1228,21 @@ function Resolve-ChromaProviderPath {
     return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
 }
 
+function Resolve-ChromaThemeInputPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    try {
+        $provider = $null
+        $drive = $null
+        $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+        if ($provider.Name -ne 'FileSystem') { throw 'Theme paths must use the FileSystem provider.' }
+        return $full
+    }
+    catch {
+        Set-ChromaExceptionOp -Exception $_.Exception -Op 'read'
+        Stop-Chroma 3 ("Could not resolve theme path '$Path'. Use a file path or a filesystem PSDrive. " + $_.Exception.Message) -Exception $_.Exception
+    }
+}
+
 function Resolve-ChromaFileTarget {
     param([Parameter(Mandatory = $true)][string]$Path)
     # A caller may pass a PowerShell-relative path. .NET would resolve that

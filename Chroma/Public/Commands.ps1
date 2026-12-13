@@ -67,7 +67,6 @@ function Get-ChromaTheme {
             $row.Add('tone', $record.Tone)
             $row.Add('source', $record.Source)
             $row.Add('path', $record.Path)
-            $row.Add('preset', $record.Preset)
             $row.Add('scheme', $record.Scheme)
             $row.Add('colors', $record.Colors)
             $themes.Add($row)
@@ -106,8 +105,8 @@ function Get-ChromaTheme {
 }
 
 # Sentences for chroma current.
-$script:ChromaCurrentNoTheme = 'No Chroma theme is applied. Run chroma list to pick one.'
-$script:ChromaDesktopPromptHint = "Windows PowerShell 5.1 tabs won't get this theme's prompt colors until you run chroma install."
+$script:ChromaCurrentNoTheme = 'No palette is active. Run chroma to pick one.'
+$script:ChromaDesktopPromptHint = "Windows PowerShell 5.1 tabs need chroma install to load PowerShell output colors."
 $script:ChromaCurrentNotFoundSuffix = ' (its theme file is no longer installed)'
 $script:ChromaCurrentUnreadableSuffix = " (its theme file couldn't be read)"
 $script:ChromaCurrentInvalidSuffix = " (its theme file isn't a valid theme)"
@@ -129,8 +128,7 @@ function Format-ChromaCurrentText {
     if ($Broken -eq 'invalid') { return ($Slug + $script:ChromaCurrentInvalidSuffix) }
     if ($Broken -eq 'read') { return ($Slug + $script:ChromaCurrentUnreadableSuffix) }
     if ($Missing) { return ($Slug + $script:ChromaCurrentNotFoundSuffix) }
-    # Same fields as a chroma list row, without the marker or the swatch.
-    return ($Slug + '  ' + $Name + '  ' + $Tone)
+    return ("Active palette: $Name ($Tone)`nChange palette: chroma | Restore pre-Chroma colors: chroma undo")
 }
 
 function Get-ChromaCurrentTheme {
@@ -229,7 +227,7 @@ function Get-ChromaCurrentTheme {
 function Show-ChromaTheme {
     <#
     .SYNOPSIS
-        Renders a canned prompt, git status, and error line in a theme's colors without applying it.
+        Previews palette colors and sample PowerShell output without applying them.
     #>
     [CmdletBinding()]
     param(
@@ -258,43 +256,16 @@ function Show-ChromaTheme {
     $tokenColors = Get-ChromaDictValue $ps 'colors'
     $tokenError = Get-ChromaDictValue $tokenColors 'Error'
     if ($tokenError) { $errorHex = [string]$tokenError }
-    $preset = $record.Preset
-    $location = 'C:\src\chroma'
-    $promptLines = @()
-    if ($preset -ceq 'twoLine') {
-        $promptLines = @($location, '>')
-    }
-    elseif ($preset -ceq 'pathAndBranch') {
-        $promptLines = @($location + ' main >')
-    }
-    else {
-        $promptLines = @($location + ' >')
-    }
-    $gitRows = @(
-        [pscustomobject]@{ Path = 'src/Ready.ps1'; State = 'staged'; Color = $green },
-        [pscustomobject]@{ Path = 'src/Theme.ps1'; State = 'unstaged'; Color = $red }
-    )
     $errorText = Get-ChromaSampleErrorText
     if ($Json) {
-        $git = New-Object System.Collections.Generic.List[psobject]
-        foreach ($row in $gitRows) {
-            $item = New-Object System.Collections.Specialized.OrderedDictionary
-            $item.Add('path', $row.Path)
-            $item.Add('state', $row.State)
-            $item.Add('color', $row.Color)
-            $git.Add($item)
-        }
-        $promptObj = New-Object System.Collections.Specialized.OrderedDictionary
-        $promptObj.Add('preset', $preset)
-        $promptObj.Add('lines', @($promptLines))
-        $promptObj.Add('foreground', $foreground)
-        $promptObj.Add('background', $background)
         $errorObj = New-Object System.Collections.Specialized.OrderedDictionary
         $errorObj.Add('text', $errorText)
         $errorObj.Add('color', $errorHex)
         $samples = New-Object System.Collections.Specialized.OrderedDictionary
-        $samples.Add('prompt', $promptObj)
-        $samples.Add('gitStatus', $git.ToArray())
+        $samples.Add('foreground', $foreground)
+        $samples.Add('background', $background)
+        $samples.Add('success', $green)
+        $samples.Add('warning', [string](Get-ChromaDictValue $colors 'yellow'))
         $samples.Add('error', $errorObj)
         $payload = New-Object System.Collections.Specialized.OrderedDictionary
         $payload.Add('ok', $true)
@@ -302,7 +273,6 @@ function Show-ChromaTheme {
         $payload.Add('slug', $record.Slug)
         $payload.Add('name', $record.Name)
         $payload.Add('tone', $record.Tone)
-        $payload.Add('preset', $preset)
         $payload.Add('scheme', $record.Scheme)
         $payload.Add('samples', $samples)
         $global:LASTEXITCODE = 0
@@ -401,11 +371,8 @@ function Import-ChromaTheme {
         [switch]$Force,
         [switch]$Json
     )
-    $full = $Path
-    if (-not [System.IO.Path]::IsPathRooted($full)) {
-        $full = Join-Path (Get-Location) $Path
-    }
     try {
+        $full = Resolve-ChromaThemeInputPath $Path
         $doc = Read-ChromaThemeDocument -Path $full -RequireAsset
     }
     catch {
@@ -722,6 +689,8 @@ function Set-ChromaTheme {
         [Parameter(Mandatory = $true, Position = 0)]
         [string]$Slug,
         [switch]$CurrentOnly,
+        [string]$Scope,
+        [switch]$KeepPrompt,
         [switch]$Force,
         [switch]$NoWindowTheme,
         [AllowEmptyCollection()]
@@ -734,6 +703,21 @@ function Set-ChromaTheme {
     Enter-ChromaDirectCall
     try {
     Reset-ChromaUndoAttempt
+    if ($PSBoundParameters.ContainsKey('Scope')) {
+        if ($Scope -notin @('CurrentEdition', 'BothEditions', 'AllProfiles')) {
+            Write-ChromaFailure -Code 2 -Message '-Scope must be CurrentEdition, BothEditions, or AllProfiles.' -Json:$Json
+            return
+        }
+        if ($PSBoundParameters.ContainsKey('CurrentOnly') -or $PSBoundParameters.ContainsKey('AllProfiles')) {
+            Write-ChromaFailure -Code 2 -Message 'Pass -Scope or the legacy scope switches, not both.' -Json:$Json
+            return
+        }
+        $CurrentOnly = ($Scope -eq 'CurrentEdition')
+        $AllProfiles = ($Scope -eq 'AllProfiles')
+    }
+    elseif (-not $PSBoundParameters.ContainsKey('CurrentOnly') -and -not $AllProfiles) {
+        $CurrentOnly = $true
+    }
     if ($AllProfiles -and $PSBoundParameters.ContainsKey('Profiles')) {
         Write-ChromaFailure -Code 2 -Message 'chroma: Pass -Profiles or -AllProfiles, not both.' -Json:$Json
         return
@@ -811,6 +795,8 @@ function Set-ChromaTheme {
             return
         }
     }
+    # Kept in the state/JSON contract for older clients: prompts are always preserved.
+    $preservePrompt = $true
     # A recorded settings file that is now a folder stops apply before any
     # write, including when this session's discovery points at a different file.
     # The record stays. Undo and uninstall use this same sentence.
@@ -1161,7 +1147,7 @@ function Set-ChromaTheme {
     if ($extraWrittenNames.Count -gt 0) {
         $extraVerb = 'get'
         if ($extraWrittenNames.Count -eq 1) { $extraVerb = 'gets' }
-        $extraNote = (Format-ChromaEnglishList -Items @($extraWrittenNames.ToArray())) + ' ' + $extraVerb + ' the color scheme only: the 16 colors, background, foreground, and cursor. The prompt, PSReadLine, and PSStyle stay on PowerShell.'
+        $extraNote = (Format-ChromaEnglishList -Items @($extraWrittenNames.ToArray())) + ' ' + $extraVerb + ' the color scheme only. Syntax and output colors apply only in PowerShell.'
     }
     foreach ($plan in $plans) {
         if ($plan.WindowThemeWarn -and $plan.WindowThemeReason) {
@@ -1204,6 +1190,8 @@ function Set-ChromaTheme {
     foreach ($styleLine in @($stylePlan.PlanLines)) {
         if ($styleLine) { $planLines += [string]$styleLine }
     }
+    if ($preservePrompt) { $planLines += 'Keep your existing prompt' }
+    $planLines += 'The tab row affects every Windows Terminal profile unless -NoWindowTheme is set.'
     $targetName = $record.Scheme
     if (-not $PSCmdlet.ShouldProcess($targetName, "Apply theme $($record.Slug)")) {
         $global:LASTEXITCODE = 0
@@ -1214,6 +1202,7 @@ function Set-ChromaTheme {
             $payload.Add('whatIf', $true)
             $payload.Add('slug', $record.Slug)
             $payload.Add('scheme', $record.Scheme)
+            $payload.Add('keepPrompt', $preservePrompt)
             $payload.Add('plan', @($planLines))
             $payload.Add('extraProfiles', @($extraWrittenNames.ToArray()))
             $payload.Add('windowTheme', (New-ChromaWindowThemeJson $plans))
@@ -1269,6 +1258,15 @@ function Set-ChromaTheme {
         if ($carryCreated) { $file.Add('created', $true) }
         $files.Add($file)
     }
+    foreach ($oldFile in @(Get-ChromaDictValue $state 'files')) {
+        if ($null -eq $oldFile -or (Get-ChromaDictValue $oldFile 'kind') -ne 'profile') { continue }
+        $oldPath = [string](Get-ChromaDictValue $oldFile 'path')
+        $included = $false
+        foreach ($plan in $profilePlans) {
+            if (Test-ChromaSameSettingsPath $oldPath $plan.Path) { $included = $true; break }
+        }
+        if (-not $included) { $files.Add($oldFile) }
+    }
     # Keep the first pre-Chroma PSReadLine snapshot across later applies.
     $snapshot = $null
     if ($state) { $snapshot = Get-ChromaDictValue $state 'psReadLinePrevious' }
@@ -1276,6 +1274,8 @@ function Set-ChromaTheme {
     $newState = New-Object System.Collections.Specialized.OrderedDictionary
     $newState.Add('version', 1)
     $newState.Add('activeSlug', $record.Slug)
+    $newState.Add('keepPrompt', $preservePrompt)
+    $newState.Add('activeEditions', @($profilePlans | ForEach-Object { $_.Edition }))
     if ($previousSlug) { $newState.Add('previousSlug', [string]$previousSlug) } else { $newState.Add('previousSlug', $null) }
     $newState.Add('ownedSchemes', @($owned))
     $newState.Add('ownedWindowThemes', @($ownedWindow))
@@ -1283,6 +1283,12 @@ function Set-ChromaTheme {
     $newState.Add('extraProfiles', @($extraProfiles.ToArray()))
     $newState.Add('files', $files.ToArray())
     if ($snapshot) { $newState.Add('psReadLinePrevious', $snapshot) } else { $newState.Add('psReadLinePrevious', $null) }
+    $readline = Get-ChromaPsReadLineModule
+    $readlineApplied = $null
+    if ($readline -and $readline.Version -ge $script:ChromaPsReadLineMinimum) {
+        $readlineApplied = Get-ChromaPsReadLineAppliedColors -Document $record.Document -Version $readline.Version -PredictionVersion $script:ChromaPsReadLinePrediction
+    }
+    if ($readlineApplied) { $newState.Add('psReadLineApplied', $readlineApplied.Map) }
     if ($stylePlan.Previous) { $newState.Add('psStylePrevious', $stylePlan.Previous) } else { $newState.Add('psStylePrevious', $null) }
     if ($stylePlan.Applied) { $newState.Add('psStyleApplied', $stylePlan.Applied) } else { $newState.Add('psStyleApplied', $null) }
     $hintAlready = $false
@@ -1349,7 +1355,7 @@ function Set-ChromaTheme {
             }
             Write-ChromaUtf8File -Path $profilePlan.Path -Text $profilePlan.NewText -Bom ([bool]$profilePlan.Bom)
         }
-        Update-ChromaCreatedProfileStamps -State $newState
+        Update-ChromaCreatedProfileStamps -State $newState -Paths @($profilePlans | ForEach-Object { $_.Path })
     }
     catch {
         foreach ($plan in $plans) {
@@ -1438,6 +1444,7 @@ function Set-ChromaTheme {
         $payload.Add('slug', $record.Slug)
         $payload.Add('name', $record.Name)
         $payload.Add('scheme', $record.Scheme)
+        $payload.Add('keepPrompt', $preservePrompt)
         $payload.Add('settings', @($plans | ForEach-Object { $_.Path }))
         $payload.Add('profiles', @($profilePlans | ForEach-Object { $_.Path }))
         $payload.Add('extraProfiles', @($extraWrittenNames.ToArray()))
@@ -1477,7 +1484,7 @@ function Set-ChromaTheme {
 }
 
 function Update-ChromaCreatedProfileStamps {
-    param($State)
+    param($State, [string[]]$Paths)
     if (-not $State) { return }
     $changed = $false
     foreach ($file in @(Get-ChromaDictValue $State 'files')) {
@@ -1487,6 +1494,7 @@ function Update-ChromaCreatedProfileStamps {
         if ($null -eq $created -or -not [bool]$created) { continue }
         $path = [string](Get-ChromaDictValue $file 'path')
         if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        if ($Paths -and $path -notin $Paths) { continue }
         $item = Get-Item -LiteralPath $path
         if ($file -is [System.Collections.IDictionary]) {
             $file['size'] = [int64]$item.Length
@@ -1835,13 +1843,13 @@ function Restore-ChromaTheme {
         }
         $newState.Add('extraProfiles', @($keptExtras.ToArray()))
     }
+    $newState.Add('activeEditions', @(Get-ChromaDictValue $state 'activeEditions'))
     $newState.Add('files', @($keptFiles.ToArray()))
     $newState.Add('psReadLinePrevious', $null)
     $newState.Add('psStylePrevious', $null)
     $newState.Add('psStyleApplied', $null)
     Write-ChromaState $newState
-    Restore-ChromaPsReadLineColors (Get-ChromaDictValue $state 'psReadLinePrevious')
-    Reset-ChromaPrompt
+    Restore-ChromaPsReadLineColors -Snapshot (Get-ChromaDictValue $state 'psReadLinePrevious') -Applied (Get-ChromaDictValue $state 'psReadLineApplied')
     try {
         $styleUndoPlan = Restore-ChromaPsStyle -State $state -Apply
     }
@@ -1875,15 +1883,15 @@ function Restore-ChromaTheme {
         $payload.Add('warnings', @($undoWarnings))
         $payload.Add('psStyle', (ConvertTo-ChromaPsStyleUndoJson $styleUndoPlan))
         if (Test-ChromaModuleOnPath) {
-            $payload.Add('notice', 'The theme is removed and chroma is still available in new tabs.')
+            $payload.Add('notice', 'Chroma is still installed. Run chroma to pick another palette.')
         }
         Write-Output (ConvertTo-ChromaResultJson $payload)
         return
     }
-    if ($conflicts.Count -eq 0) { Write-ChromaHostMessage -Message 'Restored the previous Chroma settings.' }
-    else { Write-ChromaHostMessage -Message 'Restored unchanged Chroma settings and left edited keys in place.' }
+    if ($conflicts.Count -eq 0) { Write-ChromaHostMessage -Message 'Restored your pre-Chroma colors.' }
+    else { Write-ChromaHostMessage -Message 'Restored your pre-Chroma colors where possible and kept settings you edited afterward.' }
     if (Test-ChromaModuleOnPath) {
-        Write-ChromaHostMessage -Message 'The theme is removed and chroma is still available in new tabs.'
+        Write-ChromaHostMessage -Message 'Chroma is still installed. Run chroma to pick another palette.'
     }
     }
     finally {
@@ -1904,8 +1912,8 @@ function Test-ChromaTheme {
         [switch]$Json
     )
     # GetFullPath follows the process directory, which Set-Location does not update.
-    $full = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     try {
+        $full = Resolve-ChromaThemeInputPath $Path
         $null = Read-ChromaThemeDocument -Path $full -RequireAsset -AuditAssets
     }
     catch {
@@ -1938,7 +1946,7 @@ function Test-ChromaTheme {
 function Import-ChromaSession {
     <#
     .SYNOPSIS
-        Loads the active theme's prompt, PSReadLine colors, and PSStyle formatting colors.
+        Loads the active palette's PSReadLine and PowerShell output colors.
     #>
     [CmdletBinding()]
     param()
@@ -1953,13 +1961,14 @@ function Import-ChromaSession {
     $slug = $null
     if ($state) { $slug = Get-ChromaDictValue $state 'activeSlug' }
     if (-not $slug) { return }
+    $editions = Get-ChromaDictValue $state 'activeEditions'
+    if ($editions -and (Get-ChromaEdition) -notin $editions) { return }
     if (([string]$slug) -notmatch $script:ChromaSlugRegex) { return }
     $record = Resolve-ChromaThemeRecord -Slug ([string]$slug)
     if (-not $record) {
         Write-ChromaHostMessage -Warning -Message "Chroma theme '$slug' is not available."
         return
     }
-    Set-ChromaPromptFromDocument $record.Document
     # Profile startup in pwsh -Command or a script must not warn about PSReadLine.
     Update-ChromaSessionColors $record.Document
     try {
@@ -2007,11 +2016,11 @@ function Get-ChromaEditDistance {
 function Get-ChromaUnknownCommandMessage {
     param([AllowNull()][string]$Command)
     $shown = [string]$Command
-    $base = "Unknown command '$shown'. Use list, current, preview, apply, import, install, uninstall, undo, or validate."
+    $base = "Unknown command '$shown'. Use list, current, preview, apply, pick, doctor, import, install, uninstall, undo, validate, or help."
     $bestDistance = [int]::MaxValue
     $bestKind = ''
     $bestName = ''
-    foreach ($candidate in @('list', 'current', 'preview', 'apply', 'import', 'install', 'uninstall', 'undo', 'validate')) {
+    foreach ($candidate in @('list', 'current', 'preview', 'apply', 'pick', 'doctor', 'import', 'install', 'uninstall', 'undo', 'validate', 'help')) {
         $distance = Get-ChromaEditDistance -Left $shown -Right $candidate
         if ($distance -lt $bestDistance) {
             $bestDistance = $distance
@@ -2041,7 +2050,7 @@ function Get-ChromaUnknownCommandMessage {
 function chroma {
     <#
     .SYNOPSIS
-        Dispatches Chroma commands: list, current, preview, apply, import, install, uninstall, undo, validate.
+        Dispatches Chroma commands, including pick, doctor, and help.
     .DESCRIPTION
         chroma sets $LASTEXITCODE and returns. It does not call exit.
         From pwsh -Command, finish with exit $LASTEXITCODE when the process exit code matters.
@@ -2055,6 +2064,8 @@ function chroma {
         [switch]$Json,
         [switch]$Force,
         [switch]$CurrentOnly,
+        [string]$Scope,
+        [switch]$KeepPrompt,
         [switch]$NoWindowTheme,
         [AllowEmptyCollection()]
         [AllowEmptyString()]
@@ -2067,36 +2078,7 @@ function chroma {
     $name = ''
     if ($Command) { $name = $Command.ToLowerInvariant() }
     $cliAction = Get-ChromaEffectiveErrorAction -Cmdlet $PSCmdlet -LocalAction ([string]$ErrorActionPreference)
-    if (-not $name -or $name -eq 'help') {
-        $help = @(
-            'Usage: chroma <command> [argument] [-Json] [-Force] [-CurrentOnly] [-NoWindowTheme] [-Profiles <name>] [-AllProfiles] [-WhatIf]',
-            '  list                     List themes, dark then light, with a 16-color swatch',
-            '  current                  Show the applied theme slug, name, and tone',
-            '  preview <slug>           Render a sample session and a 16-color swatch',
-            '  apply <slug>             Apply a theme (-CurrentOnly for this edition, -NoWindowTheme to skip the tab row)',
-            '  <slug>                   Apply that theme. chroma linen is chroma apply linen. -Profiles and -AllProfiles pass through',
-            '  import <file>            Validate and install a theme (-Force to replace)',
-            '  install                  Copy Chroma into the user module folders',
-            '  uninstall                Undo the theme and remove the installed module (-RemoveThemes also deletes imported themes, -RemoveBackups deletes older backups and keeps backups this uninstall just made)',
-            '  undo                     Revert keys Chroma wrote, including color schemes on other profiles. Chroma stays installed',
-            '  validate <file>          Check a theme file',
-            'Other Windows Terminal profiles get the color scheme only: the 16 colors, background, foreground, and cursor. The prompt, PSReadLine, and PSStyle stay on PowerShell. Git Bash in its own mintty window, outside Windows Terminal, is not supported yet. chroma undo is the only way back to PowerShell-only.',
-            'Exit codes: 0 success, 1 unknown slug, 2 unknown command or usage error or invalid theme, 3 file could not be read or written.'
-        )
-        if (-not $name) {
-            $global:LASTEXITCODE = 2
-            if ($Json) {
-                Write-ChromaFailure -Code 2 -Message 'Missing command. Use list, current, preview, apply, import, install, uninstall, undo, or validate.' -Json
-                return
-            }
-            $help | ForEach-Object { Write-Output $_ }
-            Write-ChromaCliError -Message 'Missing command. Use list, current, preview, apply, import, install, uninstall, undo, or validate.' -Cmdlet $PSCmdlet -Action $cliAction
-            return
-        }
-        $global:LASTEXITCODE = 0
-        $help | ForEach-Object { Write-Output $_ }
-        return
-    }
+    if (-not $name) { $name = 'home' }
     $script:ChromaUndoEntryFailed = $false
     $script:ChromaInsideCli = $true
     # Hash the theme catalog once for this command. Help returns above and
@@ -2112,6 +2094,10 @@ function chroma {
         $framesBefore = Get-ChromaErrorFrameSnapshots
         try {
         $known = @{
+            home      = $true
+            help      = $true
+            doctor    = $true
+            pick      = $true
             list      = $true
             current   = $true
             preview   = $true
@@ -2134,8 +2120,9 @@ function chroma {
                 if ($unreadableTheme) { Stop-Chroma 3 ([string]$unreadableTheme.Message) -Exception $unreadableTheme.Exception }
             }
         }
+        Assert-ChromaCliParameters -Command $name -Bound $PSBoundParameters
         $profilesBound = $PSBoundParameters.ContainsKey('Profiles')
-        if ($name -ne 'apply') {
+        if ($name -notin @('apply', 'pick')) {
             if ($profilesBound -or $AllProfiles) {
                 $flag = '-Profiles'
                 if ($AllProfiles -and -not $profilesBound) { $flag = '-AllProfiles' }
@@ -2150,6 +2137,29 @@ function chroma {
         $script:ChromaKeepExitCode = $false
         $global:LASTEXITCODE = 0
         switch ($name) {
+            'home' {
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
+                if (-not $Json -and (Test-ChromaPickerHost)) { Select-ChromaTheme }
+                else { Write-ChromaWelcome -Json:$Json }
+            }
+            'help' {
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
+                $lines = @(Get-ChromaHelpLines)
+                if ($Json) { Write-Output (ConvertTo-ChromaResultJson ([ordered]@{ ok = $true; code = 0; help = $lines })) }
+                else { $lines | Write-Output }
+            }
+            'doctor' {
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
+                Get-ChromaDiagnostic -Json:$Json
+            }
+            'pick' {
+                if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
+                $pickerParams = @{ Json = [bool]$Json }
+                foreach ($flag in @('Scope', 'KeepPrompt', 'CurrentOnly', 'AllProfiles', 'Profiles', 'NoWindowTheme', 'Force', 'WhatIf', 'Confirm')) {
+                    if ($PSBoundParameters.ContainsKey($flag)) { $pickerParams[$flag] = $PSBoundParameters[$flag] }
+                }
+                Select-ChromaTheme @pickerParams
+            }
             'current' {
                 if ($Target) { Stop-Chroma 2 "Unexpected argument '$Target'." }
                 Get-ChromaCurrentTheme -Json:$Json
@@ -2176,11 +2186,14 @@ function chroma {
                 if (-not $Target) { Stop-Chroma 2 'apply requires a theme slug.' }
                 $applyParams = @{
                     Slug           = $Target
-                    CurrentOnly    = [bool]$CurrentOnly
                     Force          = [bool]$Force
                     NoWindowTheme  = [bool]$NoWindowTheme
                     Json           = [bool]$Json
                 }
+                foreach ($flag in @('Scope', 'KeepPrompt', 'CurrentOnly')) {
+                    if ($PSBoundParameters.ContainsKey($flag)) { $applyParams[$flag] = $PSBoundParameters[$flag] }
+                }
+                if ($PSBoundParameters.ContainsKey('Scope')) { $applyParams.Remove('CurrentOnly') }
                 if ($AllProfiles) { $applyParams['AllProfiles'] = $true }
                 if ($PSBoundParameters.ContainsKey('Profiles')) { $applyParams['Profiles'] = @($Profiles) }
                 Set-ChromaTheme @applyParams
@@ -2247,9 +2260,14 @@ Register-ArgumentCompleter -CommandName Set-ChromaTheme, Show-ChromaTheme -Param
 
 Register-ArgumentCompleter -CommandName chroma -ParameterName Command -ScriptBlock {
     param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameter)
-    foreach ($name in @('list', 'current', 'preview', 'apply', 'import', 'install', 'uninstall', 'undo', 'validate', 'help')) {
+    foreach ($name in @('list', 'current', 'preview', 'apply', 'pick', 'doctor', 'import', 'install', 'uninstall', 'undo', 'validate', 'help')) {
         if ($name -like ($wordToComplete + '*')) {
             [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $name)
+        }
+    }
+    foreach ($theme in @(Get-ChromaTheme)) {
+        if ($theme.Slug -like ($wordToComplete + '*')) {
+            [System.Management.Automation.CompletionResult]::new($theme.Slug, $theme.Slug, 'ParameterValue', $theme.Name)
         }
     }
 }
@@ -2270,6 +2288,34 @@ Register-ArgumentCompleter -CommandName chroma -ParameterName Target -ScriptBloc
             if ($theme.Slug -like ($wordToComplete + '*')) {
                 [System.Management.Automation.CompletionResult]::new($theme.Slug, $theme.Slug, 'ParameterValue', $theme.Name)
             }
+        }
+    }
+}
+
+Register-ArgumentCompleter -CommandName chroma, Set-ChromaTheme, Select-ChromaTheme -ParameterName Profiles -ScriptBlock {
+    param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameter)
+    $seen = @{}
+    foreach ($path in @(Get-ChromaSettingsPaths)) {
+        try {
+            $file = Read-ChromaUtf8File $path
+            $doc = Read-ChromaJsonCDocument $file.Text
+            foreach ($profile in @(Get-ChromaSettingsProfiles $doc.Root)) {
+                $name = [string]$profile.Name
+                if (-not $name -or $seen.ContainsKey($name) -or $name -notlike ($wordToComplete.Trim("'", '"') + '*')) { continue }
+                $seen[$name] = $true
+                $quoted = "'" + $name.Replace("'", "''") + "'"
+                [System.Management.Automation.CompletionResult]::new($quoted, $name, 'ParameterValue', $name)
+            }
+        }
+        catch { }
+    }
+}
+
+Register-ArgumentCompleter -CommandName chroma, Set-ChromaTheme, Select-ChromaTheme -ParameterName Scope -ScriptBlock {
+    param($commandName, $parameterName, $wordToComplete)
+    foreach ($name in @('CurrentEdition', 'BothEditions', 'AllProfiles')) {
+        if ($name -like ($wordToComplete + '*')) {
+            [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $name)
         }
     }
 }

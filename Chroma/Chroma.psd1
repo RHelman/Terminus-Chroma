@@ -5,11 +5,13 @@
     Author            = 'Rael Helman'
     CompanyName       = 'Rael Helman'
     Copyright         = '(c) 2026 Rael Helman'
-    Description       = 'Style PowerShell inside Windows Terminal. Create, import, preview, and apply Chroma themes.'
+    Description       = 'Pick a palette for Windows Terminal and PowerShell output, and restore your previous colors reliably.'
     PowerShellVersion = '5.1'
     CompatiblePSEditions = @('Desktop', 'Core')
     FormatsToProcess  = @('Chroma.Format.ps1xml')
     FunctionsToExport = @(
+        'Get-ChromaDiagnostic',
+        'Select-ChromaTheme',
         'Get-ChromaTheme',
         'Get-ChromaCurrentTheme',
         'Set-ChromaTheme',
@@ -18,7 +20,6 @@
         'Restore-ChromaTheme',
         'Test-ChromaTheme',
         'Import-ChromaSession',
-        'Invoke-ChromaPrompt',
         'Install-ChromaModule',
         'Uninstall-ChromaModule',
         'chroma'
@@ -36,7 +37,7 @@ Chroma 1.0.0 styles PowerShell inside Windows Terminal.
 Apply, preview, list, import, undo, and validate themes from the command line.
 PSReadLine colors require PSReadLine 2.0.0 or newer. Prediction colors require 2.2.0.
 PowerShell 7.2 and newer also receive PSStyle formatting colors that follow the active scheme.
-Windows Terminal 1.16 and newer also receive a global window theme for the tab row. `-NoWindowTheme` skips it.
+Palettes leave prompt functions, fonts, wallpapers, opacity, and global window styling unchanged.
 '@
         }
     }

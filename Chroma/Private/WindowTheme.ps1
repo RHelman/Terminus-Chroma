@@ -697,7 +697,7 @@ function New-ChromaWindowThemeJson {
         $results.Add($row)
     }
     $payload = New-Object System.Collections.Specialized.OrderedDictionary
-    $payload.Add('scope', $script:ChromaWindowThemeScope)
+    $payload.Add('scope', 'Palette-only: global window styling is unchanged.')
     $payload.Add('results', $results.ToArray())
     return $payload
 }

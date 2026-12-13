@@ -5,35 +5,35 @@
     "name": "Paper Lantern",
     "slug": "paper-lantern",
     "author": "Rael Helman",
-    "version": "1.0.0",
-    "description": "Warm paper colors with ink text and an amber cursor.",
+    "version": "1.1.0",
+    "description": "Warm apricot paper with vermilion commands, plum keywords, and jade-green strings.",
     "tone": "light",
-    "accentColor": "#C45C26",
+    "accentColor": "#9D1F15",
     "tags": [
       "light",
       "warm"
     ]
   },
   "colors": {
-    "background": "#FBF6EE",
-    "foreground": "#2C2416",
-    "cursorColor": "#C45C26",
-    "selectionBackground": "#E8D3B0",
+    "background": "#FFF0D6",
+    "foreground": "#382214",
+    "cursorColor": "#9D1F15",
+    "selectionBackground": "#E4D3BA",
     "black": "#2C2416",
-    "red": "#B42318",
-    "green": "#156B46",
-    "yellow": "#914D00",
-    "blue": "#1D4E89",
-    "purple": "#743898",
-    "cyan": "#13666A",
+    "red": "#9D1F15",
+    "green": "#125D3D",
+    "yellow": "#7D4200",
+    "blue": "#1A4579",
+    "purple": "#663186",
+    "cyan": "#115A5D",
     "white": "#E6DCCC",
     "brightBlack": "#6B5E4E",
-    "brightRed": "#C34A25",
-    "brightGreen": "#068250",
-    "brightYellow": "#9D6601",
-    "brightBlue": "#2F6FBF",
-    "brightPurple": "#9657B4",
-    "brightCyan": "#037F7A",
+    "brightRed": "#B94623",
+    "brightGreen": "#06784C",
+    "brightYellow": "#956101",
+    "brightBlue": "#2E6CB9",
+    "brightPurple": "#8F53AB",
+    "brightCyan": "#037974",
     "brightWhite": "#FFFCF7"
   },
   "appearance": {
@@ -51,22 +51,25 @@
   "prompt": {
     "psReadLine": {
       "colors": {
-        "Error": "#B42318",
-        "Selection": "#EED3C0",
-        "Default": "#2C2416",
+        "ContinuationPrompt": "#6B5E4E",
+        "Emphasis": "#7D4200",
+        "Error": "#9D1F15",
+        "Default": "#382214",
         "Comment": "#6B5E4E",
-        "Keyword": "#743898",
-        "String": "#156B46",
-        "Operator": "#914D00",
-        "Variable": "#B42318",
-        "Command": "#1D4E89",
-        "Parameter": "#13666A",
-        "Number": "#914D00",
-        "ListPredictionSelected": "#E8D6BD"
+        "Keyword": "#663186",
+        "String": "#125D3D",
+        "Operator": "#382214",
+        "Variable": "#663186",
+        "Command": "#9D1F15",
+        "Parameter": "#115A5D",
+        "Type": "#7D4200",
+        "Number": "#7D4200",
+        "Member": "#115A5D",
+        "InlinePrediction": "#6B5E4E",
+        "ListPrediction": "#115A5D",
+        "Selection": "#E4D3BA",
+        "ListPredictionSelected": "#E4D3BA"
       }
-    },
-    "layout": {
-      "preset": "twoLine"
     }
   }
 }

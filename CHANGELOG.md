@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- `chroma` opens the palette picker; default apply targets the current PowerShell edition.
+- Apply changes only Terminal palette and PowerShell output/syntax colors. Prompt ownership, Git calls, font/background changes, and global window-theme writes are removed.
+- Picker uses a temporary screen and always restores it on exit.
+- Earlier profile records survive scope narrowing; startup respects the selected editions.
+- Undo preserves later PSReadLine edits when an applied-color snapshot is available.
+- Legacy theme files and saved undo records remain supported.
+
+- Refresh palette variety while retaining Linen and Machine Cult's colors.
+- Add optional Cosmic Candy and Ink and Scroll palettes and a clearly labeled invalid validation example.
+- Simplify doctor and current output, clarify pre-Chroma restoration, and keep optional prediction-color upgrade guidance in doctor.
+- Document remembered profiles, PowerShell-only commands, updates, and custom palette imports.
+
+- Recognize custom PowerShell Terminal profiles by their executable, including quoted paths.
+- Resolve import and validation paths consistently and return structured path errors.
+- Reject incompatible command switches and extra help arguments; support JSON help.
+- Add a welcoming bare command, `chroma doctor`, and an interactive `chroma pick`.
+- Add scope names and theme/profile tab completion.
+- Strengthen standalone QA exit codes and isolate permission tests from the checkout.
+- Simplify onboarding and document package preparation and publication.
+
 ## 1.0.0
 
 First release of Chroma for Windows PowerShell 5.1 and PowerShell 7.

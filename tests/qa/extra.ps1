@@ -24,10 +24,10 @@ Rep 'X3 NO_COLOR has no ESC' ($t3 -notmatch $escPattern)
 $sl = (Get-ChromaTheme | Select-Object -First 1 | Out-String); Rep 'X4 Get-ChromaTheme objects have no ESC' ($sl -notmatch $escPattern)
 # A B C undo
 Reset; $h0 = Hs $env:CHROMA_SETTINGS_PATH
-'harbor-night', 'cyberpunk', 'linen', 'glacier' | ForEach-Object { Q apply $_ | Out-Null }; $u = Q undo
+'harbor-night', 'cyberpunk', 'linen', 'glacier' | ForEach-Object { Q apply $_ | Assert-QSuccess }; $u = Q undo; Assert-QSuccess $u
 Rep 'X5 four applies then undo restores original' ((Hs $env:CHROMA_SETTINGS_PATH) -eq $h0) "code=$($u.code)"
 # orphan schemes
-Reset; 'ember', 'moss', 'tidepool' | ForEach-Object { Q apply $_ | Out-Null }
+Reset; 'ember', 'moss', 'tidepool' | ForEach-Object { Q apply $_ | Assert-QSuccess }
 $n = ([regex]::Matches([IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH), '"name":\s*"Chroma - (?!Not Chroma)')).Count
 Rep 'X6 only active Chroma scheme left after switching' ($n -eq 1) "chroma schemes=$n"
 Rep 'X6b user scheme "Chroma - Not Chroma" untouched' ([IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH) -match 'Chroma - Not Chroma')
@@ -54,7 +54,7 @@ else {
     try {
         Move-Item $env:CHROMA_SETTINGS_PATH $real -ErrorAction Stop
         New-Item -ItemType SymbolicLink -Path $env:CHROMA_SETTINGS_PATH -Target $real -ErrorAction Stop | Out-Null
-        Q apply ember | Out-Null
+        Q apply ember | Assert-QSuccess
         $linked = Get-Item -LiteralPath $env:CHROMA_SETTINGS_PATH -Force
         $isReparse = [bool]($linked.Attributes -band [IO.FileAttributes]::ReparsePoint)
         $isLink = $isReparse -or (-not [string]::IsNullOrWhiteSpace([string]$linked.LinkType))
@@ -68,13 +68,17 @@ else {
     }
 }
 # profile line after uninstall
-Reset; Q apply ember | Out-Null; $line = (Get-Content $env:CHROMA_PROFILE_CORE | Where-Object { $_ -match 'chroma:active' })
+Reset; Q apply ember | Assert-QSuccess; $line = (Get-Content $env:CHROMA_PROFILE_CORE | Where-Object { $_ -match 'chroma:active' })
 Rep 'X8 profile line' $true $line
-$missing = $line -replace "-Name '[^']+'", "-Name '$Lab/gone/Chroma.psd1'"
-$out = & $shell -NoProfile -Command $missing 2>&1 | Out-String
+# Replace either supported import form, even when Chroma is already installed.
+$missingManifest = (Join-Path $Lab 'gone/Chroma.psd1').Replace("'", "''")
+$missing = [regex]::Replace($line, "Import-Module (?:-Name '[^']*(?:''[^']*)*'|Chroma)(?= -PassThru)", [System.Text.RegularExpressions.MatchEvaluator]{ param($match) "Import-Module -Name '$missingManifest'" })
+# Simulate an uninstalled module: the control must not auto-load a real copy.
+$noAutoLoad = '$PSModuleAutoLoadingPreference = ''None''; '
+$out = & $shell -NoProfile -Command ($noAutoLoad + $missing) 2>&1 | Out-String
 Rep 'X8b profile line silent when module missing' ($missing -ne $line -and [string]::IsNullOrWhiteSpace($out)) ($out -replace '\s+', ' ')
 $old = $missing -replace '^if \((Import-Module .+?) -PassThru (-ErrorAction SilentlyContinue)\) \{ Import-ChromaSession \}', '$1 $2; Import-ChromaSession'
-$outOld = & $shell -NoProfile -Command $old 2>&1 | Out-String
+$outOld = & $shell -NoProfile -Command ($noAutoLoad + $old) 2>&1 | Out-String
 Rep 'X8c control: old unguarded line errors, so X8b can fail' (-not [string]::IsNullOrWhiteSpace($outOld))
 # preview lines at 80 columns, independent of the host window width
 $emberPreview = & (Get-Module Chroma) {
@@ -89,3 +93,5 @@ foreach ($previewLine in @($emberPreview)) {
     }
 }
 Rep 'X9 preview fits 80 columns' ($max -le 80) "max=$max"
+
+if ($script:ChromaQaFailureCount -gt 0) { exit 1 }

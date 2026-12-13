@@ -202,10 +202,6 @@ function ConvertTo-ChromaThemeRecord {
     param($Document, [string]$Source, [string]$Path, [string]$Directory)
     $meta = Get-ChromaDictValue $Document 'metadata'
     $colors = Get-ChromaDictValue $Document 'colors'
-    $prompt = Get-ChromaDictValue $Document 'prompt'
-    $layout = Get-ChromaDictValue $prompt 'layout'
-    $preset = Get-ChromaDictValue $layout 'preset'
-    if (-not $preset) { $preset = 'classic' }
     $name = [string](Get-ChromaDictValue $meta 'name')
     $slug = [string](Get-ChromaDictValue $meta 'slug')
     $colorMap = New-Object System.Collections.Specialized.OrderedDictionary
@@ -222,7 +218,6 @@ function ConvertTo-ChromaThemeRecord {
         Source      = $Source
         Path        = $Path
         Directory   = $Directory
-        Preset      = [string]$preset
         Scheme      = (Get-ChromaSchemeName $name)
         Colors      = $colorMap
         Document    = $Document

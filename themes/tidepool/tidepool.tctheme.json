@@ -5,8 +5,8 @@
     "name": "Tidepool",
     "slug": "tidepool",
     "author": "Rael Helman",
-    "version": "1.0.0",
-    "description": "Deep teal water with sea-glass greens and bright coral highlights.",
+    "version": "1.1.0",
+    "description": "Deep sea-green water with turquoise commands, mint keywords, and golden sand highlights.",
     "tone": "dark",
     "accentColor": "#45CCE0",
     "tags": [
@@ -16,64 +16,49 @@
     ]
   },
   "colors": {
-    "background": "#0A1E24",
-    "foreground": "#D3ECEC",
+    "background": "#063A3B",
+    "foreground": "#D9FFF0",
     "cursorColor": "#45CCE0",
-    "selectionBackground": "#1D4752",
+    "selectionBackground": "#1B4E4D",
     "black": "#12303A",
-    "red": "#E86A6A",
-    "green": "#7FE3B8",
+    "red": "#FF6C66",
+    "green": "#4EF2CA",
     "yellow": "#E8CF7A",
     "blue": "#6CB4F0",
-    "purple": "#B9A0F2",
+    "purple": "#BFA8F3",
     "cyan": "#45CCE0",
     "white": "#BFD8DA",
-    "brightBlack": "#62899A",
-    "brightRed": "#FF9C96",
-    "brightGreen": "#B5F7D5",
+    "brightBlack": "#85A3B0",
+    "brightRed": "#FFB1A4",
+    "brightGreen": "#B1F7DD",
     "brightYellow": "#FAE8AE",
     "brightBlue": "#A3D4FF",
     "brightPurple": "#D8C7FF",
     "brightCyan": "#8EEBF7",
     "brightWhite": "#EEFBFB"
   },
-  "appearance": {
-    "font": {
-      "face": "Cascadia Mono",
-      "size": 12,
-      "weight": "normal"
-    },
-    "opacity": 100,
-    "useAcrylic": false,
-    "cursorShape": "bar",
-    "padding": "12, 8, 12, 8",
-    "intenseTextStyle": "bright"
-  },
   "prompt": {
     "psReadLine": {
       "colors": {
-        "ContinuationPrompt": "#62899A",
+        "ContinuationPrompt": "#85A3B0",
         "Emphasis": "#FAE8AE",
-        "Error": "#FF9C96",
-        "Selection": "#133840",
-        "Default": "#D3ECEC",
-        "Comment": "#62899A",
-        "Keyword": "#B9A0F2",
-        "String": "#7FE3B8",
-        "Operator": "#A3D4FF",
-        "Variable": "#D8C7FF",
-        "Command": "#6CB4F0",
+        "Error": "#FFB1A4",
+        "Default": "#D9FFF0",
+        "Comment": "#85A3B0",
+        "Keyword": "#4EF2CA",
+        "String": "#E8CF7A",
+        "Operator": "#D9FFF0",
+        "Variable": "#BFA8F3",
+        "Command": "#45CCE0",
         "Parameter": "#45CCE0",
-        "Type": "#FAE8AE",
+        "Type": "#E8CF7A",
         "Number": "#E8CF7A",
-        "Member": "#8EEBF7",
-        "InlinePrediction": "#62899A",
+        "Member": "#45CCE0",
+        "InlinePrediction": "#85A3B0",
         "ListPrediction": "#45CCE0",
-        "ListPredictionSelected": "#1C3949"
+        "Selection": "#1B4E4D",
+        "ListPredictionSelected": "#1B4E4D"
       }
-    },
-    "layout": {
-      "preset": "twoLine"
     }
   }
 }

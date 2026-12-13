@@ -5,10 +5,10 @@
     "name": "Neon Arcade",
     "slug": "neon-arcade",
     "author": "Rael Helman",
-    "version": "1.0.0",
-    "description": "Retro arcade neon on deep indigo, loud but still easy to read.",
+    "version": "1.1.0",
+    "description": "An electric violet arcade with lavender commands, turquoise keywords, and lemon-yellow strings.",
     "tone": "dark",
-    "accentColor": "#FF4FD8",
+    "accentColor": "#C774FF",
     "tags": [
       "dark",
       "bold",
@@ -17,10 +17,10 @@
     ]
   },
   "colors": {
-    "background": "#0E0B1A",
-    "foreground": "#F0EAFF",
-    "cursorColor": "#FF4FD8",
-    "selectionBackground": "#3A2A63",
+    "background": "#140C42",
+    "foreground": "#F6E8FF",
+    "cursorColor": "#C774FF",
+    "selectionBackground": "#2F2659",
     "black": "#1C1630",
     "red": "#FF4A6E",
     "green": "#45F8BF",
@@ -29,7 +29,7 @@
     "purple": "#C774FF",
     "cyan": "#2FE6F0",
     "white": "#D6CEF0",
-    "brightBlack": "#7F73A5",
+    "brightBlack": "#877BAA",
     "brightRed": "#FF85A0",
     "brightGreen": "#A5FFE0",
     "brightYellow": "#FFF2A0",
@@ -38,44 +38,28 @@
     "brightCyan": "#9AF8FF",
     "brightWhite": "#FFFFFF"
   },
-  "appearance": {
-    "font": {
-      "face": "Cascadia Code",
-      "size": 13,
-      "weight": "normal"
-    },
-    "opacity": 100,
-    "useAcrylic": false,
-    "cursorShape": "vintage",
-    "cursorHeight": 40,
-    "padding": "12, 10",
-    "intenseTextStyle": "all"
-  },
   "prompt": {
     "psReadLine": {
       "colors": {
-        "ContinuationPrompt": "#7F73A5",
+        "ContinuationPrompt": "#877BAA",
         "Emphasis": "#FFF2A0",
         "Error": "#FF85A0",
-        "Selection": "#431A44",
-        "Default": "#F0EAFF",
-        "Comment": "#7F73A5",
-        "Keyword": "#C774FF",
-        "String": "#45F8BF",
-        "Operator": "#96CCFF",
-        "Variable": "#E2AEFF",
-        "Command": "#52A8FF",
+        "Default": "#F6E8FF",
+        "Comment": "#877BAA",
+        "Keyword": "#2FE6F0",
+        "String": "#FFE15A",
+        "Operator": "#F6E8FF",
+        "Variable": "#C774FF",
+        "Command": "#C774FF",
         "Parameter": "#2FE6F0",
-        "Type": "#FFF2A0",
+        "Type": "#FFE15A",
         "Number": "#FFE15A",
-        "Member": "#9AF8FF",
-        "InlinePrediction": "#7F73A5",
+        "Member": "#2FE6F0",
+        "InlinePrediction": "#877BAA",
         "ListPrediction": "#2FE6F0",
-        "ListPredictionSelected": "#1D2D4C"
+        "Selection": "#2F2659",
+        "ListPredictionSelected": "#2F2659"
       }
-    },
-    "layout": {
-      "preset": "pathAndBranch"
     }
   }
 }

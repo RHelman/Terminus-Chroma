@@ -1,0 +1,65 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Cosmic Candy",
+    "slug": "cosmic-candy",
+    "author": "Aster",
+    "version": "1.1.0",
+    "description": "Black-cherry soda with bubblegum commands, turquoise keywords, and lemon-drop strings.",
+    "tone": "dark",
+    "accentColor": "#DD8DFA",
+    "tags": [
+      "dark",
+      "playful",
+      "space",
+      "pastel"
+    ]
+  },
+  "colors": {
+    "background": "#32132D",
+    "foreground": "#FFE8F7",
+    "cursorColor": "#DD8DFA",
+    "selectionBackground": "#472841",
+    "black": "#32213F",
+    "red": "#FF5278",
+    "green": "#45F0C2",
+    "yellow": "#F7D86A",
+    "blue": "#80B5FF",
+    "purple": "#DD8DFA",
+    "cyan": "#66DDE8",
+    "white": "#DCCCE8",
+    "brightBlack": "#A18BB5",
+    "brightRed": "#FF85A0",
+    "brightGreen": "#A5FFE0",
+    "brightYellow": "#FFF1B0",
+    "brightBlue": "#B9DCFF",
+    "brightPurple": "#F4C4FF",
+    "brightCyan": "#B3F9FF",
+    "brightWhite": "#FFFFFF"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#A18BB5",
+        "Emphasis": "#FFF1B0",
+        "Error": "#FF85A0",
+        "Default": "#FFE8F7",
+        "Comment": "#A18BB5",
+        "Keyword": "#66DDE8",
+        "String": "#F7D86A",
+        "Operator": "#FFE8F7",
+        "Variable": "#DD8DFA",
+        "Command": "#DD8DFA",
+        "Parameter": "#66DDE8",
+        "Type": "#F7D86A",
+        "Number": "#F7D86A",
+        "Member": "#66DDE8",
+        "InlinePrediction": "#A18BB5",
+        "ListPrediction": "#66DDE8",
+        "Selection": "#472841",
+        "ListPredictionSelected": "#472841"
+      }
+    }
+  }
+}

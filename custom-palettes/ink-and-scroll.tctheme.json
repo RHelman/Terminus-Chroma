@@ -1,0 +1,66 @@
+{
+  "$schema": "https://raw.githubusercontent.com/RHelman/Terminus-Chroma/schema-v1.0/schema/theme.schema.json",
+  "schemaVersion": "1.0",
+  "metadata": {
+    "name": "Ink and Scroll",
+    "slug": "ink-and-scroll",
+    "author": "Aster",
+    "version": "1.0.0",
+    "description": "Golden aged parchment, sumi-black ink, and vermilion seal marks with deep ochre accents.",
+    "tone": "light",
+    "accentColor": "#A02C13",
+    "tags": [
+      "light",
+      "parchment",
+      "ink",
+      "japanese",
+      "warm"
+    ]
+  },
+  "colors": {
+    "background": "#F1D99D",
+    "foreground": "#24201A",
+    "cursorColor": "#A02C13",
+    "selectionBackground": "#D9BC79",
+    "black": "#24201A",
+    "red": "#780E08",
+    "green": "#125335",
+    "yellow": "#583A00",
+    "blue": "#193C72",
+    "purple": "#60246B",
+    "cyan": "#03484F",
+    "white": "#DAC795",
+    "brightBlack": "#69583D",
+    "brightRed": "#982000",
+    "brightGreen": "#1D6C40",
+    "brightYellow": "#795600",
+    "brightBlue": "#345BB5",
+    "brightPurple": "#904094",
+    "brightCyan": "#006971",
+    "brightWhite": "#FFF2CB"
+  },
+  "prompt": {
+    "psReadLine": {
+      "colors": {
+        "ContinuationPrompt": "#69583D",
+        "Emphasis": "#780E08",
+        "Error": "#780E08",
+        "Default": "#24201A",
+        "Comment": "#69583D",
+        "Keyword": "#780E08",
+        "String": "#583A00",
+        "Operator": "#24201A",
+        "Variable": "#780E08",
+        "Command": "#24201A",
+        "Parameter": "#583A00",
+        "Type": "#60246B",
+        "Number": "#780E08",
+        "Member": "#24201A",
+        "InlinePrediction": "#69583D",
+        "ListPrediction": "#583A00",
+        "Selection": "#D9BC79",
+        "ListPredictionSelected": "#D9BC79"
+      }
+    }
+  }
+}

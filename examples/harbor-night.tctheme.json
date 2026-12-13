@@ -5,20 +5,20 @@
     "name": "Harbor Night",
     "slug": "harbor-night",
     "author": "Rael Helman",
-    "version": "1.0.0",
-    "description": "Deep navy colors with a teal cursor and a soft glow.",
+    "version": "1.1.0",
+    "description": "A steel-blue harbor after dusk with seafoam commands and cool blue navigation lights.",
     "tone": "dark",
-    "accentColor": "#7EE0C6",
+    "accentColor": "#7CE0C6",
     "tags": [
       "dark",
       "nautical"
     ]
   },
   "colors": {
-    "background": "#0B1220",
-    "foreground": "#D6E2F0",
-    "cursorColor": "#7EE0C6",
-    "selectionBackground": "#1E2A40",
+    "background": "#10263F",
+    "foreground": "#DBE9FA",
+    "cursorColor": "#7CE0C6",
+    "selectionBackground": "#243A52",
     "black": "#0B1220",
     "red": "#F07178",
     "green": "#ADEC9A",
@@ -27,7 +27,7 @@
     "purple": "#C792EA",
     "cyan": "#7CE0C6",
     "white": "#CDDCEC",
-    "brightBlack": "#6E7E95",
+    "brightBlack": "#818FA3",
     "brightRed": "#EF8692",
     "brightGreen": "#C3F0B2",
     "brightYellow": "#FFE0A3",
@@ -56,28 +56,25 @@
   "prompt": {
     "psReadLine": {
       "colors": {
-        "ContinuationPrompt": "#6E7E95",
+        "ContinuationPrompt": "#818FA3",
         "Emphasis": "#FFE0A3",
-        "Error": "#F07178",
-        "Selection": "#1E2A40",
-        "Default": "#D6E2F0",
-        "Comment": "#6E7E95",
-        "Keyword": "#C792EA",
+        "Error": "#EF8692",
+        "Default": "#DBE9FA",
+        "Comment": "#818FA3",
+        "Keyword": "#82AAFF",
         "String": "#ADEC9A",
-        "Operator": "#F0C67C",
-        "Variable": "#F07178",
-        "Command": "#82AAFF",
+        "Operator": "#DBE9FA",
+        "Variable": "#C792EA",
+        "Command": "#7CE0C6",
         "Parameter": "#7CE0C6",
-        "Type": "#DDB6F2",
+        "Type": "#F0C67C",
         "Number": "#F0C67C",
-        "Member": "#AAF1E0",
-        "InlinePrediction": "#6E7E95",
+        "Member": "#7CE0C6",
+        "InlinePrediction": "#818FA3",
         "ListPrediction": "#7CE0C6",
-        "ListPredictionSelected": "#1B2F37"
+        "Selection": "#243A52",
+        "ListPredictionSelected": "#243A52"
       }
-    },
-    "layout": {
-      "preset": "pathAndBranch"
     }
   }
 }

@@ -86,8 +86,19 @@ try {
     if ($bundled.Count -ne 8) { throw ('Expected 8 bundled themes, found ' + $bundled.Count) }
     if ($examples.Count -ne 2) { throw ('Expected 2 examples, found ' + $examples.Count) }
 
-    $appliedText = @(chroma apply ember -NoWindowTheme -Json) -join "`n"
+    $help = @(chroma help -Json) -join "`n" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or -not $help.ok) { throw 'Packaged JSON help failed.' }
+    $doctor = @(chroma doctor -Json) -join "`n" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or -not $doctor.ok -or @($doctor.terminals).Count -ne 1) {
+        throw 'The packaged diagnostic command could not inspect the fixture.'
+    }
+    if (-not (Get-Command Select-ChromaTheme -Module Chroma -ErrorAction SilentlyContinue)) {
+        throw 'The package does not export the theme picker.'
+    }
+
+    $appliedText = @(chroma apply ember -KeepPrompt -NoWindowTheme -Json) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "chroma apply failed: $appliedText" }
+    if (-not ($appliedText | ConvertFrom-Json).keepPrompt) { throw 'The package did not retain the prompt preference.' }
     $undoneText = @(chroma undo -Json) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "chroma undo failed: $undoneText" }
     $after = [System.IO.File]::ReadAllBytes($env:CHROMA_SETTINGS_PATH)

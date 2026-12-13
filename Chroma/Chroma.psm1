@@ -8,16 +8,17 @@ Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Public') -Filter '*.ps1' | 
 }
 
 Export-ModuleMember -Function @(
-        'Get-ChromaTheme',
-        'Get-ChromaCurrentTheme',
+    'Get-ChromaDiagnostic',
+    'Select-ChromaTheme',
+    'Get-ChromaTheme',
+    'Get-ChromaCurrentTheme',
     'Set-ChromaTheme',
     'Show-ChromaTheme',
     'Import-ChromaTheme',
     'Restore-ChromaTheme',
     'Test-ChromaTheme',
-        'Import-ChromaSession',
-        'Invoke-ChromaPrompt',
-        'Install-ChromaModule',
-        'Uninstall-ChromaModule',
-        'chroma'
+    'Import-ChromaSession',
+    'Install-ChromaModule',
+    'Uninstall-ChromaModule',
+    'chroma'
 )
