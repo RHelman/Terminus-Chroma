@@ -4,6 +4,18 @@ Pick a palette, apply it to Windows Terminal and PowerShell's output colors, and
 
 [Explore the palette styles](themes/README.md).
 
+## A look at the palettes
+
+**Linen** — warm paper, dark ink, and earthy accents. Apply with `chroma apply linen`.
+
+![Linen in Windows Terminal with a warm paper background, PowerShell syntax colors, and palette swatches](docs/previews/linen-current.png)
+
+**Cyberpunk** — a dark backdrop with electric neon accents. Apply with `chroma apply cyberpunk`.
+
+![Cyberpunk in Windows Terminal with a near-black background, neon PowerShell syntax colors, and palette swatches](docs/previews/cyberpunk-current.png)
+
+Screenshots show `chroma preview` in Windows Terminal. The red `Get-Nope` line is a sample of error coloring, not a failed installation. Chroma colors your terminal and PowerShell text; your prompt and window styling remain yours. Run `chroma` to preview all current palettes.
+
 ## Start here
 
 Open a PowerShell tab in **Windows Terminal**, then install from [PowerShell Gallery](https://www.powershellgallery.com/packages/Chroma):
