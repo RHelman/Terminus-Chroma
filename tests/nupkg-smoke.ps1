@@ -83,7 +83,9 @@ try {
     $listed = $listedText | ConvertFrom-Json
     $bundled = @($listed.themes | Where-Object { $_.source -eq 'bundled' })
     $examples = @($listed.themes | Where-Object { $_.source -eq 'example' })
-    if ($bundled.Count -ne 8) { throw ('Expected 8 bundled themes, found ' + $bundled.Count) }
+    if ($bundled.Count -ne 9) { throw ('Expected 9 bundled themes, found ' + $bundled.Count) }
+    if ('cosmic-candy' -notin @($bundled.slug)) { throw 'Cosmic Candy is missing from the bundled palettes.' }
+    if ('ink-and-scroll' -in @($listed.themes.slug)) { throw 'Ink and Scroll must remain an optional import.' }
     if ($examples.Count -ne 2) { throw ('Expected 2 examples, found ' + $examples.Count) }
 
     $help = @(chroma help -Json) -join "`n" | ConvertFrom-Json

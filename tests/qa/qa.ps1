@@ -52,7 +52,7 @@ Reset -settings $crlf; $h0 = Hs $env:CHROMA_SETTINGS_PATH
 Q apply moss | Assert-QSuccess; $t = [IO.File]::ReadAllText($env:CHROMA_SETTINGS_PATH)
 $lf = ([regex]::Matches($t,"(?<!`r)`n")).Count
 Rep 'S3 CRLF preserved after apply' ($lf -eq 0) "bare LF count=$lf"
-Rep 'S3b tabs preserved' (-not ($t -match "`n {4}`"")) 
+Rep 'S3b tabs preserved' (-not ($t -match "`n {4}`""))
 Q undo | Assert-QSuccess; Rep 'S3c byte-identical after undo' ((Hs $env:CHROMA_SETTINGS_PATH) -eq $h0)
 
 # S4 settings.json with UTF-8 BOM
@@ -112,7 +112,7 @@ $names = @($c.CompletionMatches | ForEach-Object { $_.CompletionText })
 Rep 'S12b Set-ChromaTheme tab completes' ($names -contains 'neon-arcade') ($names -join ',')
 
 # S13 json output clean. [char]27, not `e, so Windows PowerShell 5.1 can parse this file.
-Reset; $o = chroma list -Json | Out-String; Rep 'S13 list -Json parses, no ESC' ((($o | ConvertFrom-Json).themes.Count -eq 10) -and ($o -notmatch [regex]::Escape([string][char]27))) 
+Reset; $o = chroma list -Json | Out-String; Rep 'S13 list -Json parses, no ESC' ((($o | ConvertFrom-Json).themes.Count -eq 11) -and ($o -notmatch [regex]::Escape([string][char]27)))
 $o = chroma apply nope -Json 2>&1 | Out-String; Rep 'S13b error -Json parses' ($null -ne ($o | ConvertFrom-Json -ErrorAction SilentlyContinue)) ($o -replace '\s+',' ')
 if ($script:ChromaQaFailureCount -gt 0) { exit 1 }
 }

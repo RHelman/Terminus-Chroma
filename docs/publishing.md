@@ -29,7 +29,7 @@ pwsh -NoProfile -File .\tools\build.ps1
 Test-ModuleManifest .\out\Chroma\Chroma.psd1
 ```
 
-The staging script includes the module, eight bundled themes, both examples, their assets, and the license. Publish **`out/Chroma`**, which contains everything the installed module needs. Publishing the source `Chroma/` folder directly would omit the theme folders beside it.
+The staging script includes the module, nine bundled themes, both examples, their assets, and the license. Publish **`out/Chroma`**, which contains everything the installed module needs. Publishing the source `Chroma/` folder directly would omit the theme folders beside it.
 
 The files in `custom-palettes/` are optional checkout examples and are not bundled in the package. `broken-candy.tctheme.json` is deliberately invalid for demonstrating validation errors.
 

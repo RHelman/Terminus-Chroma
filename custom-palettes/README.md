@@ -5,7 +5,6 @@ These palettes are optional files in the checkout. Import one from PowerShell to
 | File | Look |
 | --- | --- |
 | `ink-and-scroll.tctheme.json` | Golden aged parchment, ink-black commands, deep ochre strings, and vermilion-inspired red keywords. |
-| `cosmic-candy.tctheme.json` | Black-cherry background with bubblegum, turquoise, and lemon accents. |
 
 From the repository folder:
 
@@ -14,12 +13,12 @@ chroma import .\custom-palettes\ink-and-scroll.tctheme.json
 chroma apply ink-and-scroll
 ```
 
-For Cosmic Candy, substitute `cosmic-candy` in both commands. Import validates automatically and does not apply the palette. To replace an already-imported copy after an update, add `-Force` to the import command. Run `chroma undo` to restore your pre-Chroma colors.
+Cosmic Candy is bundled with Chroma and needs no import: run `chroma apply cosmic-candy`. Import validates automatically and does not apply the palette. To replace an already-imported copy after an update, add `-Force` to the import command. Run `chroma undo` to restore your pre-Chroma colors.
 
-Both palettes pass theme validation and the repository's contrast checks. To repeat the readability check:
+Ink and Scroll passes theme validation and the repository's contrast checks. To repeat the readability check:
 
 ```powershell
-python tools/design/check.py custom-palettes/ink-and-scroll.tctheme.json custom-palettes/cosmic-candy.tctheme.json
+python tools/design/check.py custom-palettes/ink-and-scroll.tctheme.json
 ```
 
 ## Deliberately invalid example

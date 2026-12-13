@@ -271,8 +271,8 @@ foreach ($copy in $copies) {
 
 $themeFiles = @($seen.Keys | Where-Object { $_ -like 'themes/*/*.tctheme.json' })
 $exampleFiles = @($seen.Keys | Where-Object { $_ -like 'examples/*.tctheme.json' })
-if ($themeFiles.Count -ne 8) {
-    Add-ChromaStageProblem ('Expected 8 bundled themes, found ' + $themeFiles.Count + '.')
+if ($themeFiles.Count -ne 9) {
+    Add-ChromaStageProblem ('Expected 9 bundled themes, found ' + $themeFiles.Count + '.')
 }
 if ($exampleFiles.Count -ne 2) {
     Add-ChromaStageProblem ('Expected 2 examples, found ' + $exampleFiles.Count + '.')

@@ -10,7 +10,7 @@
 - Legacy theme files and saved undo records remain supported.
 
 - Refresh palette variety while retaining Linen and Machine Cult's colors.
-- Add optional Cosmic Candy and Ink and Scroll palettes and a clearly labeled invalid validation example.
+- Bundle Cosmic Candy, add the optional Ink and Scroll palette and a clearly labeled invalid validation example.
 - Simplify doctor and current output, clarify pre-Chroma restoration, and keep optional prediction-color upgrade guidance in doctor.
 - Document remembered profiles, PowerShell-only commands, updates, and custom palette imports.
 
