@@ -11939,6 +11939,10 @@ Describe 'gallery readiness' {
     }
 
     It 'shows the Windows PowerShell 5.1 prompt hint once' {
+        # A machine-wide Chroma installation must not hide the fixture's hint.
+        Mock Get-ChromaDesktopModuleRoots -ModuleName Chroma {
+            Join-Path $env:CHROMA_DOCUMENTS 'WindowsPowerShell/Modules'
+        }
         $docs = Join-Path $script:Lab 'hint-documents'
         if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
         New-Item -ItemType Directory -Path $docs | Out-Null

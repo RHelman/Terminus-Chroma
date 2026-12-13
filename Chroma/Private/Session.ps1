@@ -29,12 +29,13 @@ function Test-ChromaSkipSessionColors {
 }
 
 function Update-ChromaSessionColors {
-    param($Document)
+    param($Document, $State)
     $loaded = $null -ne (Get-Module -Name PSReadLine)
     if (Test-ChromaSkipSessionColors -ModuleLoaded $loaded -Interactive (Test-ChromaInteractiveHost)) {
         return
     }
     Set-ChromaPsReadLineColors $Document -Quiet
+    if ($State) { Complete-ChromaReadLineApply $State }
 }
 
 function Get-ChromaPsReadLineModule {
@@ -170,34 +171,106 @@ function Set-ChromaPsReadLineColors {
 }
 
 function Restore-ChromaPsReadLineColors {
-    param($Snapshot, $Applied)
-    if (-not $Snapshot) { return }
+    param($Snapshot, $Applied, $AppliedBeforeAttempt)
+    if (-not $Snapshot) { return $true }
     $module = Get-ChromaPsReadLineModule
-    if (-not $module -or $module.Version -lt $script:ChromaPsReadLineMinimum) { return }
+    if (-not $module -or $module.Version -lt $script:ChromaPsReadLineMinimum) {
+        # There is no compatible syntax-color subsystem to restore in this
+        # process. Do not turn a removed dependency into permanent recovery debt.
+        Write-ChromaHostMessage -Warning -Message 'PSReadLine syntax colors could not be restored because a compatible PSReadLine module is unavailable. Restart other open PowerShell tabs to clear their session colors.'
+        return $true
+    }
     $map = @{}
     $current = Get-ChromaPsReadLineSnapshot
+    if (-not $current) { return $false }
     foreach ($key in @(Get-ChromaDictKeys $Snapshot)) {
         # Respect colors the user changed after apply. Old state without an
         # applied snapshot retains the historical restore behavior.
-        if ($Applied) {
+        if ($null -ne $Applied) {
             $last = Get-ChromaDictValue $Applied $key
-            if ($null -eq $last -or (Get-ChromaDictValue $current $key) -cne $last) { continue }
+            $earlier = Get-ChromaDictValue $AppliedBeforeAttempt $key
+            $value = Get-ChromaDictValue $current $key
+            if (($null -eq $last -or $value -cne $last) -and ($null -eq $earlier -or $value -cne $earlier)) { continue }
         }
         $map[$key] = [string]$Snapshot[$key]
     }
-    if ($map.Count -eq 0) { return }
+    if ($map.Count -eq 0) { return $true }
     try {
         Set-PSReadLineOption -Colors $map
+        return $true
     }
     catch {
         Write-ChromaHostMessage -Warning -Message ('Could not restore PSReadLine colors: ' + $_.Exception.Message)
+        return $false
     }
 }
 
+function Get-ChromaReadLineState {
+    param($State)
+    $editions = Get-ChromaDictValue $State 'psReadLineByEdition'
+    if ($null -ne $editions) { return (Get-ChromaDictValue $editions (Get-ChromaEdition)) }
+    # Legacy state had a single snapshot. Keep it readable without guessing a
+    # second edition's baseline once an edition-specific map exists.
+    return @{ Previous = (Get-ChromaDictValue $State 'psReadLinePrevious'); Applied = (Get-ChromaDictValue $State 'psReadLineApplied') }
+}
+
+function Update-ChromaReadLineState {
+    param($State, $PreviousState, $Document)
+    $priorEntry = Get-ChromaReadLineState $PreviousState
+    if (Get-ChromaDictValue $priorEntry 'AttemptPending') {
+        Complete-ChromaReadLineApply -State $PreviousState -RequireReadback
+    }
+    $editions = New-Object System.Collections.Specialized.OrderedDictionary
+    $oldEditions = Get-ChromaDictValue $PreviousState 'psReadLineByEdition'
+    foreach ($key in @(Get-ChromaDictKeys $oldEditions)) { $editions[$key] = Get-ChromaDictValue $oldEditions $key }
+    $entry = Get-ChromaReadLineState $PreviousState
+    $previous = Get-ChromaDictValue $entry 'Previous'
+    if (-not $previous) { $previous = Get-ChromaPsReadLineSnapshot }
+    $applied = $null
+    $readline = Get-ChromaPsReadLineModule
+    if ($readline -and $readline.Version -ge $script:ChromaPsReadLineMinimum) {
+        $applied = (Get-ChromaPsReadLineAppliedColors -Document $Document -Version $readline.Version -PredictionVersion $script:ChromaPsReadLinePrediction).Map
+    }
+    $editions[(Get-ChromaEdition)] = @{ Previous = $previous; Applied = $applied; AppliedBeforeAttempt = (Get-ChromaDictValue $entry 'Applied'); AttemptPending = ($null -ne $applied) }
+    $State['psReadLineByEdition'] = $editions
+    # Retain these fields for old readers and existing saved-state tooling.
+    $State['psReadLinePrevious'] = $previous
+    $State['psReadLineApplied'] = $applied
+}
+
+function Complete-ChromaReadLineApply {
+    param($State, [switch]$RequireReadback)
+    $entry = Get-ChromaReadLineState $State
+    $current = Get-ChromaPsReadLineSnapshot
+    # If readback fails, keep both the previous and attempted ownership maps
+    # so undo can recover either outcome without claiming unrelated colors.
+    if ($null -eq $current) {
+        if ($RequireReadback) { Stop-Chroma 3 'Could not read syntax colors from the previous apply attempt. Run chroma undo before applying another palette.' }
+        return
+    }
+    $intended = Get-ChromaDictValue $entry 'Applied'
+    $earlier = Get-ChromaDictValue $entry 'AppliedBeforeAttempt'
+    $actual = @{}
+    foreach ($key in @(Get-ChromaDictKeys $current)) {
+        $value = Get-ChromaDictValue $current $key
+        $target = Get-ChromaDictValue $intended $key
+        $old = Get-ChromaDictValue $earlier $key
+        if (($null -ne $target -and $value -ceq $target) -or ($null -ne $old -and $value -ceq $old)) {
+            $actual[$key] = $value
+        }
+    }
+    $entry['Applied'] = $actual
+    $entry['AppliedBeforeAttempt'] = $null
+    $entry['AttemptPending'] = $false
+    $State['psReadLineApplied'] = $actual
+    Write-ChromaState $State
+}
+
 function Set-ChromaSessionFromDocument {
-    param($Document, $State)
+    param($Document, $State, $RecoveryState)
     # Optional prediction-color upgrades belong in doctor, not every palette change.
     Set-ChromaPsReadLineColors $Document -Quiet
+    if ($RecoveryState) { Complete-ChromaReadLineApply $RecoveryState }
     try {
         $null = Invoke-ChromaPsStyleApply -Document $Document -State $State -Apply
     }

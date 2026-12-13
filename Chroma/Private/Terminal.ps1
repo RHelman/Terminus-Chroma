@@ -860,7 +860,7 @@ function New-ChromaSettingsPlan {
             if ($name -ceq $schemeName) { $isOwned = $true }
         }
         if (-not $isOwned) {
-            Stop-Chroma 1 "Scheme '$schemeName' already exists and was not created by Chroma. No changes were written."
+            Stop-Chroma 1 "Scheme '$schemeName' already exists, but Chroma has no ownership record for it. Rename the existing scheme in Windows Terminal Settings > Color schemes, then retry. No changes were written."
         }
     }
     $colors = Get-ChromaDictValue $Record.Document 'colors'

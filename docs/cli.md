@@ -48,6 +48,12 @@ Undo restores settings owned by Chroma, preserves later edits to Terminal settin
 
 Restore affects the current PowerShell session and saved files. Other already-open PowerShell sessions keep their in-memory colors until restarted. If a file cannot be restored, the remaining work stays recorded for another `chroma undo` attempt.
 
+Windows PowerShell and PowerShell 7 keep separate original syntax-color snapshots. If restoring session colors fails, Chroma keeps the recovery information and reports failure. Retry `chroma undo` in the same PowerShell edition before applying another palette or uninstalling. If a compatible PSReadLine module is no longer available, undo skips its session colors with a warning and can finish; restart other open tabs to clear their session colors. A failed apply whose rollback cannot finish also keeps its recovery records for undo, tracking separately which files rolled back successfully.
+
+Chroma serializes its operations so two terminal tabs cannot replace each other's saved state. If another operation holds the lock for more than 30 seconds, the command reports that it is busy; wait for that operation and retry. Changes detected in a settings or profile file after planning stop apply rather than overwriting that file.
+
+If a syntax-color change fails partway through, undo uses the colors that were actually applied. When Chroma cannot read those colors back, it keeps recovery information; another apply must resolve that readback or you must run `chroma undo` first.
+
 ## Setup and palette files
 
 - `chroma current`: show a labeled palette name and light/dark style, followed by commands to change or undo it. `-Json` retains the structured slug, name, and tone.

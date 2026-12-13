@@ -154,7 +154,7 @@ jobs:
           if (-not $pester) { throw 'Pester 5.x is not installed.' }
           Import-Module Pester -RequiredVersion $pester.Version
           $cfg = New-PesterConfiguration
-          $cfg.Run.Path = @('tests/Chroma.Tests.ps1', 'tests/Palette.Tests.ps1')
+          $cfg.Run.Path = @('tests/Chroma.Tests.ps1', 'tests/Palette.Tests.ps1', 'tests/State.Tests.ps1')
           $cfg.Run.Exit = $true
           $cfg.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $cfg

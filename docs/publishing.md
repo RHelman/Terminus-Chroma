@@ -14,6 +14,7 @@ Chroma is a PowerShell module. Distribute it through PowerShell Gallery so users
 Import-Module Pester -RequiredVersion 5.7.1
 Invoke-Pester .\tests\Chroma.Tests.ps1
 Invoke-Pester .\tests\Palette.Tests.ps1
+Invoke-Pester .\tests\State.Tests.ps1
 .\tests\nupkg-smoke.ps1
 ```
 

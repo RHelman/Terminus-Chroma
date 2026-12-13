@@ -120,6 +120,10 @@ function Read-ChromaJsonNumber {
 
 function Read-ChromaStrictValue {
     param($State)
+    if (-not $State.ContainsKey('Depth')) { $State.Depth = 0 }
+    if ($State.Depth -ge 64) { Throw-ChromaStrictJson 'JSON nesting exceeds the supported limit of 64 levels.' }
+    $State.Depth++
+    try {
     Skip-ChromaStrictSpace $State
     if ($State.Index -ge $State.Length) { Throw-ChromaStrictJson ('Unexpected end of JSON.') }
     $c = $State.Text[$State.Index]
@@ -140,6 +144,7 @@ function Read-ChromaStrictValue {
     }
     if ($c -eq '-' -or [char]::IsDigit($c)) { return (Read-ChromaJsonNumber $State) }
     Throw-ChromaStrictJson ('Unexpected character in JSON.')
+    } finally { $State.Depth-- }
 }
 
 function Read-ChromaLiteral {

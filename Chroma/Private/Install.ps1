@@ -1091,6 +1091,9 @@ function Install-ChromaModule {
         [string]$ContentRoot,
         [string]$SourceKind
     )
+    $stateLock = $null
+    try {
+    $stateLock = Enter-ChromaStateLock
     $docs = Get-ChromaDocumentsPath -Documents $Documents
     if (-not $SourceRoot) { $SourceRoot = $script:ChromaModuleRoot }
     if (-not $ContentRoot) { $ContentRoot = Get-ChromaRepoRoot }
@@ -1304,6 +1307,7 @@ function Install-ChromaModule {
     foreach ($line in @($lines)) {
         if ($line) { Write-ChromaHostMessage -Message $line }
     }
+    } finally { Exit-ChromaStateLock $stateLock }
 }
 
 function Get-ChromaCheckoutRoot {
@@ -1323,6 +1327,7 @@ function Test-ChromaPathIsCheckout {
 function Test-ChromaStateHasApply {
     param($State)
     if (-not $State) { return $false }
+    if (Test-ChromaPendingSessionRestore $State) { return $true }
     foreach ($file in @(Get-ChromaDictValue $State 'files')) {
         if ($null -ne $file) { return $true }
     }
@@ -1951,7 +1956,9 @@ function Uninstall-ChromaModule {
     )
     Enter-ChromaErrorCall -Cmdlet $PSCmdlet
     Enter-ChromaDirectCall
+    $stateLock = $null
     try {
+    $stateLock = Enter-ChromaStateLock
     Reset-ChromaUndoAttempt
     $docs = Get-ChromaDocumentsPath -Documents $Documents
     $version = Get-ChromaInstallVersionFromManifest -ManifestPath (Get-ChromaModuleManifestPath)
@@ -2389,6 +2396,7 @@ function Uninstall-ChromaModule {
     }
     }
     finally {
+        Exit-ChromaStateLock $stateLock
         Exit-ChromaDirectCall
         Exit-ChromaErrorCall
     }

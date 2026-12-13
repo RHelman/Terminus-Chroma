@@ -79,5 +79,6 @@ Run the PowerShell tests with Pester 5.7.1:
 
 ```powershell
 Invoke-Pester .\tests\Palette.Tests.ps1
+Invoke-Pester .\tests\State.Tests.ps1
 Invoke-Pester .\tests\Chroma.Tests.ps1
 ```

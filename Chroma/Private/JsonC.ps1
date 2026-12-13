@@ -38,6 +38,10 @@ function Skip-ChromaJsonCTrivia {
 
 function Read-ChromaJsonCValue {
     param($State)
+    if (-not $State.ContainsKey('Depth')) { $State.Depth = 0 }
+    if ($State.Depth -ge 64) { throw 'settings.json nesting exceeds the supported limit of 64 levels.' }
+    $State.Depth++
+    try {
     Skip-ChromaJsonCTrivia $State
     if ($State.Index -ge $State.Length) { throw 'Unexpected end of settings.json.' }
     $c = $State.Text[$State.Index]
@@ -47,6 +51,7 @@ function Read-ChromaJsonCValue {
     if ($c -eq 't' -or $c -eq 'f' -or $c -eq 'n') { return (Read-ChromaJsonCLiteral $State) }
     if ($c -eq '-' -or [char]::IsDigit($c)) { return (Read-ChromaJsonCNumber $State) }
     throw 'Unexpected character in settings.json.'
+    } finally { $State.Depth-- }
 }
 
 function Read-ChromaJsonCStringNode {

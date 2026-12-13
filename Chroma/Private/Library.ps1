@@ -767,6 +767,7 @@ function Read-ChromaState {
 
 function Write-ChromaState {
     param($State)
+    $State['revision'] = [guid]::NewGuid().ToString('n')
     $json = ConvertTo-ChromaJsonText -Value $State -Pretty
     if (-not $json.EndsWith("`n")) { $json += "`n" }
     Write-ChromaUtf8File -Path (Get-ChromaStatePath) -Text $json -Bom $false

@@ -22,6 +22,8 @@ Selection and ListPredictionSelected are background fills. The other keys color 
 
 Files must be strict UTF-8 JSON without a BOM, comments, trailing commas, duplicate keys, or unknown properties. Metadata cannot contain control characters or terminal escape sequences. Slugs use lowercase letters, digits, and single separating hyphens; reserved Windows device names are rejected.
 
+The JSON readers reject nesting beyond 64 value levels to prevent excessive parser recursion. Normal theme files use only a few levels.
+
 `$schema` is an optional editor hint using the versioned Chroma schema URL format. Chroma does not fetch it. Validation uses bundled rules.
 
 ```powershell

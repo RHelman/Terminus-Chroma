@@ -118,6 +118,7 @@ $moduleFiles = @(
     'Private/PsStyle.ps1',
     'Private/Session.ps1',
     'Private/StrictJson.ps1',
+    'Private/State.ps1',
     'Private/Terminal.ps1',
     'Private/Validate.ps1',
     'Private/Usability.ps1',

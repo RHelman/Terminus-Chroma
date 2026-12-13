@@ -371,6 +371,9 @@ function Import-ChromaTheme {
         [switch]$Force,
         [switch]$Json
     )
+    $stateLock = $null
+    try {
+    $stateLock = Enter-ChromaStateLock
     try {
         $full = Resolve-ChromaThemeInputPath $Path
         $doc = Read-ChromaThemeDocument -Path $full -RequireAsset
@@ -539,6 +542,7 @@ function Import-ChromaTheme {
         return
     }
     Write-Output ("Imported " + $slug + " to " + $destDir)
+    } finally { Exit-ChromaStateLock $stateLock }
 }
 
 function Get-ChromaUndoFailureCategory {
@@ -701,7 +705,9 @@ function Set-ChromaTheme {
     )
     Enter-ChromaErrorCall -Cmdlet $PSCmdlet
     Enter-ChromaDirectCall
+    $stateLock = $null
     try {
+    $stateLock = Enter-ChromaStateLock
     Reset-ChromaUndoAttempt
     if ($PSBoundParameters.ContainsKey('Scope')) {
         if ($Scope -notin @('CurrentEdition', 'BothEditions', 'AllProfiles')) {
@@ -794,6 +800,10 @@ function Set-ChromaTheme {
             Write-ChromaFailure -Code 3 -Message $_.Exception.Message -Json:$Json -Exception $_.Exception
             return
         }
+    }
+    if (Test-ChromaPendingSessionRestore $state) {
+        Write-ChromaFailure -Code 3 -Message 'Finish restoring session colors with chroma undo before applying another palette.' -Json:$Json
+        return
     }
     # Kept in the state/JSON contract for older clients: prompts are always preserved.
     $preservePrompt = $true
@@ -1267,10 +1277,6 @@ function Set-ChromaTheme {
         }
         if (-not $included) { $files.Add($oldFile) }
     }
-    # Keep the first pre-Chroma PSReadLine snapshot across later applies.
-    $snapshot = $null
-    if ($state) { $snapshot = Get-ChromaDictValue $state 'psReadLinePrevious' }
-    if (-not $snapshot) { $snapshot = Get-ChromaPsReadLineSnapshot }
     $newState = New-Object System.Collections.Specialized.OrderedDictionary
     $newState.Add('version', 1)
     $newState.Add('activeSlug', $record.Slug)
@@ -1282,13 +1288,7 @@ function Set-ChromaTheme {
     $newState.Add('terminalVersions', (Get-ChromaCacheEntries $versionCache))
     $newState.Add('extraProfiles', @($extraProfiles.ToArray()))
     $newState.Add('files', $files.ToArray())
-    if ($snapshot) { $newState.Add('psReadLinePrevious', $snapshot) } else { $newState.Add('psReadLinePrevious', $null) }
-    $readline = Get-ChromaPsReadLineModule
-    $readlineApplied = $null
-    if ($readline -and $readline.Version -ge $script:ChromaPsReadLineMinimum) {
-        $readlineApplied = Get-ChromaPsReadLineAppliedColors -Document $record.Document -Version $readline.Version -PredictionVersion $script:ChromaPsReadLinePrediction
-    }
-    if ($readlineApplied) { $newState.Add('psReadLineApplied', $readlineApplied.Map) }
+    Update-ChromaReadLineState -State $newState -PreviousState $state -Document $record.Document
     if ($stylePlan.Previous) { $newState.Add('psStylePrevious', $stylePlan.Previous) } else { $newState.Add('psStylePrevious', $null) }
     if ($stylePlan.Applied) { $newState.Add('psStyleApplied', $stylePlan.Applied) } else { $newState.Add('psStyleApplied', $null) }
     $hintAlready = $false
@@ -1324,6 +1324,8 @@ function Set-ChromaTheme {
         return
     }
     $imageCopies = New-Object System.Collections.Generic.List[psobject]
+    $writtenSettings = New-Object System.Collections.Generic.List[object]
+    $writtenProfiles = New-Object System.Collections.Generic.List[object]
     try {
         foreach ($plan in $plans) {
             foreach ($image in @($plan.Images)) {
@@ -1344,31 +1346,42 @@ function Set-ChromaTheme {
                     })
             }
             Assert-ChromaSettingsJsonC -Path $plan.Path -Text $plan.NewText
+            Assert-ChromaPlanUnchanged -Path $plan.Path -Existed $true -Text $plan.OriginalText -Bom $plan.Bom
             $backup = Backup-ChromaFile $plan.Path
             if ($backup) { $backups.Add($backup) }
             Write-ChromaUtf8File -Path $plan.Path -Text $plan.NewText -Bom $plan.Bom
+            $writtenSettings.Add($plan)
         }
         foreach ($profilePlan in $profilePlans) {
+            Assert-ChromaPlanUnchanged -Path $profilePlan.Path -Existed ([bool]$profilePlan.Existed) -Text $profilePlan.OriginalText -Bom ([bool]$profilePlan.Bom)
             if ($profilePlan.Existed) {
                 $backup = Backup-ChromaFile $profilePlan.Path
                 if ($backup) { $backups.Add($backup) }
             }
             Write-ChromaUtf8File -Path $profilePlan.Path -Text $profilePlan.NewText -Bom ([bool]$profilePlan.Bom)
+            $writtenProfiles.Add($profilePlan)
         }
         Update-ChromaCreatedProfileStamps -State $newState -Paths @($profilePlans | ForEach-Object { $_.Path })
     }
     catch {
-        foreach ($plan in $plans) {
+        $caughtFailure = $_
+        $rollbackFailed = $false
+        $pendingWrites = New-Object System.Collections.Generic.List[string]
+        foreach ($written in @($writtenSettings.ToArray()) + @($writtenProfiles.ToArray())) { $pendingWrites.Add($written.Path) }
+        foreach ($plan in $writtenSettings) {
             try {
+                Assert-ChromaPlanUnchanged -Path $plan.Path -Existed $true -Text $plan.NewText -Bom $plan.Bom
                 if ($null -ne $plan.OriginalText -and (Test-Path -LiteralPath $plan.Path)) {
                     Assert-ChromaSettingsJsonC -Path $plan.Path -Text $plan.OriginalText
                     Write-ChromaUtf8File -Path $plan.Path -Text $plan.OriginalText -Bom $plan.Bom
                 }
+                $null = $pendingWrites.Remove($plan.Path)
             }
-            catch { }
+            catch { $rollbackFailed = $true }
         }
-        foreach ($profilePlan in $profilePlans) {
+        foreach ($profilePlan in $writtenProfiles) {
             try {
+                Assert-ChromaPlanUnchanged -Path $profilePlan.Path -Existed $true -Text $profilePlan.NewText -Bom ([bool]$profilePlan.Bom)
                 if ($profilePlan.Existed) {
                     $profileBom = $false
                     if ($profilePlan.PSObject.Properties['Bom']) { $profileBom = [bool]$profilePlan.Bom }
@@ -1377,8 +1390,9 @@ function Set-ChromaTheme {
                 elseif (Test-Path -LiteralPath $profilePlan.Path) {
                     Remove-Item -LiteralPath $profilePlan.Path -Force
                 }
+                $null = $pendingWrites.Remove($profilePlan.Path)
             }
-            catch { }
+            catch { $rollbackFailed = $true }
         }
         foreach ($imageCopy in @($imageCopies)) {
             try {
@@ -1392,28 +1406,59 @@ function Set-ChromaTheme {
                     Remove-Item -LiteralPath $imageCopy.Backup -Force
                 }
             }
-            catch { }
+            catch { $rollbackFailed = $true }
         }
         try {
-            if ($previousState) {
+            if ($rollbackFailed) {
+                # Keep the already-written recovery records for a partial apply.
+                $newState['restoreInProgress'] = $true
+                # Only unsuccessful rollbacks still own the new values. Untouched
+                # and successfully rolled-back files retain their earlier ownership.
+                $recoveryFiles = New-Object System.Collections.Generic.List[object]
+                foreach ($file in @(Get-ChromaDictValue $newState 'files')) {
+                    $path = [string](Get-ChromaDictValue $file 'path')
+                    if ($pendingWrites.Contains($path)) {
+                        $recoveryFiles.Add($file)
+                        continue
+                    }
+                    foreach ($oldFile in @(Get-ChromaDictValue $state 'files')) {
+                        if ($null -ne $oldFile -and (Test-ChromaSameSettingsPath $path ([string](Get-ChromaDictValue $oldFile 'path')))) {
+                            $recoveryFiles.Add($oldFile)
+                            break
+                        }
+                    }
+                }
+                $newState['files'] = @($recoveryFiles.ToArray())
+                # Session colors are applied only after all file writes succeed.
+                # A failed switch still owns the previous palette's session colors.
+                if ($state) {
+                    foreach ($key in @('psReadLinePrevious', 'psReadLineApplied', 'psReadLineByEdition', 'psStylePrevious', 'psStyleApplied')) {
+                        $newState[$key] = Get-ChromaDictValue $state $key
+                    }
+                }
+                Write-ChromaState $newState
+            }
+            elseif ($previousState) {
                 Write-ChromaUtf8File -Path $statePath -Text $previousState.Text -Bom $previousState.Bom
             }
             elseif (Test-Path -LiteralPath $statePath) {
                 Remove-Item -LiteralPath $statePath -Force
             }
         }
-        catch { }
-        $caughtFailure = $_
+        catch { $rollbackFailed = $true }
         $message = ''
         if ($caughtFailure -and $caughtFailure.Exception) { $message = [string]$caughtFailure.Exception.Message }
-        if ($message -notmatch 'No changes were written' -and $message -notmatch 'unable to read it') {
+        if ($rollbackFailed) {
+            $message = 'Apply failed and some changes could not be rolled back. Recovery settings were kept; run chroma undo to finish restoring them.'
+        }
+        elseif ($message -notmatch 'No changes were written' -and $message -notmatch 'unable to read it' -and $message -notmatch 'changed while Chroma') {
             $message = 'Could not write the theme because a file could not be updated. No changes were written.'
         }
         Write-ChromaFailure -Code 3 -Message $message -Json:$Json -Exception $caughtFailure.Exception
         return
     }
     try {
-        Set-ChromaSessionFromDocument -Document $record.Document -State $state
+        Set-ChromaSessionFromDocument -Document $record.Document -State $state -RecoveryState $newState
     }
     catch {
         Write-ChromaHostMessage -Warning -Message ("The theme was written, but the current session could not be updated: " + $_.Exception.Message)
@@ -1478,6 +1523,7 @@ function Set-ChromaTheme {
     if ($clearTip) { Write-ChromaHostMessage -Message $clearTip }
     }
     finally {
+        Exit-ChromaStateLock $stateLock
         Exit-ChromaDirectCall
         Exit-ChromaErrorCall
     }
@@ -1540,7 +1586,9 @@ function Restore-ChromaTheme {
     )
     Enter-ChromaErrorCall -Cmdlet $PSCmdlet
     Enter-ChromaDirectCall
+    $stateLock = $null
     try {
+    $stateLock = Enter-ChromaStateLock
     Reset-ChromaUndoAttempt
     $state = $null
     if (Test-Path -LiteralPath (Get-ChromaStatePath)) {
@@ -1552,8 +1600,15 @@ function Restore-ChromaTheme {
         }
     }
     $files = @()
+    if (Test-ChromaPendingSessionRestore $state) {
+        $pendingEdition = Get-ChromaDictValue $state 'sessionRestoreEdition'
+        if ($pendingEdition -and $pendingEdition -ne (Get-ChromaEdition)) {
+            Write-ChromaFailure -Code 3 -Message ("Session color restoration is pending in PowerShell edition '" + $pendingEdition + "'. Run chroma undo in that edition to finish.") -Json:$Json
+            return
+        }
+    }
     if ($state) { $files = @(Get-ChromaDictValue $state 'files') }
-    if (-not $state -or $files.Count -eq 0 -or $null -eq $files[0]) {
+    if (-not (Test-ChromaPendingSessionRestore $state) -and (-not $state -or $files.Count -eq 0 -or $null -eq $files[0])) {
         # An empty JSON array parses as a zero-length array. A missing property is null.
         if (-not $state -or $null -eq (Get-ChromaDictValue $state 'files') -or @((Get-ChromaDictValue $state 'files')).Count -eq 0) {
             Write-ChromaFailure -Code 1 -Message 'Nothing to undo.' -Json:$Json
@@ -1845,16 +1900,34 @@ function Restore-ChromaTheme {
     }
     $newState.Add('activeEditions', @(Get-ChromaDictValue $state 'activeEditions'))
     $newState.Add('files', @($keptFiles.ToArray()))
-    $newState.Add('psReadLinePrevious', $null)
-    $newState.Add('psStylePrevious', $null)
-    $newState.Add('psStyleApplied', $null)
+    # Persist recovery information before trying session mutations. A failed
+    # PSReadLine/PSStyle setter must leave enough state for another undo.
+    $newState['restoreInProgress'] = $true
+    $newState['sessionRestorePending'] = $true
+    $newState['sessionRestoreEdition'] = Get-ChromaEdition
+    foreach ($key in @('psReadLinePrevious', 'psReadLineApplied', 'psReadLineByEdition', 'psStylePrevious', 'psStyleApplied')) {
+        $newState[$key] = Get-ChromaDictValue $state $key
+    }
     Write-ChromaState $newState
-    Restore-ChromaPsReadLineColors -Snapshot (Get-ChromaDictValue $state 'psReadLinePrevious') -Applied (Get-ChromaDictValue $state 'psReadLineApplied')
+    $readlineState = Get-ChromaReadLineState $state
+    $readlineRestored = Restore-ChromaPsReadLineColors -Snapshot (Get-ChromaDictValue $readlineState 'Previous') -Applied (Get-ChromaDictValue $readlineState 'Applied') -AppliedBeforeAttempt (Get-ChromaDictValue $readlineState 'AppliedBeforeAttempt')
+    $styleRestored = $false
     try {
         $styleUndoPlan = Restore-ChromaPsStyle -State $state -Apply
+        $styleRestored = (@($styleUndoPlan.Failed).Count -eq 0)
     }
     catch {
         Write-ChromaHostMessage -Warning -Message ('Could not restore PSStyle formatting colors: ' + $_.Exception.Message)
+    }
+    if ($readlineRestored -and $styleRestored) {
+        $newState['sessionRestorePending'] = $false
+        $newState['sessionRestoreEdition'] = $null
+        foreach ($key in @('psReadLinePrevious', 'psReadLineApplied', 'psReadLineByEdition', 'psStylePrevious', 'psStyleApplied')) { $newState[$key] = $null }
+        Write-ChromaState $newState
+    }
+    else {
+        Write-ChromaFailure -Code 3 -Message 'Some PowerShell session colors could not be restored. Recovery settings were kept; run chroma undo again in this PowerShell edition.' -Json:$Json
+        return
     }
     foreach ($warning in @($warnings)) { Write-ChromaHostMessage -Warning -Message $warning }
     if ($failedRestores.Count -gt 0) {
@@ -1895,6 +1968,7 @@ function Restore-ChromaTheme {
     }
     }
     finally {
+        Exit-ChromaStateLock $stateLock
         Exit-ChromaDirectCall
         Exit-ChromaErrorCall
     }
@@ -1950,6 +2024,9 @@ function Import-ChromaSession {
     #>
     [CmdletBinding()]
     param()
+    $stateLock = $null
+    try {
+    $stateLock = Enter-ChromaStateLock
     $state = $null
     if (Test-Path -LiteralPath (Get-ChromaStatePath)) {
         try { $state = Read-ChromaState }
@@ -1960,7 +2037,7 @@ function Import-ChromaSession {
     }
     $slug = $null
     if ($state) { $slug = Get-ChromaDictValue $state 'activeSlug' }
-    if (-not $slug) { return }
+    if (-not $slug -or (Get-ChromaDictValue $state 'restoreInProgress')) { return }
     $editions = Get-ChromaDictValue $state 'activeEditions'
     if ($editions -and (Get-ChromaEdition) -notin $editions) { return }
     if (([string]$slug) -notmatch $script:ChromaSlugRegex) { return }
@@ -1969,8 +2046,13 @@ function Import-ChromaSession {
         Write-ChromaHostMessage -Warning -Message "Chroma theme '$slug' is not available."
         return
     }
+    # Capture a new edition's baseline before its first startup application.
+    if ((Test-ChromaInteractiveHost) -and (Get-Module -Name PSReadLine)) {
+        Update-ChromaReadLineState -State $state -PreviousState $state -Document $record.Document
+        Write-ChromaState $state
+    }
     # Profile startup in pwsh -Command or a script must not warn about PSReadLine.
-    Update-ChromaSessionColors $record.Document
+    Update-ChromaSessionColors $record.Document -State $state
     try {
         $stylePlan = Invoke-ChromaPsStyleApply -Document $record.Document -State $state -Apply
         Save-ChromaPsStyleOwnership -State $state -Plan $stylePlan
@@ -1978,6 +2060,7 @@ function Import-ChromaSession {
     catch {
         Write-ChromaHostMessage -Warning -Message ('Could not apply PSStyle formatting colors: ' + $_.Exception.Message)
     }
+    } finally { Exit-ChromaStateLock $stateLock }
 }
 
 function Get-ChromaEditDistance {

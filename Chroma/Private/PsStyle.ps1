@@ -225,9 +225,21 @@ function Save-ChromaPsStyleOwnership {
     if (-not $Plan -or -not $Plan.RecordedNew) { return }
     if ($null -eq $State) { return }
     if (-not ($State -is [System.Collections.IDictionary])) { return }
-    $State['psStylePrevious'] = $Plan.Previous
-    $State['psStyleApplied'] = $Plan.Applied
-    Write-ChromaState $State
+    $stateLock = $null
+    try {
+        $stateLock = Enter-ChromaStateLock
+        $latest = Read-ChromaState
+        if (-not $latest) { return }
+        # A delayed startup must not replace a newer apply/undo transaction.
+        if ((Get-ChromaDictValue $latest 'revision') -cne (Get-ChromaDictValue $State 'revision')) { return }
+        if ((Get-ChromaDictValue $latest 'activeSlug') -cne (Get-ChromaDictValue $State 'activeSlug')) { return }
+        if (-not (Get-ChromaDictValue $State 'revision') -and
+            (ConvertTo-ChromaJsonText $latest) -cne (ConvertTo-ChromaJsonText $State)) { return }
+        $latest['psStylePrevious'] = $Plan.Previous
+        $latest['psStyleApplied'] = $Plan.Applied
+        Write-ChromaState $latest
+    }
+    finally { Exit-ChromaStateLock $stateLock }
 }
 
 function Restore-ChromaPsStyle {
@@ -238,6 +250,7 @@ function Restore-ChromaPsStyle {
     )
     $lines = New-Object System.Collections.Generic.List[string]
     $restored = New-Object System.Collections.Generic.List[string]
+    $failed = New-Object System.Collections.Generic.List[string]
     $supported = Test-ChromaPsStyleVersion -Version $Version
     $style = $null
     if ($supported) {
@@ -260,6 +273,7 @@ function Restore-ChromaPsStyle {
         return [pscustomobject]@{
             Supported = [bool]$supported
             Restored  = @()
+            Failed    = @()
             PlanLines = @($lines.ToArray())
         }
     }
@@ -296,7 +310,7 @@ function Restore-ChromaPsStyle {
                 $wrote = Set-ChromaPsStyleProperty -Style $style -Group $group -Name $name -Value $original
             }
             catch { $wrote = $false }
-            if (-not $wrote) { continue }
+            if (-not $wrote) { $failed.Add($id); continue }
         }
         $restored.Add($id)
         $lines.Add('Restore PSStyle ' + $id)
@@ -307,6 +321,7 @@ function Restore-ChromaPsStyle {
     return [pscustomobject]@{
         Supported = $true
         Restored  = @($restored.ToArray())
+        Failed    = @($failed.ToArray())
         PlanLines = @($lines.ToArray())
     }
 }

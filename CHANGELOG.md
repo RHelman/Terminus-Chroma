@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Read back PSReadLine colors after apply/startup so failed or partial setters do not lose undo ownership; retain recovery candidates when readback is unavailable.
+- Keep per-file ownership accurate after a partially successful rollback, and allow undo/uninstall to finish when PSReadLine is no longer available.
+- Serialize apply, undo, startup, import, install, and uninstall transactions across processes; reject stale startup ownership writes.
+- Track PSReadLine baselines separately for Windows PowerShell and PowerShell 7, including first startup in another edition.
+- Keep failed session restores retryable, report failure accurately, and prevent uninstall or another edition from discarding pending recovery.
+- Preserve recovery records after an unsuccessful apply rollback and avoid overwriting files changed after planning.
+- Bound JSON parser nesting and clarify how to resolve an existing scheme with no ownership record.
+- Add state recovery and cross-process regression tests to CI.
+
 - `chroma` opens the palette picker; default apply targets the current PowerShell edition.
 - Apply changes only Terminal palette and PowerShell output/syntax colors. Prompt ownership, Git calls, font/background changes, and global window-theme writes are removed.
 - Picker uses a temporary screen and always restores it on exit.
