@@ -49,6 +49,13 @@ After the release checks above pass, run this from the checkout in **PowerShell 
 .\tools\publish.ps1          # Build, prompt privately for the key, and publish
 ```
 
+If your current window is **Windows PowerShell 5.1**, launch the helper with `pwsh` instead. This uses your installed PowerShell 7; Chroma itself still supports Windows PowerShell 5.1.
+
+```powershell
+pwsh -NoProfile -File .\tools\publish.ps1 -WhatIf
+pwsh -NoProfile -File .\tools\publish.ps1
+```
+
 Paste the key only at the hidden local prompt. Do not paste it into chat, a script, or a command argument. The helper checks that PSGallery points to the official service. `-WhatIf` still builds the local staging folder but does not request a key or publish anything.
 
 The manual equivalent for an environment that already supplies a release secret is:

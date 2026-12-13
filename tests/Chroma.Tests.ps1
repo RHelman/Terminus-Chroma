@@ -6018,7 +6018,7 @@ Describe 'user module install' {
         $installed.ok | Should -BeTrue
         $installed.whatIf | Should -BeFalse
         $installed.next | Should -Be 'Open a new tab, then run chroma to pick a palette.'
-        $installed.version | Should -Be '1.0.0'
+        $installed.version | Should -Be '1.0.1'
         (@($installed.messages) -join "`n") | Should -Match 'Installed for Windows PowerShell 5\.1 and PowerShell 7\.'
         @($installed.installed).Count | Should -Be 2
         @($installed.skipped).Count | Should -Be 0
@@ -6027,8 +6027,8 @@ Describe 'user module install' {
         $core = Get-ChromaInstalledManifest $script:CoreModules
         $desktop | Should -Not -BeNullOrEmpty
         $core | Should -Not -BeNullOrEmpty
-        (Split-Path -Leaf (Split-Path -Parent $desktop)) | Should -Be '1.0.0'
-        (Split-Path -Leaf (Split-Path -Parent $core)) | Should -Be '1.0.0'
+        (Split-Path -Leaf (Split-Path -Parent $desktop)) | Should -Be '1.0.1'
+        (Split-Path -Leaf (Split-Path -Parent $core)) | Should -Be '1.0.1'
         Test-Path -LiteralPath (Join-Path (Split-Path -Parent $core) (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))) | Should -BeTrue
 
         $repoManifest = (Resolve-Path (Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1'))).Path
@@ -6114,9 +6114,9 @@ Describe 'user module install' {
 
     It 'compares install paths without case and through a symlink' {
         InModuleScope Chroma {
-            (Test-ChromaPathIsInside -Inner '/TMP/Chroma/1.0.0' -Outer '/tmp/chroma/1.0.0') | Should -BeTrue
-            (Test-ChromaPathIsInside -Inner '/tmp/chroma/1.0.0/Public' -Outer '/tmp/Chroma/1.0.0') | Should -BeTrue
-            (Test-ChromaPathIsInside -Inner '/tmp/other/1.0.0' -Outer '/tmp/chroma/1.0.0') | Should -BeFalse
+            (Test-ChromaPathIsInside -Inner '/TMP/Chroma/1.0.1' -Outer '/tmp/chroma/1.0.1') | Should -BeTrue
+            (Test-ChromaPathIsInside -Inner '/tmp/chroma/1.0.1/Public' -Outer '/tmp/Chroma/1.0.1') | Should -BeTrue
+            (Test-ChromaPathIsInside -Inner '/tmp/other/1.0.1' -Outer '/tmp/chroma/1.0.1') | Should -BeFalse
         }
         $linkTarget = Join-Path $script:Lab 'install-link-target'
         $linkPath = Join-Path $script:Lab 'install-link'
@@ -6172,7 +6172,7 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
     $runningEdition = 'Windows PowerShell 5.1'
     $writtenEdition = 'PowerShell 7'
 }
-$expectedSummary = 'Installed for ' + $writtenEdition + '. ' + $runningEdition + ' already has version 1.0.0 (running copy).'
+$expectedSummary = 'Installed for ' + $writtenEdition + '. ' + $runningEdition + ' already has version 1.0.1 (running copy).'
 if ($blob.IndexOf($expectedSummary) -lt 0) { throw "missing install summary: $blob" }
 if ($blob -match 'Windows PowerShell 5.1 and PowerShell 7') { throw "summary named an edition that was not written: $blob" }
 $markerPath = Join-Path (Split-Path -Parent $Manifest) '.chroma-copied-from.json'
@@ -6209,9 +6209,9 @@ exit 0
     It 'does not treat a leftover backup, temp, or old folder as an installed module' {
         $saved = $env:PSModulePath
         $repoManifest = (Resolve-Path (Join-Path $script:Repo (Join-Path 'Chroma' 'Chroma.psd1'))).Path
-        $manifestText = "@{ ModuleVersion = '1.0.0' }`n"
+        $manifestText = "@{ ModuleVersion = '1.0.1' }`n"
         try {
-            foreach ($folderName in @('.1.0.0.bak-x', '.1.0.0.tmp-x', 'old')) {
+            foreach ($folderName in @('.1.0.1.bak-x', '.1.0.1.tmp-x', 'old')) {
                 Reset-ChromaLab
                 $root = Join-Path $script:Lab ('not-installed-' + ($folderName.TrimStart('.')))
                 $folder = Join-Path (Join-Path $root 'Chroma') $folderName
@@ -6235,7 +6235,7 @@ exit 0
             }
             $root = Join-Path $script:Lab 'version-modules'
             $moduleRoot = Join-Path $root 'Chroma'
-            $bare = Join-Path $moduleRoot '1.0.0'
+            $bare = Join-Path $moduleRoot '1.0.1'
             New-Item -ItemType Directory -Path $bare -Force | Out-Null
             $env:PSModulePath = $root
             InModuleScope Chroma { Test-ChromaModuleOnPath | Should -BeFalse }
@@ -6278,7 +6278,7 @@ exit 0
         }
         $result.ok | Should -BeTrue
         $blob = @($result.messages) -join "`n"
-        $expected = 'Installed for ' + $writtenName + '. ' + $runningName + ' already has version 1.0.0 (running copy).'
+        $expected = 'Installed for ' + $writtenName + '. ' + $runningName + ' already has version 1.0.1 (running copy).'
         $blob | Should -Match ([regex]::Escape($expected))
         $blob | Should -Not -Match 'Windows PowerShell 5.1 and PowerShell 7'
         $blob.StartsWith('Installed for ' + $writtenName + '.') | Should -BeTrue
@@ -6312,7 +6312,7 @@ exit 0
         $real = Join-Path $root 'real'
         $mid = Join-Path $root 'mid'
         $docs = Join-Path $root 'docs'
-        $version = Join-Path $real (Join-Path 'Chroma' '1.0.0')
+        $version = Join-Path $real (Join-Path 'Chroma' '1.0.1')
         New-Item -ItemType Directory -Path $version -Force | Out-Null
         New-Item -ItemType Directory -Path $mid -Force | Out-Null
         New-Item -ItemType Directory -Path $docs -Force | Out-Null
@@ -6329,7 +6329,7 @@ exit 0
         }
         catch { $linked = $false }
         if (-not $linked) { return }
-        $through = Join-Path $editionLink (Join-Path 'Modules' (Join-Path 'Chroma' '1.0.0'))
+        $through = Join-Path $editionLink (Join-Path 'Modules' (Join-Path 'Chroma' '1.0.1'))
         InModuleScope Chroma -Parameters @{ Real = $version; Through = $through } {
             (Test-ChromaPathIsInside -Inner $Real -Outer $Through) | Should -BeTrue
             (Test-ChromaPathIsInside -Inner $Through -Outer $Real) | Should -BeTrue
@@ -6548,7 +6548,7 @@ exit 0
             $ember = Join-Path $versionDir (Join-Path 'themes' (Join-Path 'ember' 'ember.tctheme.json'))
             $hashes[$ember] = (Get-FileHash -LiteralPath $ember -Algorithm SHA256).Hash
             $parent = Split-Path -Parent $versionDir
-            $leftover = Join-Path $parent '.1.0.0.tmp-leftover'
+            $leftover = Join-Path $parent '.1.0.1.tmp-leftover'
             New-Item -ItemType Directory -Path $leftover -Force | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $leftover 'marker.txt'), 'stale')
         }
@@ -6568,7 +6568,7 @@ exit 0
             $versionDir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $emberPath))
             Test-Path -LiteralPath (Join-Path $versionDir 'Chroma.psd1') | Should -BeTrue
         }
-        $unexpected = @(Get-ChildItem -LiteralPath $script:InstallDocs -Recurse -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.*.tmp-*' -and $_.Name -cne '.1.0.0.tmp-leftover' })
+        $unexpected = @(Get-ChildItem -LiteralPath $script:InstallDocs -Recurse -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.*.tmp-*' -and $_.Name -cne '.1.0.1.tmp-leftover' })
         @($unexpected).Count | Should -Be 0
         $again = chroma install -Json | ConvertFrom-Json
         $again.ok | Should -BeTrue
@@ -6596,7 +6596,7 @@ exit 0
         }
         catch { $linked = $false }
         if (-not $linked) { return }
-        $through = Join-Path $modulesLink (Join-Path 'Chroma' '1.0.0')
+        $through = Join-Path $modulesLink (Join-Path 'Chroma' '1.0.1')
         $edition = InModuleScope Chroma -Parameters @{ Target = $through } { Get-ChromaInstallEditionName $Target }
         $edition | Should -Be 'PowerShell 7'
         $env:CHROMA_DOCUMENTS = $docs
@@ -6605,7 +6605,7 @@ exit 0
         @($result.installed).Count | Should -Be 2
         $blob = @($result.messages) -join "`n"
         $blob | Should -Match 'Installed for Windows PowerShell 5\.1 and PowerShell 7\.'
-        Test-Path -LiteralPath (Join-Path $linkedModules (Join-Path 'Chroma' (Join-Path '1.0.0' 'Chroma.psd1'))) | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $linkedModules (Join-Path 'Chroma' (Join-Path '1.0.1' 'Chroma.psd1'))) | Should -BeTrue
     }
 
     It 'stops uninstall when settings.json cannot be parsed and deletes nothing' {
@@ -7343,8 +7343,8 @@ exit 0
         chroma install -Json | Out-Null
         $desktopModule = Join-Path $script:DesktopModules 'Chroma'
         $coreModule = Join-Path $script:CoreModules 'Chroma'
-        $desktopLeft = Join-Path $desktopModule ('.1.0.0.removing-' + [guid]::NewGuid().ToString('n'))
-        $coreLeft = Join-Path $coreModule ('.1.0.0.removing-' + [guid]::NewGuid().ToString('n'))
+        $desktopLeft = Join-Path $desktopModule ('.1.0.1.removing-' + [guid]::NewGuid().ToString('n'))
+        $coreLeft = Join-Path $coreModule ('.1.0.1.removing-' + [guid]::NewGuid().ToString('n'))
         New-Item -ItemType Directory -Path $desktopLeft | Out-Null
         New-Item -ItemType Directory -Path $coreLeft | Out-Null
         Set-Content -LiteralPath (Join-Path $desktopLeft 'note.txt') -Value 'left' -Encoding utf8
@@ -7360,7 +7360,7 @@ exit 0
     It 'names removed Chroma versions when cleanup fails after Install-ChromaModule -Uninstall' {
         chroma install -Json | Out-Null
         $desktopModule = Join-Path $script:DesktopModules 'Chroma'
-        $leftover = Join-Path $desktopModule ('.1.0.0.removing-' + [guid]::NewGuid().ToString('n'))
+        $leftover = Join-Path $desktopModule ('.1.0.1.removing-' + [guid]::NewGuid().ToString('n'))
         New-Item -ItemType Directory -Path $leftover | Out-Null
         Set-Content -LiteralPath (Join-Path $leftover 'note.txt') -Value 'left' -Encoding utf8
         [System.IO.File]::WriteAllText((Join-Path $leftover '.chroma-partial'), '')
@@ -7380,8 +7380,8 @@ exit 0
         $lines = @($failed.Exception.Message -split "`r?`n")
         $lines[0] | Should -Be ("A partly removed copy is left at $leftover. It's safe to delete.")
         $lines[1] | Should -Be 'Already done:'
-        $desktopLabel = 'removed Chroma 1.0.0 (Windows PowerShell)'
-        $coreLabel = 'removed Chroma 1.0.0 (PowerShell 7)'
+        $desktopLabel = 'removed Chroma 1.0.1 (Windows PowerShell)'
+        $coreLabel = 'removed Chroma 1.0.1 (PowerShell 7)'
         $lines | Should -Contain $desktopLabel
         $lines | Should -Contain $coreLabel
         @($lines | Where-Object { $_ -eq $desktopLabel }).Count | Should -Be 1
@@ -7554,14 +7554,14 @@ exit 0
     }
 
     It 'names each edition in the Already changed sentence' {
-        $desktop = Join-Path (Join-Path $script:DesktopModules 'Chroma') '1.0.0'
-        $core = Join-Path (Join-Path $script:CoreModules 'Chroma') '1.0.0'
-        $partial = Join-Path (Join-Path $script:DesktopModules 'Chroma') '.1.0.0.removing-abc'
+        $desktop = Join-Path (Join-Path $script:DesktopModules 'Chroma') '1.0.1'
+        $core = Join-Path (Join-Path $script:CoreModules 'Chroma') '1.0.1'
+        $partial = Join-Path (Join-Path $script:DesktopModules 'Chroma') '.1.0.1.removing-abc'
         $text = InModuleScope Chroma -Parameters @{ DesktopPath = $desktop; CorePath = $core; PartialPath = $partial } {
             $changed = @(Get-ChromaUninstallDoneLines -RemovedVersions @($DesktopPath, $CorePath))
             Format-ChromaUninstallStopped -Changed $changed -Left @() -Partial @($PartialPath) -Complete @() -FromInstallScript $false
         }
-        $text | Should -Match 'Already changed: removed Chroma 1\.0\.0 \(Windows PowerShell\), removed Chroma 1\.0\.0 \(PowerShell 7\)\.'
+        $text | Should -Match 'Already changed: removed Chroma 1\.0\.1 \(Windows PowerShell\), removed Chroma 1\.0\.1 \(PowerShell 7\)\.'
         $text | Should -Not -Match 'removed module '
         $text | Should -Not -Match 'removed Chroma state'
         $text | Should -Not -Match 'restored the theme'
@@ -7569,8 +7569,8 @@ exit 0
 
     It 'matches Still in place to the copy version folder, not the module root' {
         $module = Join-Path (Join-Path $script:Lab 'still-place') 'Chroma'
-        $partial = Join-Path $module '.1.0.0.removing-abc'
-        $version = Join-Path $module '1.0.0'
+        $partial = Join-Path $module '.1.0.1.removing-abc'
+        $version = Join-Path $module '1.0.1'
         $named = InModuleScope Chroma -Parameters @{ VersionPath = $version; CopyPath = $partial } {
             $versionText = Format-ChromaUninstallStopped -Changed @() -Left @($VersionPath, ('module ' + $VersionPath)) -Partial @($CopyPath) -Complete @() -FromInstallScript $false
             $versionText
@@ -7582,7 +7582,7 @@ exit 0
             Format-ChromaUninstallStopped -Changed @() -Left @('module ' + $ModulePath) -Partial @() -Complete @($CopyPath) -FromInstallScript $false
         }
         $root | Should -Match ('Still in place: ' + [regex]::Escape('module ' + $module) + '\.')
-        $root | Should -Match ([regex]::Escape('A complete copy is at ' + $partial + '. Rename it to 1.0.0 to use it again.'))
+        $root | Should -Match ([regex]::Escape('A complete copy is at ' + $partial + '. Rename it to 1.0.1 to use it again.'))
         ([regex]::Matches($root, [regex]::Escape($partial))).Count | Should -Be 1
         $checks = @(InModuleScope Chroma -Parameters @{ ModulePath = $module; VersionPath = $version; CopyPath = $partial } {
             (Test-ChromaLeftNamesCopy -Item ('module ' + $ModulePath) -CopyPath $CopyPath)
@@ -7649,7 +7649,7 @@ exit 0
     It 'prints an earlier complete copy after Install-ChromaModule -Uninstall' {
         chroma install -Json | Out-Null
         $coreModule = Join-Path $script:CoreModules 'Chroma'
-        $stuckVersion = '1.0.0'
+        $stuckVersion = '1.0.1'
         $stuck = Join-Path $coreModule ('.' + $stuckVersion + '.removing-' + [guid]::NewGuid().ToString('n'))
         New-Item -ItemType Directory -Path $stuck | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $stuck 'Chroma.psd1'), 'kept')
@@ -7668,7 +7668,7 @@ exit 0
         chroma install -Json | Out-Null
         $coreModule = Join-Path $script:CoreModules 'Chroma'
         $desktopModule = Join-Path $script:DesktopModules 'Chroma'
-        Copy-Item -LiteralPath (Join-Path $coreModule '1.0.0') -Destination (Join-Path $coreModule '0.9.0') -Recurse
+        Copy-Item -LiteralPath (Join-Path $coreModule '1.0.1') -Destination (Join-Path $coreModule '0.9.0') -Recurse
         InModuleScope Chroma { $script:ChromaInstallFault = 'partial-then-rename-back' }
         try {
             $failed = chroma uninstall -Json | ConvertFrom-Json
@@ -8064,7 +8064,7 @@ exit 0
         try {
             $env:CHROMA_DOCUMENTS = $docs
             Install-ChromaModule -SourceRoot $source -Json | Out-Null
-            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.1'
             Test-Path -LiteralPath (Join-Path $desktop 'PSGetModuleInfo.xml') | Should -BeFalse
             Test-Path -LiteralPath (Join-Path $desktop 'InstalledScriptInfos') | Should -BeFalse
             $markerPath = Join-Path $desktop '.chroma-copied-from.json'
@@ -8105,7 +8105,7 @@ exit 0
         if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
         Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination $running -Recurse
         Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/psresourceget.xml') -Destination (Join-Path $running 'PSGetModuleInfo.xml')
-        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.1'
         New-Item -ItemType Directory -Path (Split-Path -Parent $core) -Force | Out-Null
         Copy-Item -LiteralPath $running -Destination $core -Recurse
         $saved = $env:CHROMA_DOCUMENTS
@@ -8122,12 +8122,12 @@ exit 0
             }
             $result.ok | Should -BeTrue
             $blob = @($result.messages) -join "`n"
-            $blob | Should -Match 'PowerShell 7 already has version 1\.0\.0 \(running copy\)\.'
+            $blob | Should -Match 'PowerShell 7 already has version 1\.0\.1 \(running copy\)\.'
             $blob | Should -Match 'To update, run Update-PSResource Chroma\.'
             $blob | Should -Not -Match 'Left PowerShell 7'
             $result.update | Should -Be 'To update, run Update-PSResource Chroma.'
             $result.PSObject.Properties.Name | Should -Not -Contain 'warnings'
-            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.1'
             $marker = Get-Content -LiteralPath (Join-Path $desktop '.chroma-copied-from.json') -Raw | ConvertFrom-Json
             $marker.kind | Should -Be 'psresourceget'
             $copyLine = InModuleScope Chroma -Parameters @{ Root = $desktop } {
@@ -8154,7 +8154,7 @@ exit 0
         if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
         Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination $running -Recurse
         Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/powershellget2.xml') -Destination (Join-Path $running 'PSGetModuleInfo.xml')
-        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.1'
         New-Item -ItemType Directory -Path (Split-Path -Parent $core) -Force | Out-Null
         Copy-Item -LiteralPath $running -Destination $core -Recurse
         $saved = $env:CHROMA_DOCUMENTS
@@ -8171,12 +8171,12 @@ exit 0
             }
             $result.ok | Should -BeTrue
             $blob = @($result.messages) -join "`n"
-            $blob | Should -Match 'PowerShell 7 already has version 1\.0\.0 \(running copy\)\.'
+            $blob | Should -Match 'PowerShell 7 already has version 1\.0\.1 \(running copy\)\.'
             $blob | Should -Match 'To update, run Update-Module Chroma\.'
             $blob | Should -Not -Match 'Left '
             $result.update | Should -Be 'To update, run Update-Module Chroma.'
             $result.PSObject.Properties.Name | Should -Not -Contain 'warnings'
-            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+            $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.1'
             $marker = Get-Content -LiteralPath (Join-Path $desktop '.chroma-copied-from.json') -Raw | ConvertFrom-Json
             $marker.kind | Should -Be 'powershellget'
             $copyLine = InModuleScope Chroma -Parameters @{ Root = $desktop } {
@@ -8204,7 +8204,7 @@ exit 0
         Copy-Item -LiteralPath (Join-Path $script:Repo 'Chroma') -Destination $source -Recurse
         $manifest = Join-Path $source 'Chroma.psd1'
         $manifestText = [System.IO.File]::ReadAllText($manifest)
-        $manifestText = $manifestText.Replace("ModuleVersion     = '1.0.0'", "ModuleVersion     = '1.0.1'")
+        $manifestText = [regex]::Replace($manifestText, "ModuleVersion\s*=\s*'[^']+'", "ModuleVersion     = '1.0.1'")
         [System.IO.File]::WriteAllText($manifest, $manifestText, $script:Utf8)
         Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/psresourceget.xml') -Destination (Join-Path $source 'PSGetModuleInfo.xml')
         $older = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
@@ -8250,8 +8250,8 @@ exit 0
         $docs = Join-Path $script:Lab 'gallery-skip-docs'
         if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
         $utf8 = New-Object System.Text.UTF8Encoding $false
-        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
-        $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.0'
+        $core = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.1'
+        $desktop = Join-Path $docs 'WindowsPowerShell/Modules/Chroma/1.0.1'
         New-Item -ItemType Directory -Path $core -Force | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $core 'sentinel.txt'), 'ps7-gallery', $utf8)
         Copy-Item -LiteralPath (Join-Path $script:Repo 'tests/fixtures/psgetmoduleinfo/psresourceget.xml') -Destination (Join-Path $core 'PSGetModuleInfo.xml')
@@ -8298,7 +8298,7 @@ exit 0
             else { $env:CHROMA_DOCUMENTS = $saved }
         }
         if (Test-Path -LiteralPath $docs) { Remove-Item -LiteralPath $docs -Recurse -Force }
-        $unknown = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+        $unknown = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.1'
         New-Item -ItemType Directory -Path $unknown -Force | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $unknown 'PSGetModuleInfo.xml'), '<Objs><S>not a gallery type</S></Objs>', $utf8)
         [System.IO.File]::WriteAllText((Join-Path $unknown 'sentinel.txt'), 'replace-me', $utf8)
@@ -8332,13 +8332,13 @@ exit 0
             $env:CHROMA_DOCUMENTS = $docs
             Install-ChromaModule -SourceRoot (Join-Path $repo 'Chroma') -ContentRoot $script:Repo -Json | Out-Null
             foreach ($edition in @('WindowsPowerShell', 'PowerShell')) {
-                $markerPath = Join-Path $docs ($edition + '/Modules/Chroma/1.0.0/.chroma-copied-from.json')
+                $markerPath = Join-Path $docs ($edition + '/Modules/Chroma/1.0.1/.chroma-copied-from.json')
                 Test-Path -LiteralPath $markerPath | Should -BeTrue
                 $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
                 $marker.kind | Should -Be 'git'
                 [string]$marker.source | Should -Be $repo
             }
-            $installed = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.0'
+            $installed = Join-Path $docs 'PowerShell/Modules/Chroma/1.0.1'
             $hint = InModuleScope Chroma -Parameters @{ Root = $installed } {
                 param($Root)
                 $savedRoot = $script:ChromaModuleRoot
@@ -8377,9 +8377,9 @@ exit 0
             New-Item -ItemType Directory -Path $looseDocs | Out-Null
             $env:CHROMA_DOCUMENTS = $looseDocs
             Install-ChromaModule -SourceRoot $loose -ContentRoot $script:Repo -Json | Out-Null
-            $looseMarker = Get-Content -LiteralPath (Join-Path $looseDocs 'PowerShell/Modules/Chroma/1.0.0/.chroma-copied-from.json') -Raw | ConvertFrom-Json
+            $looseMarker = Get-Content -LiteralPath (Join-Path $looseDocs 'PowerShell/Modules/Chroma/1.0.1/.chroma-copied-from.json') -Raw | ConvertFrom-Json
             $looseMarker.kind | Should -Be 'other'
-            $same = InModuleScope Chroma -Parameters @{ Root = (Join-Path $looseDocs 'PowerShell/Modules/Chroma/1.0.0') } {
+            $same = InModuleScope Chroma -Parameters @{ Root = (Join-Path $looseDocs 'PowerShell/Modules/Chroma/1.0.1') } {
                 param($Root)
                 $savedRoot = $script:ChromaModuleRoot
                 try {

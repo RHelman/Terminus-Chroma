@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
 - Read back PSReadLine colors after apply/startup so failed or partial setters do not lose undo ownership; retain recovery candidates when readback is unavailable.
 - Keep per-file ownership accurate after a partially successful rollback, and allow undo/uninstall to finish when PSReadLine is no longer available.
