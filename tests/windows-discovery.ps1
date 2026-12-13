@@ -207,7 +207,8 @@ function Invoke-DiscoveryRun {
         $before[$target.Path] = (Get-FileHash -LiteralPath $target.Path -Algorithm SHA256).Hash
     }
 
-    $applyOutput = chroma apply cyberpunk -Json
+    # This discovery check exercises both profile paths, not the current-edition default.
+    $applyOutput = chroma apply cyberpunk -Scope BothEditions -Json
     $applyCode = $LASTEXITCODE
     if ($applyCode -ne 0) {
         throw "chroma apply exited $applyCode`n$(@($applyOutput) -join "`n")"
