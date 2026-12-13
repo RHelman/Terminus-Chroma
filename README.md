@@ -6,14 +6,16 @@ Pick a palette, apply it to Windows Terminal and PowerShell's output colors, and
 
 ## Start here
 
-From this checkout, run:
+Open a PowerShell tab in **Windows Terminal**, then install from [PowerShell Gallery](https://www.powershellgallery.com/packages/Chroma):
 
 ```powershell
-.\install.ps1
+Install-Module Chroma -Repository PSGallery -Scope CurrentUser
 chroma
 ```
 
 Use the arrow keys to browse, **Enter** to apply, or **Escape** to cancel. The picker previews colors without changing your settings.
+
+No Git checkout or administrator access is needed. Windows PowerShell 5.1 may first ask to install the NuGet provider and approve PSGallery; see [installation](docs/installation.md). If you prefer installing from source, run `.\install.ps1` from this checkout.
 
 Already know the palette you want?
 

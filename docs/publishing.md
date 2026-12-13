@@ -2,6 +2,8 @@
 
 Chroma is a PowerShell module. Distribute it through PowerShell Gallery so users can install it with `Install-PSResource` or `Install-Module`.
 
+[Chroma 1.0.0 is published](https://www.powershellgallery.com/packages/Chroma/1.0.0). Future package releases need a higher manifest version; pushing to GitHub does not update the Gallery package.
+
 ## Prepare a release
 
 1. Check that the Gallery package name `Chroma` is available or owned by your Gallery account. If another publisher owns it, choose a distinct module name and update the manifest, module folder, imports, tests, and instructions consistently before publishing. Do not assume the name is available because it appears in the README.
@@ -36,6 +38,19 @@ The files in `custom-palettes/` are optional checkout examples and are not bundl
 `tests/nupkg-smoke.ps1` builds a package in a temporary filesystem repository, installs it into an isolated folder, and checks theme discovery, apply/undo, and copying to the other edition. It does not publish to the public Gallery.
 
 ## Publish
+
+For your first release, sign in at [PowerShell Gallery](https://www.powershellgallery.com/) and create your Gallery profile. In your account's **API Keys** page, create a key with permission to push new packages (or new packages and updates) and the package glob pattern `Chroma`. Choose an expiration appropriate to your release. Copy the key when it is created; the Gallery does not display it again later.
+
+After the release checks above pass, run this from the checkout in **PowerShell 7.2 or newer**, with PSResourceGet installed:
+
+```powershell
+.\tools\publish.ps1 -WhatIf  # Build and check the destination without publishing
+.\tools\publish.ps1          # Build, prompt privately for the key, and publish
+```
+
+Paste the key only at the hidden local prompt. Do not paste it into chat, a script, or a command argument. The helper checks that PSGallery points to the official service. `-WhatIf` still builds the local staging folder but does not request a key or publish anything.
+
+The manual equivalent for an environment that already supplies a release secret is:
 
 Create a PowerShell Gallery account and an API key for the package. Keep the key in a secret store or a release environment variable, outside the repository and command history. After reviewing the staged release, run this explicitly from PowerShell 7 with PSResourceGet installed:
 

@@ -213,7 +213,7 @@ Describe 'Palette workflow' {
         Mock Set-ChromaTheme -ModuleName Chroma { }
         Select-ChromaTheme
         Should -Invoke Show-ChromaTheme -ModuleName Chroma -Times 2
-        Should -Invoke Set-ChromaTheme -ModuleName Chroma -Times 1 -ParameterFilter { $Slug -eq 'ember' }
+        Should -Invoke Set-ChromaTheme -ModuleName Chroma -Times 1 -ParameterFilter { $Slug -eq 'cyberpunk' }
     }
 
     It 'emits a plain JSON welcome for scripts and color samples without a fake Git prompt' {

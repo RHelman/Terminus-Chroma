@@ -299,7 +299,7 @@ Describe 'review fixes and onboarding' {
         Mock Set-ChromaTheme -ModuleName Chroma { }
         InModuleScope Chroma { $script:ReviewKeyRead = $false }
         Select-ChromaTheme -Scope CurrentEdition -KeepPrompt -NoWindowTheme -WhatIf
-        Should -Invoke Set-ChromaTheme -ModuleName Chroma -Times 1 -ParameterFilter { $Slug -eq 'ember' -and $Scope -eq 'CurrentEdition' -and $KeepPrompt -and $NoWindowTheme -and $WhatIf }
+        Should -Invoke Set-ChromaTheme -ModuleName Chroma -Times 1 -ParameterFilter { $Slug -eq 'cyberpunk' -and $Scope -eq 'CurrentEdition' -and $KeepPrompt -and $NoWindowTheme -and $WhatIf }
         Should -Invoke Show-ChromaTheme -ModuleName Chroma -Times 2
     }
 
@@ -6062,7 +6062,7 @@ Describe 'user module install' {
 
         $undoInstalled = chroma undo -Json | ConvertFrom-Json
         ($undoInstalled.warnings -join "`n") | Should -Not -Match 'new tabs'
-        $undoInstalled.notice | Should -Match 'still available'
+        $undoInstalled.notice | Should -Match 'still installed'
         chroma -Scope BothEditions apply ember -Json | Out-Null
         $textUndo = (@(chroma undo) | ForEach-Object { [string]$_ }) -join ' '
         ($textUndo -replace '\s+', ' ') | Should -Match 'Chroma is still installed. Run chroma to pick another palette.'

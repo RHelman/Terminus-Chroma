@@ -1,5 +1,22 @@
 # Install, update, and remove Chroma
 
+## PowerShell Gallery release
+
+[Chroma is available on PowerShell Gallery](https://www.powershellgallery.com/packages/Chroma). Open a PowerShell tab in Windows Terminal and install directly, without downloading the repository:
+
+```powershell
+Install-Module Chroma -Repository PSGallery -Scope CurrentUser
+chroma
+```
+
+With PSResourceGet installed, the alternative is `Install-PSResource Chroma -Repository PSGallery -Scope CurrentUser`. Use the package manager from the PowerShell edition where you want Chroma available. No administrator is required for a current-user installation. Windows Terminal is still required for terminal palette changes.
+
+On Windows PowerShell 5.1, a first Gallery installation may ask to install the NuGet provider. Answer `Y` to continue. A subsequent untrusted-repository prompt naming `PSGallery` asks permission to install from that repository; answer `Y` to approve this installation. These are package-manager setup prompts, not Chroma errors.
+
+The classic standalone PowerShell console is not Windows Terminal. Applying there can update Terminal's saved settings without changing that console's background. Open Windows Terminal to use the full palette.
+
+For a Gallery-installed copy, update with `Update-Module Chroma` or `Update-PSResource Chroma`, matching the package manager used to install it, then open a new tab. These commands do not update a copy installed from a checkout; use the checkout update steps below for that copy.
+
 ## Install from this checkout
 
 ```powershell
@@ -57,6 +74,6 @@ This upgrades PSReadLine; it does not by itself enable predictions or guarantee 
 
 `chroma doctor -Json` includes the actual paths on your machine. Profile startup uses the installed module by name when discoverable, or the checkout path when working directly from an uninstalled clone.
 
-## Gallery preparation
+## Publishing
 
-The repository includes package-build and smoke-test scripts. Gallery installation should be documented against the verified published package name once released; see [publishing](publishing.md).
+Maintainers can use the package-build, smoke-test, and private-key-prompt publishing scripts; see [publishing](publishing.md). Publishing a new release is separate from pushing source changes to GitHub.
